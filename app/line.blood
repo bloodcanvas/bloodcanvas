@@ -1,0 +1,243 @@
+namespace app
+
+// Everything about the `line` layer. The points are drawn to fill the layer's box, so moving,
+// stretching and grouping work as for any other layer.
+
+/// The longest text a board keeps to draw it again.
+pub const MAX_SOURCE:u64 = 65536
+
+const ENDS:[str;8] = ["","arrow","one","many","zero-one","zero-many","circle","cross"]
+
+fn known_end(t:str) -> bool {
+    for e in ENDS { if e == t { return true } }
+    false
+}
+
+fn valid_line(l:Layer) -> bool {
+    if l.kind == "path" { return true }
+    if l.kind != "line" { return l.points.is_empty() }
+    let n = l.points.len()
+    if n < 4 || n > 64 || n%2 != 0 || !known_end(l.head) || !known_end(l.tail) { return false }
+    for p in l.points { if p < 0 || p > 4096 { return false } }
+    true
+}
+
+// What to draw, in the layer's own coordinates: the way itself, plain strokes, filled
+// triangles (six numbers each) and rings (centre and radius).
+struct Pen { way:Vec<f32> = [],strokes:Vec<f32> = [],fills:Vec<f32> = [],rings:Vec<f32> = [] }
+
+fn far(a:f32,b:f32) -> f32 { std.f32.sqrt(a*a+b*b) }
+
+fn line_way(l:Layer) -> Vec<f32> {
+    let w = 0
+    let h = 0
+    for i in 0..l.points.len() { if i%2 == 0 { w = std.num.max(w,l.points[i]) } else { h = std.num.max(h,l.points[i]) } }
+    // A straight line's box is one point thick and has nothing to stretch that way.
+    let sx = if w > 1 { l.w.to_f32()/w.to_f32() } else { 1.0f32 }
+    let sy = if h > 1 { l.h.to_f32()/h.to_f32() } else { 1.0f32 }
+    let out:Vec<f32> = []
+    for i in 0..l.points.len()/2 {
+        let x = l.points[2*i].to_f32()*sx
+        let y = l.points[2*i+1].to_f32()*sy
+        let n = out.len()
+        if n > 0 && far(x-out[n-2],y-out[n-1]) < 0.01 { continue }
+        out.push(x)
+        out.push(y)
+    }
+    out
+}
+
+// Draws one end and returns how much of the line it takes the place of. (ux,uy) leads along the line, away from the end.
+fn line_end(mut p:Pen,end:str,x:f32,y:f32,ux:f32,uy:f32,s:f32) -> f32 {
+    // `a` along the line, `b` across it.
+    let seg:[f32;16] = [0.0;16]
+    let n:u64 = 0
+    let ring = 0.0f32
+    let r = 3.0f32+s
+    let taken = 0.0f32
+    if end == "arrow" {
+        let long = 7.0+2.0*s
+        let half = 2.6+1.1*s
+        for v in [x,y,x+ux*long-uy*half,y+uy*long+ux*half,x+ux*long+uy*half,y+uy*long-ux*half] { p.fills.push(v) }
+        return long-1.0
+    }
+    if end == "circle" { ring = r; taken = 2.0*r }
+    if end == "cross" { seg = [2.0,-5.0,12.0,5.0,2.0,5.0,12.0,-5.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]; n = 2 }
+    if end == "one" { seg = [7.0,-6.0,7.0,6.0,12.0,-6.0,12.0,6.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]; n = 2 }
+    if end == "many" { seg = [12.0,0.0,0.0,-6.0,12.0,0.0,0.0,6.0,15.0,-6.0,15.0,6.0,0.0,0.0,0.0,0.0]; n = 3 }
+    if end == "zero-one" { seg = [7.0,-6.0,7.0,6.0,0.0,0.0,11.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]; n = 2; ring = 11.0+r; taken = 11.0+2.0*r }
+    if end == "zero-many" { seg = [12.0,0.0,0.0,-6.0,12.0,0.0,0.0,6.0,0.0,0.0,12.0,0.0,0.0,0.0,0.0,0.0]; n = 3; ring = 12.0+r; taken = 12.0+2.0*r }
+    for k in 0..2*n {
+        let a = seg[2*k]
+        let b = seg[2*k+1]
+        p.strokes.push(x+ux*a-uy*b)
+        p.strokes.push(y+uy*a+ux*b)
+    }
+    if ring > 0.0 { for v in [x+ux*ring,y+uy*ring,r] { p.rings.push(v) } }
+    taken
+}
+
+// Lays the line along these points of the board. The box always has a size and lies on the board.
+fn lay_line(mut l:Layer,at:Vec<(i32,i32)>,bw:i32,bh:i32) {
+    let (x,y,r,b) = (at[0].0,at[0].1,at[0].0,at[0].1)
+    for q in at { x = std.num.min(x,q.0); y = std.num.min(y,q.1); r = std.num.max(r,q.0); b = std.num.max(b,q.1) }
+    l.points.clear()
+    for q in at { l.points.push(q.0-x); l.points.push(q.1-y) }
+    l.w = std.num.clamp(r-x,1,bw)
+    l.h = std.num.clamp(b-y,1,bh)
+    l.x = std.num.clamp(x,0,bw-l.w)
+    l.y = std.num.clamp(y,0,bh-l.h)
+}
+
+fn line_pen(l:Layer) -> Pen {
+    let p = Pen {}
+    let way = line_way(l)
+    let n = way.len()/2
+    if n < 2 { return p }
+    let s = l.stroke.to_f32()
+    for last in [false,true] {
+        let i = if last { n-1 } else { 0 }
+        let j = if last { n-2 } else { 1 }
+        let d = far(way[2*j]-way[2*i],way[2*j+1]-way[2*i+1])
+        let ux = (way[2*j]-way[2*i])/d
+        let uy = (way[2*j+1]-way[2*i+1])/d
+        let cut = std.num.min(line_end(mut p,if last { l.head } else { l.tail },way[2*i],way[2*i+1],ux,uy,s),if n == 2 { d*0.45 } else { d-0.5 })
+        if cut > 0.0 { way[2*i] += ux*cut; way[2*i+1] += uy*cut }
+    }
+    // Corners are a little round.
+    p.way.push(way[0])
+    p.way.push(way[1])
+    for i in 1..n-1 {
+        let x = way[2*i]
+        let y = way[2*i+1]
+        let a = far(way[2*i-2]-x,way[2*i-1]-y)
+        let b = far(way[2*i+2]-x,way[2*i+3]-y)
+        let r = std.num.min(6.0f32,std.num.min(a,b)*0.5)
+        if r < 1.0 { p.way.push(x); p.way.push(y); continue }
+        let ax = x+(way[2*i-2]-x)/a*r
+        let ay = y+(way[2*i-1]-y)/a*r
+        let bx = x+(way[2*i+2]-x)/b*r
+        let by = y+(way[2*i+3]-y)/b*r
+        for t in [0.0f32,0.33,0.67,1.0] {
+            let u = 1.0-t
+            p.way.push(u*u*ax+2.0*u*t*x+t*t*bx)
+            p.way.push(u*u*ay+2.0*u*t*y+t*t*by)
+        }
+    }
+    p.way.push(way[2*n-2])
+    p.way.push(way[2*n-1])
+    p
+}
+
+// Whether u,v (from the layer's corner) is on the line, or `slop` points beside it.
+fn line_hit(l:Layer,u:f32,v:f32,slop:f32) -> bool {
+    let way = line_way(l)
+    let reach = slop+l.stroke.to_f32()*0.5
+    for i in 1..way.len()/2 {
+        let x = way[2*i-2]
+        let y = way[2*i-1]
+        let dx = way[2*i]-x
+        let dy = way[2*i+1]-y
+        let t = std.num.clamp(((u-x)*dx+(v-y)*dy)/(dx*dx+dy*dy),0.0,1.0)
+        if far(x+dx*t-u,y+dy*t-v) <= reach { return true }
+    }
+    false
+}
+
+fn tenth(v:f32) -> str { "${(v*10.0).round()/10.0}" }
+
+// Marks for an <svg>, in the layer's own coordinates.
+fn line_marks(l:Layer) -> str {
+    let p = line_pen(l)
+    let ink = hex(l.stroke_ink)
+    let out = "<polyline points='"
+    for i in 0..p.way.len() { if i > 0 { out.push(if i%2 == 0 { " " } else { "," }) }; out.push(tenth(p.way[i])) }
+    out.push("' fill='none' stroke='#${ink}' stroke-width='${l.stroke}' stroke-linejoin='round'")
+    if l.dash { out.push(" stroke-dasharray='6 4'") }
+    out.push("/>")
+    let path = ""
+    for i in 0..p.strokes.len()/4 {
+        path.push("M${tenth(p.strokes[4*i])} ${tenth(p.strokes[4*i+1])}L${tenth(p.strokes[4*i+2])} ${tenth(p.strokes[4*i+3])}")
+    }
+    for i in 0..p.rings.len()/3 {
+        let r = tenth(p.rings[3*i+2])
+        path.push("M${tenth(p.rings[3*i]-p.rings[3*i+2])} ${tenth(p.rings[3*i+1])}a${r} ${r} 0 1 0 ${tenth(2.0*p.rings[3*i+2])} 0a${r} ${r} 0 1 0 ${tenth(-2.0*p.rings[3*i+2])} 0")
+    }
+    if !path.is_empty() { out.push("<path d='${path}' fill='none' stroke='#${ink}' stroke-width='${l.stroke}'/>") }
+    for i in 0..p.fills.len()/6 {
+        out.push("<path d='M${tenth(p.fills[6*i])} ${tenth(p.fills[6*i+1])}L${tenth(p.fills[6*i+2])} ${tenth(p.fills[6*i+3])}L${tenth(p.fills[6*i+4])} ${tenth(p.fills[6*i+5])}Z' fill='#${ink}'/>")
+    }
+    out
+}
+
+fn line_svg(l:Layer) -> str { "<g transform='translate(${l.x} ${l.y})'>${line_marks(l)}</g>" }
+
+fn line_html(l:Layer) -> str { "<svg width='${l.w}' height='${l.h}' style='display:block;overflow:visible' aria-hidden='true'>${line_marks(l)}</svg>" }
+
+// Six points of line and four of gap along the whole way, as a browser lays `6 4` around corners.
+// Four numbers for each piece.
+fn dashes(way:Vec<f32>) -> Vec<f32> {
+    let out:Vec<f32> = []
+    let gone = 0.0f32
+    for i in 1..way.len()/2 {
+        let (x,y) = (way[2*i-2],way[2*i-1])
+        let long = far(way[2*i]-x,way[2*i+1]-y)
+        if long < 0.01 { continue }
+        let ux = (way[2*i]-x)/long
+        let uy = (way[2*i+1]-y)/long
+        let at = 0.0f32
+        while at < long-0.001 {
+            let k = gone%10.0
+            let next = std.num.min(long,at+std.num.max(0.01f32,if k < 6.0 { 6.0-k } else { 10.0-k }))
+            if k < 6.0 { for v in [x+ux*at,y+uy*at,x+ux*next,y+uy*next] { out.push(v) } }
+            gone += next-at
+            at = next
+        }
+    }
+    out
+}
+
+// A canvas holds 256 strokes.
+const STROKES:u64 = 250
+
+fn line_node(mut v:ui.View<Msg>,l:Layer,i:u64,opacity:f32,z:f32) {
+    // Ends reach past the box.
+    let room = 20.0f32
+    let px = std.num.min(room,l.x.to_f32())
+    let py = std.num.min(room,l.y.to_f32())
+    let alpha = v.style(ui.Style { opacity })
+    v.stack_ix(i,ui.Box { h:.Fill,pad:offset((l.x.to_f32()-px)*z,(l.y.to_f32()-py)*z),style:alpha }) { mut v =>
+        let ink = ui.Color.from_rgb(rgb(l.stroke_ink),1.0)
+        // Thin lines stay visible from afar.
+        let width = std.num.max(l.stroke.to_f32()*z,1.0)
+        let size = ui.Size { w:(l.w.to_f32()+px+room)*z,h:(l.h.to_f32()+py+room)*z }
+        let p = line_pen(l)
+        let plain = ui.canvas.StrokeStyle { width,ink }
+        // Close together the dashes are only a tone, and the window draws them by itself.
+        let own = if l.dash && z >= 0.3 { dashes(p.way) } else { [] }
+        let from:u64 = STROKES
+        while from < own.len()/4 {
+            v.canvas("more-$from",size) { mut c,_ => for k in from..std.num.min(from+STROKES,own.len()/4) { c.line(pt(own,4*k,px,py,z),pt(own,4*k+2,px,py,z),plain) } }
+            from += STROKES
+        }
+        // Where two pieces of a wide line meet, the outer side of the corner is open.
+        if !l.dash && width >= 2.0 && opacity >= 1.0 && p.way.len() > 4 {
+            v.canvas("corners",size) { mut c,_ => for k in 1..p.way.len()/2-1 { disc(mut c,pt(p.way,2*k,px,py,z),width*0.5,ink) } }
+        }
+        v.canvas("line",size) { mut c,_ =>
+            let st = plain
+            if l.dash { st.caps = ui.CAP_DASH; st.dash_period = 10.0*z; st.dash_duty = 0.6 }
+            if own.is_empty() { for k in 1..p.way.len()/2 { c.line(pt(p.way,2*k-2,px,py,z),pt(p.way,2*k,px,py,z),st) } }
+            for k in 0..std.num.min(STROKES,own.len()/4) { c.line(pt(own,4*k,px,py,z),pt(own,4*k+2,px,py,z),plain) }
+        }
+        if z >= 0.2 && p.strokes.len()+p.rings.len()+p.fills.len() > 0 {
+            v.canvas("ends",size) { mut c,_ =>
+                for k in 0..p.strokes.len()/4 { c.line(pt(p.strokes,4*k,px,py,z),pt(p.strokes,4*k+2,px,py,z),plain) }
+                for k in 0..p.rings.len()/3 { c.arc(pt(p.rings,3*k,px,py,z),p.rings[3*k+2]*z,0.0,6.2831853,plain) }
+                for k in 0..p.fills.len()/6 { ui.canvas.Ctx.tri_solid(mut c,pt(p.fills,6*k,px,py,z),pt(p.fills,6*k+2,px,py,z),pt(p.fills,6*k+4,px,py,z),ink,0) }
+            }
+        }
+    }
+}
+
+fn pt(a:Vec<f32>,i:u64,px:f32,py:f32,z:f32) -> ui.canvas.Pt { ui.canvas.Pt.new((a[i]+px)*z,(a[i+1]+py)*z) }

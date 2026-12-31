@@ -1,0 +1,169 @@
+namespace app
+
+@derive(std.Json,std.Default)
+pub struct Raster { pub w:i32 = 0,pub h:i32 = 0,pub image:str = "",pub preview:Vec<u32> = [] }
+
+/// A picture as the file dialog, the clipboard and the picture helper give it, if it is one we take.
+fn read_raster(t:str) -> Option<Raster> {
+    if t.len() > MOST_BODY { return .None }
+    let p = std.json.decode<Raster>(t) catch { _ => return .None }
+    if p.w < 1 || p.h < 1 || p.w > 8192 || p.h > 8192 || !inline_png(p.image) { return .None }
+    if !p.preview.is_empty() && p.preview.len() != 1089 { return .None }
+    .Some(move p)
+}
+
+fn import_image(mut s:State,t:str) {
+    s.note.it = "请先用图片助手复制 PNG、JPEG 或 WebP"
+    if s.doc.layers.len() >= MOST_LAYERS { return }
+    let p = read_raster(t) ?? return
+    let scale = std.num.min(1.0f32,std.num.min(s.doc.w.to_f32()/p.w.to_f32(),s.doc.h.to_f32()/p.h.to_f32()))
+    let w = bound(nearest(p.w.to_f32()*scale),1,s.doc.w)
+    let h = bound(nearest(p.h.to_f32()*scale),1,s.doc.h)
+    let l = shape("image",(s.doc.w-w)/2,(s.doc.h-h)/2,w,h,0)
+    l.image = move p.image
+    l.preview = move p.preview
+    let before = s.doc.clone()
+    let n = s.doc.layers.len()
+    s.doc.next_id = std.num.max(s.reserve,s.doc.next_id)
+    s.doc.layers.push(move l)
+    identify(mut s.doc)
+    choose(mut s,n)
+    remember(mut s,move before)
+    s.note.it = "已导入图片 · 导出内嵌 PNG"
+}
+
+fn sample_color(l:Layer,i:u64) -> ui.Color {
+    let c = l.preview[i]
+    ui.Color.from_rgb(c >> 8,(c & 255u32).to_f32()/255.0)
+}
+
+// Each mesh has 8 × 8 cells, the 128-triangle limit of a Blood canvas.
+// Interpolate adjacent samples for the editor. Outputs use the original PNG.
+fn draw_image(mut v:ui.View<Msg>,l:Layer,w:f32,h:f32,flat:bool) {
+    if l.preview.len() != 1089 {
+        let st = fill(mut v,0xdfe4ec)
+        v.rect("image",ui.Box { w:.Fixed(w),h:.Fixed(h),style:st })
+        label(mut v,"PNG",12.0,0x354bff)
+        return
+    }
+    if flat { flat_image(mut v,l,w,h); return }
+    let dx = w/32.0
+    let dy = h/32.0
+    for tile in 0..16 {
+        let u = (tile%4)*8
+        let r = (tile/4)*8
+        v.stack_ix(tile,ui.Box { h:.Fill,pad:offset(u.to_f32()*dx,r.to_f32()*dy) }) { mut v =>
+            v.canvas("mesh",ui.Size { w:dx*8.0,h:dy*8.0 }) { mut c,_ =>
+                for j in 0..8 {
+                    for k in 0..8 {
+                        let i = (j+r)*33+k+u
+                        let x = k.to_f32()*dx
+                        let y = j.to_f32()*dy
+                        let a = ui.canvas.Pt.new(x,y)
+                        let b = ui.canvas.Pt.new(x+dx,y)
+                        let p = ui.canvas.Pt.new(x+dx,y+dy)
+                        let q = ui.canvas.Pt.new(x,y+dy)
+                        let color = sample_color(l,i)
+                        let opposite = sample_color(l,i+34)
+                        c.tri(a,b,p,color,sample_color(l,i+1),opposite,0)
+                        c.tri(a,p,q,color,opposite,sample_color(l,i+33),0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The Web surface supports strokes but does not upload canvas triangles.
+// Each band declares at most 8 × 32 strokes. Runs of equal colour coalesce.
+fn flat_image(mut v:ui.View<Msg>,l:Layer,w:f32,h:f32) {
+    let rows = bound(nearest(h),1,32).to_u64()
+    let cols = bound(nearest(w),1,32).to_u64()
+    let dx = w/cols.to_f32()
+    let dy = h/rows.to_f32()
+    for band in 0..((rows+7)/8) {
+        v.canvas("pixels-${band}",ui.Size { w,h }) { mut c,_ =>
+            for j in (band*8)..std.num.min(rows,band*8+8) {
+                let row = ((j*32+16)/rows)*33
+                let k:u64 = 0
+                while k < cols {
+                    let i = row+(k*32+16)/cols
+                    let end = k+1
+                    while end < cols && l.preview[row+(end*32+16)/cols] == l.preview[i] { end += 1 }
+                    if (l.preview[i] & 255u32) != 0 {
+                        let ink = sample_color(l,i)
+                        // Butt edges are antialiased independently. Overlap opaque neighbours
+                        // by one point so fractional boundaries cannot reveal the paper.
+                        let bleed = if (l.preview[i] & 255u32) == 255u32 { 0.5f32 } else { 0.0f32 }
+                        let top = std.num.max(0.0f32,j.to_f32()*dy-bleed)
+                        let bottom = std.num.min(h,(j+1).to_f32()*dy+bleed)
+                        let y = (top+bottom)*0.5
+                        let x = std.num.max(0.0f32,k.to_f32()*dx-bleed)
+                        let right = std.num.min(w,end.to_f32()*dx+bleed)
+                        c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(right,y),ui.canvas.StrokeStyle { width:bottom-top,ink })
+                    }
+                    k = end
+                }
+            }
+        }
+    }
+}
+
+// The width and height a PNG states in its first bytes.
+fn png_size(image:str) -> (f32,f32) {
+    let at = image.find("base64,") ?? return (0.0,0.0)
+    let n:u64 = 0
+    let bits:u64 = 0
+    let w:u64 = 0
+    let h:u64 = 0
+    let byte:u64 = 0
+    for i in (at+7)..std.num.min(image.len(),at+7+32) {
+        let c = image.byte(i)
+        let d = if c >= 65 && c <= 90 { c-65 } else if c >= 97 && c <= 122 { c-71 } else if c >= 48 && c <= 57 { c+4 } else if c == 43 { 62u8 } else { 63u8 }
+        n = (n*64+d.to_u64())%16777216
+        bits += 6
+        if bits < 8 { continue }
+        bits -= 8
+        let b = (n >> bits)%256
+        if byte >= 16 && byte < 20 { w = w*256+b } else if byte >= 20 && byte < 24 { h = h*256+b }
+        byte += 1
+    }
+    (w.to_f32(),h.to_f32())
+}
+
+// The samples of the part that fills the box, as `slice` and `cover` do in the exports.
+fn cropped(l:Layer) -> Layer {
+    let (w,h) = png_size(l.image)
+    if l.preview.len() != 1089 || w < 1.0 || h < 1.0 { return l.clone() }
+    let scale = std.num.max(l.w.to_f32()/w,l.h.to_f32()/h)
+    let across = l.w.to_f32()/(w*scale)
+    let down = l.h.to_f32()/(h*scale)
+    let out = l.clone()
+    for j in 0..33 {
+        for i in 0..33 {
+            let x = 16.0+(i.to_f32()-16.0)*across
+            let y = 16.0+(j.to_f32()-16.0)*down
+            out.preview[j*33+i] = blend(l.preview,x,y)
+        }
+    }
+    out
+}
+
+fn blend(p:[u32],x:f32,y:f32) -> u32 {
+    let i = std.num.min(31u64,x.to_u64())
+    let j = std.num.min(31u64,y.to_u64())
+    let u = x-i.to_f32()
+    let t = y-j.to_f32()
+    let a = p[j*33+i]
+    let b = p[j*33+i+1]
+    let c = p[j*33+i+33]
+    let d = p[j*33+i+34]
+    let out = 0u32
+    for k in 0..4 {
+        let by = (k*8).to_u32()
+        let top = ((a >> by) & 255u32).to_f32()*(1.0-u)+((b >> by) & 255u32).to_f32()*u
+        let low = ((c >> by) & 255u32).to_f32()*(1.0-u)+((d >> by) & 255u32).to_f32()*u
+        out = out | ((top*(1.0-t)+low*t+0.5).to_u32() << by)
+    }
+    out
+}

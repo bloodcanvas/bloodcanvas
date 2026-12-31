@@ -1,0 +1,158 @@
+{
+  "id": "list-row", "title": "列表行", "when": "同类内容逐条排列，点一行进入详情；行间用细线，不必每行都套卡片。", "avoid": "需要横向比较多个属性时请用表格。", "width": 390,
+  "states": [
+    {
+      "name": "可进入",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 64,
+        "children": [
+          {"type": "icon", "icon": "map-pin", "size": 24, "color": "#5D636B"},
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "收货地址", "size": 16, "weight": 500},
+              {"type": "text", "text": "云栖路 26 号 3 幢 501", "size": 13, "color": "muted"}
+            ]
+          },
+          {"type": "icon", "icon": "chevron-right", "size": 20, "color": "muted"}
+        ]
+      }
+    },
+    {
+      "name": "带当前值",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 64,
+        "children": [
+          {"type": "icon", "icon": "globe", "size": 24, "color": "#5D636B"},
+          {"type": "column", "gap": 8, "width": "fill", "children": [{"type": "text", "text": "语言", "size": 16}]},
+          {"type": "text", "text": "简体中文", "size": 14, "color": "muted"},
+          {"type": "icon", "icon": "chevron-right", "size": 20, "color": "muted"}
+        ]
+      }
+    },
+    {
+      "name": "带头像和未读",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 64,
+        "children": [
+          {
+            "type": "column", "width": 40, "height": 40, "radius": 20, "fill": "#FAE5E0", "align": "center", "justify": "center",
+            "gap": 0, "children": [{"type": "text", "text": "周", "size": 16}]
+          },
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "周青禾", "size": 16, "weight": 500},
+              {"type": "text", "text": "样品已经寄出，请查收", "size": 13, "color": "muted"}
+            ]
+          },
+          {"type": "text", "text": "10:24", "size": 13, "color": "muted"},
+          {
+            "type": "frame", "width": 20, "height": 20, "radius": 10, "fill": "#C43D2B", "align": "center", "justify": "center",
+            "children": [{"type": "text", "text": "2", "size": 13, "color": "#FFFFFF"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "选中",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 64, "fill": "#E4F0EB", "padding": [0, 12], "radius": 10,
+        "children": [
+          {
+            "type": "column", "width": 40, "height": 40, "radius": 20, "fill": "#7FD0B6", "align": "center", "justify": "center",
+            "gap": 0, "children": [{"type": "text", "text": "陆", "size": 16}]
+          },
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "陆一鸣", "size": 16, "weight": 500},
+              {"type": "text", "text": "周四下午可以过来", "size": 13, "color": "muted"}
+            ]
+          },
+          {"type": "icon", "icon": "check", "size": 20, "color": "#17614F"}
+        ]
+      }
+    },
+    {
+      "name": "危险操作",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 56,
+        "children": [
+          {"type": "icon", "icon": "circle-alert", "size": 20, "color": "#C43D2B"},
+          {"type": "text", "text": "注销账号", "width": "fill"},
+          {"type": "icon", "icon": "chevron-right", "size": 20, "color": "muted"}
+        ]
+      }
+    },
+    {
+      "name": "连续三行",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "gap": 12, "width": "fill", "height": 64,
+            "children": [
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "周三例会纪要", "size": 16, "weight": 500},
+                  {"type": "text", "text": "昨天 18:20", "size": 13, "color": "muted"}
+                ]
+              },
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "muted"}
+            ]
+          },
+          {"type": "line", "fill": "#E5E7E2"},
+          {
+            "type": "row", "gap": 12, "width": "fill", "height": 64,
+            "children": [
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "春季选品清单", "size": 16, "weight": 500},
+                  {"type": "text", "text": "3 月 9 日", "size": 13, "color": "muted"}
+                ]
+              },
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "muted"}
+            ]
+          },
+          {"type": "line", "fill": "#E5E7E2"},
+          {
+            "type": "row", "gap": 12, "width": "fill", "height": 64,
+            "children": [
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "门店陈列照片", "size": 16, "weight": 500},
+                  {"type": "text", "text": "3 月 6 日", "size": 13, "color": "muted"}
+                ]
+              },
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "muted"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "带头像", "theme": "dark",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 64,
+        "children": [
+          {
+            "type": "column", "width": 40, "height": 40, "radius": 20, "fill": "#21272A", "align": "center", "justify": "center",
+            "gap": 0, "children": [{"type": "text", "text": "周", "size": 16}]
+          },
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "周青禾", "size": 16, "weight": 500},
+              {"type": "text", "text": "样品已经寄出，请查收", "size": 13, "color": "muted"}
+            ]
+          },
+          {"type": "text", "text": "10:24", "size": 13, "color": "muted"}
+        ]
+      }
+    }
+  ]
+}

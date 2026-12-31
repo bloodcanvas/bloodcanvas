@@ -1,0 +1,126 @@
+namespace app
+
+// A layer dragged from one board to another. The pointer decides which board has it, as in Figma: it is there
+// while the drag goes on, and one step takes it back.
+
+/// The board under a point of the canvas, 0 for none. Of two that overlap, the one drawn on top.
+fn board_under(s:State,x:f32,y:f32) -> u64 {
+    if on_board(x,y,s.bx,s.by,s.doc) { return s.active }
+    for back in 0..s.others.len() {
+        let f = s.others[s.others.len()-1-back]
+        if on_board(x,y,f.x,f.y,f.board) { return f.id }
+    }
+    0
+}
+
+// What stays on a board without the layers of `m`. A stack closes the gap.
+fn left_behind(d:Board,m:Selection) -> Board {
+    let rest = d.clone()
+    rest.layers.clear()
+    let stacks:Vec<u64> = []
+    for i in 0..d.layers.len() {
+        if !contains_layer(m,i) { rest.layers.push(d.layers[i].clone()); continue }
+        let p = parent_index(d,i)
+        if p != NO_LAYER && !contains_layer(m,p) && d.layers[p].flow != "" { stacks.push(d.layers[p].id) }
+    }
+    for id in stacks {
+        let k = layer_at(rest,id)
+        let closed = rest.clone()
+        if k != NO_LAYER && reflow(mut closed,k) && valid(closed) { rest = move closed }
+    }
+    rest
+}
+
+// `d` with the layers of `m` from `from` on top, under new ids and moved by `dx`,`dy`, and which of them have no parent there.
+fn received(d:Board,from:Board,m:Selection,first:u64,dx:i32,dy:i32) -> (Board,Selection) {
+    let out = d.clone()
+    let roots = Selection {}
+    let id = first
+    let ids:Vec<(u64,u64)> = []
+    for i in 0..from.layers.len() { if contains_layer(m,i) { ids.push((from.layers[i].id,id)); id += 1 } }
+    for i in 0..from.layers.len() {
+        if !contains_layer(m,i) { continue }
+        let l = from.layers[i].clone()
+        let parent:u64 = 0
+        for (old,now) in ids {
+            if old == l.parent { parent = now }
+            if old == l.id { l.id = now }
+        }
+        l.parent = parent
+        if parent == 0 {
+            l.width_mode = "fixed"
+            l.fixed_w = 0
+            l.fixed_offset = 0
+            include_layer(mut roots,out.layers.len())
+        }
+        l.x += dx
+        l.y += dy
+        out.layers.push(move l)
+    }
+    out.next_id = id
+    (out,roots)
+}
+
+/// Back to the board the layers came from, which looks as if they had never left.
+fn come_home(mut s:State,mut g:Gesture) {
+    let d = g.lent.pop() catch { _ => return }
+    s.doc = move d
+    activate(mut s,g.home)
+    let _ = g.old.pop() catch { _ => return }
+    s.doc = g.old[g.old.len()-1].clone()
+    set_bits(mut s,g.own)
+    g.moving = descendants(s.doc,g.own)
+    g.shift_x = 0
+    g.shift_y = 0
+}
+
+/// Brings the dragged layers to board `to`. Where they do not fit they stay on their own.
+fn carry(mut s:State,mut g:Gesture,to:u64) {
+    if !g.lent.is_empty() { come_home(mut s,mut g) }
+    if to == g.home { return }
+    let there = board_of(s,to) ?? return
+    // As they stood when the drag began, not where it has brought them since.
+    let from = g.old[g.old.len()-1].clone()
+    g.own = bits(s)
+    let size:u64 = 0
+    for i in 0..from.layers.len() { if contains_layer(g.moving,i) { size += 1 } }
+    if there.layers.len()+size > MOST_LAYERS { s.note.it = "最多 256 层"; return }
+    let a = bounds(from,g.moving)
+    if a.r-a.x > there.w || a.b-a.y > there.h { s.note.it = "画板里放不下"; return }
+    let (hx,hy) = (s.bx,s.by)
+    // A copy leaves the originals where they are.
+    s.doc = if g.copied { g.old[0].clone() } else { left_behind(from,g.moving) }
+    activate(mut s,to)
+    // They start inside the board. How far that is from where they stood is part of every later step.
+    let dx = hx-s.bx
+    let dy = hy-s.by
+    let x = bound(a.x+dx,0,there.w-(a.r-a.x))-a.x
+    let y = bound(a.y+dy,0,there.h-(a.b-a.y))-a.y
+    g.shift_x = dx-x
+    g.shift_y = dy-y
+    identify(mut there)
+    let (d,roots) = received(there,from,g.moving,std.num.max(s.reserve,there.next_id),x,y)
+    g.lent.push(s.doc.clone())
+    s.doc = move d
+    set_bits(mut s,roots)
+    g.moving = descendants(s.doc,roots)
+    g.old.push(s.doc.clone())
+}
+
+/// One step for both boards. They look the way the drag left them already.
+fn record_across(mut s:State,g:Gesture) {
+    if g.lent.is_empty() { return }
+    let to = s.active
+    let picked = bits(s)
+    let there = s.doc.clone()
+    s.doc = g.lent[0].clone()
+    activate(mut s,g.home)
+    let here = s.doc.clone()
+    s.doc = g.old[0].clone()
+    let old = checkpoint(s)
+    s.doc = move here
+    activate(mut s,to)
+    s.doc = move there
+    set_bits(mut s,picked)
+    record(mut s,move old)
+}

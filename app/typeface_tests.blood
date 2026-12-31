@@ -1,0 +1,140 @@
+namespace app.tests
+
+fn type_layer(text:str,weight:i32,align:str) -> app.Layer {
+    let l = app.shape("text",20,20,200,20,0)
+    l.text = text.clone()
+    l.weight = weight
+    l.align = align.clone()
+    l
+}
+
+fn one_layer(move l:app.Layer) -> app.State {
+    let s = app.State.new()
+    s.doc = app.Board { paper:8,layers:[move l] }
+    app.identify(mut s.doc)
+    s.others.clear()
+    send(mut s,.Select(0))
+    s
+}
+
+test "colours are the palette or any rgb" {
+    assert app.rgb(app.CUSTOM+0x1a2b3c) == 0x1a2b3c && app.rgb(2) == 0x354bff
+    assert app.read_ink("#1A2b3c") is .Some(n) && n == app.CUSTOM+0x1a2b3c
+    assert app.read_ink("abc") is .Some(n) && n == app.CUSTOM+0xaabbcc
+    assert app.read_ink("#354bff") is .Some(n) && n == 2
+    for bad in ["","#12","#gggggg","#1234567","16"] { assert app.read_ink(bad) is .None }
+    let d = app.Board { paper:app.CUSTOM+0x00ff0a,layers:[app.shape("rect",0,0,9,9,app.CUSTOM+0x0a0b0c)] }
+    assert app.valid(d) && app.svg(d).contains("#00ff0a") && app.svg(d).contains("#0a0b0c")
+    for bad in [16u64,16777215,33554432] { d.layers[0].ink = bad; assert !app.valid(d) }
+}
+
+test "an old file reads as bold and left, and is exported in the type of the canvas" {
+    let d = std.json.decode<app.Board>("{\"paper\":8,\"layers\":[{\"kind\":\"text\",\"x\":1,\"y\":1,\"w\":90,\"h\":20,\"ink\":0,\"text\":\"Old\"}]}") catch { _ => app.Board { paper:0,layers:[] } }
+    let l = d.layers[0]
+    assert app.valid(d) && l.weight == 700 && l.align == "left" && l.lines == 120 && l.fit == "fit"
+    assert app.svg(d).contains("font-family='system-ui,") && !app.svg(d).contains("Helvetica")
+    let page = app.html(one_layer(d.layers[0].clone()))
+    assert page.contains(".text,.button{font-family:system-ui,-apple") && page.contains(".text{line-height:1.2;") && page.contains("text-align:left;cursor:inherit")
+    assert page.contains("left:1px;top:1px;width:90px;height:24px;color:#171822;font-size:20px;font-weight:700;\">Old</p>")
+}
+
+test "weight and alignment reach svg, html and the handoff" {
+    let l = type_layer("¥1,280",500,"right")
+    l.ink = app.CUSTOM+0x7a1fa2
+    let s = one_layer(move l)
+    let art = app.svg(s.doc)
+    assert art.contains("x='220.0' y='39.5") && art.contains("text-anchor='end'") && art.contains("font-weight='500'") && art.contains("system-ui")
+    let page = app.html(s)
+    assert page.contains("font-weight:500;text-align:right") && page.contains("color:#7a1fa2")
+    let raw = handoff_raw(page)
+    assert raw.contains("\"fontWeight\":500,\"textAlign\":\"right\"") && raw.contains("\"hex\":\"#7a1fa2\"") && raw.contains("system-ui")
+}
+
+test "svg shortens styled words that do not fit, as the canvas does" {
+    let l = type_layer("Too long for its own box",400,"right")
+    l.w = 120
+    let s = one_layer(move l)
+    assert app.svg(s.doc).contains("…</text>") && !app.svg(s.doc).contains("own box")
+}
+
+test "a custom colour that no role names keeps its value as its name" {
+    let s = one_layer(app.shape("rect",0,0,99,99,app.CUSTOM+0x7a1fa2))
+    assert handoff_raw(app.html(s)).contains("\"palette-7a1fa2\"")
+}
+
+test "bad weights, alignments and line heights are refused" {
+    let d = app.Board { paper:8,layers:[type_layer("a",450,"left"),type_layer("a",400,"middle")] }
+    assert !app.valid(d)
+    d.layers[0].weight = 400
+    assert !app.valid(d)
+    d.layers[1].align = "center"
+    assert app.valid(d)
+    d.layers[1].lines = 90
+    assert !app.valid(d)
+}
+
+test "the panel sets weight, alignment and a typed colour" {
+    let s = one_layer(type_layer("Price",700,"left"))
+    app.set_value(mut s,"weight","400")
+    app.set_value(mut s,"align","2")
+    app.set_value(mut s,"fill-hex","#7A1FA2")
+    let l = s.doc.layers[0]
+    assert l.weight == 400 && l.align == "right" && l.ink == app.CUSTOM+0x7a1fa2
+    app.set_value(mut s,"fill-hex","purple")
+    app.set_value(mut s,"weight","450")
+    assert s.doc.layers[0].ink == app.CUSTOM+0x7a1fa2 && s.doc.layers[0].weight == 400
+    app.set_value(mut s,"paper-hex","#fafafa")
+    assert s.doc.paper == app.CUSTOM+0xfafafa
+    send(mut s,.Undo)
+    assert s.doc.paper == 8
+}
+
+test "a heavier or longer text grows away from its aligned side" {
+    let l = type_layer("Hamburg 1,280",400,"right")
+    l.x = 200
+    l.w = app.type_need(l.text,20.0,400)
+    let right = l.x+l.w
+    let s = one_layer(move l)
+    app.set_value(mut s,"weight","700")
+    let k = s.doc.layers[0]
+    assert k.x < 200 && k.x+k.w == right && k.w == app.type_need(k.text,20.0,700)
+}
+
+test "line height spaces the lines of a paragraph" {
+    let g = app.shape("group",20,20,200,52,0)
+    g.id = 1
+    g.flow = "column"
+    g.gap = 12
+    g.padding = 0
+    let a = type_layer("one",400,"left")
+    a.parent = 1
+    a.id = 2
+    let b = type_layer("two",400,"left")
+    b.parent = 1
+    b.id = 3
+    b.y = 52
+    let s = app.State.new()
+    s.doc = app.Board { paper:8,layers:[move g,move a,move b],next_id:4 }
+    assert app.valid(s.doc)
+    send(mut s,.Select(1))
+    app.set_value(mut s,"lines","150%")
+    assert s.doc.layers[0].gap == 10 && s.doc.layers[2].y == 50 && s.doc.layers[1].lines == 150 && s.doc.layers[2].lines == 150
+}
+
+test "a picture that fills its box is cropped, not stretched" {
+    let l = app.shape("image",0,0,100,100,0)
+    // The start of a PNG that is 200 wide and 100 high.
+    l.image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAABkCAYAAADDhn8L"
+    for i in 0..1089 { l.preview.push(((i%33)*7).to_u32() << 8) }
+    let c = app.cropped(l)
+    assert c.preview.len() == 1089 && c.preview[0] == (8*7u32) << 8 && c.preview[32] == (24*7u32) << 8 && c.preview[16] == (16*7u32) << 8
+}
+
+test "svg shortens a caption that is longer than its button" {
+    let l = app.shape("button",20,20,170,44,2)
+    l.text = "A caption much longer than its button can hold"
+    let art = app.svg(app.Board { paper:8,layers:[l.clone()] })
+    assert art.contains("A caption") && art.contains("…</text>") && !art.contains("can hold")
+    l.text = "立即报名"
+    assert app.svg(app.Board { paper:8,layers:[l] }).contains(">立即报名</text>")
+}

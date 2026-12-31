@@ -1,0 +1,873 @@
+namespace diagram
+
+/// What the layout needs to know of a graph. Everything here is as if the lines ran down: `w` is across them
+/// and `h` along them, whatever the direction is in the end.
+priv struct Sheet {
+    dots: Vec<engine.Size>
+    /// How far from the middle of a dot's side lines may reach it.
+    reach: Vec<f64>
+    /// Whether a single line should still go to the middle, as on a shape with a corner there.
+    centred: Vec<bool>
+    /// Between two lines on one side of a dot.
+    port: f64
+    /// Room beside a dot for its loops.
+    spare: Vec<f64>
+    /// The size of each edge's label, or zero.
+    labels: Vec<engine.Size>
+    /// The least size of each group, and the room around its content: before and after across, then along.
+    titles: Vec<engine.Size>
+    pads: (f64, f64, f64, f64)
+    /// The least room between two ranks, along the lines.
+    gap: f64
+}
+
+/// The places of everything, turned to the final direction, from 0,0.
+pub struct Arranged {
+    pub dots: Vec<engine.Rect>
+    pub groups: Vec<engine.Rect>
+    /// The corners of each edge from its start to its end. Empty for a loop, a hidden edge or a graph too large to route.
+    pub lines: Vec<Vec<engine.Point>>
+    /// The middle of each label that has a line.
+    pub tags: Vec<engine.Point>
+    pub size: engine.Size
+}
+
+/// What takes a place in a rank: a dot or group, a bend of an edge, its label, or where it leaves its group.
+@derive(Copy, Eq) priv enum Item { Dot(u64), Group(u64), Bend(u64), Tag(u64), Door(u64) }
+
+@derive(Copy) priv struct Vert { item: Item, w: f64, h: f64, rank: u64, x: f64 = 0.0 }
+
+/// A piece of edge `e` from a vert to one in the next rank. The offsets are from the middle of each vert.
+@derive(Copy) priv struct Hop { e: u64, a: u64, b: u64, oa: f64 = 0.0, ob: f64 = 0.0, fixed_a: bool = false, fixed_b: bool = false }
+
+/// An edge between two items of one container, or from an item out of it.
+@derive(Copy) priv struct Tie { e: u64, a: Item, b: Item }
+
+@derive(Copy) priv struct Exit { e: u64, item: Item, down: bool, start: bool }
+
+/// The most bends in all. Edges beyond that are not routed.
+priv const MAX_BENDS: u64 = 30000
+
+/// Between parallel lines.
+priv const TRACK: f64 = 12.0
+
+/// A dot, group or canvas is a container; container 0 is the whole graph and group g is container g + 1.
+priv fn chain(g: Graph, end: Ref) -> Vec<(u64, Item)> {
+    let out: Vec<(u64, Item)> = []
+    let (item, at): (Item, Option<u64>) = match end { .Dot(d) => (.Dot(d), g.dots[d].group), .Group(x) => (.Group(x), g.groups[x].parent) }
+    while at is .Some(x) {
+        out.push((x + 1, item))
+        item = .Group(x)
+        at = g.groups[x].parent
+    }
+    out.push((0, item))
+    out
+}
+
+/// What one container holds and what crosses it.
+priv struct Holder { items: Vec<Item>, ties: Vec<Tie>, exits: Vec<Exit> }
+
+/// Places a graph in ranks, each container on its own from the inside out, so that no group can overlap
+/// what isn't in it. An edge that crosses a group's border gets a lane there, all the way to its node.
+priv fn arrange(g: Graph, sheet: Sheet) -> Arranged {
+    let holders: Vec<Holder> = [Holder { items: [], ties: [], exits: [] } for i in 0..g.groups.len() + 1]
+    for i in 0..g.dots.len() { holders[container(g.dots[i].group)].items.push(.Dot(i)) }
+    for i in 0..g.groups.len() { holders[container(g.groups[i].parent)].items.push(.Group(i)) }
+    let bends: u64 = 0
+    let edges = g.edges.len()
+    let chains: Vec<(Vec<(u64, Item)>, Vec<(u64, Item)>)> = []
+    // How many containers of each chain are inside the one that holds both ends.
+    let depth: Vec<(u64, u64)> = []
+    for e in 0..edges {
+        let a = chain(g, g.edges[e].from)
+        let b = chain(g, g.edges[e].to)
+        let (i, k) = (a.len(), b.len())
+        while i > 0 && k > 0 && a[i - 1].0 == b[k - 1].0 { i -= 1; k -= 1 }
+        depth.push((i, k))
+        if g.edges[e].from != g.edges[e].to {
+            holders[a[i].0].ties.push(Tie { e, a: a[i].1, b: b[k].1 })
+        }
+        chains.push((move a, move b))
+    }
+    let back: Vec<bool> = Vec.filled(edges, false)
+    for h in holders { break_cycles(h, mut back) }
+    for e in 0..edges {
+        for k in 0..depth[e].0 { let (c, item) = chains[e].0[k]; holders[c].exits.push(Exit { e, item, down: !back[e], start: true }) }
+        for k in 0..depth[e].1 { let (c, item) = chains[e].1[k]; holders[c].exits.push(Exit { e, item, down: back[e], start: false }) }
+    }
+    let spots: Vec<Spots> = []
+    // Where the far end of an edge was last time, to order what leaves a group.
+    let hints: Vec<(f64, f64)> = Vec.filled(edges, (0.0, 0.0))
+    let rounds: u64 = if g.groups.is_empty() || !depth.any({ d => d.0 + d.1 > 0 }) { 1 } else { 3 }
+    let out = Arranged { dots: [], groups: [], lines: [], tags: [], size: .{} }
+    for round in 0..rounds {
+        spots = []
+        bends = 0
+        let sizes: Vec<engine.Size> = Vec.filled(g.groups.len(), .{})
+        let doors: Map<u64, f64> = Map.new()
+        for k in 0..holders.len() {
+            let c = holders.len() - 1 - k
+            let level = Tier { verts: [], hops: [], ranks: [], starts: Set.new() }
+            level.build(g, sheet, holders[c], back, sizes, doors, c, mut bends)
+            level.sort(hints, round > 0)
+            level.spread()
+            level.align(sheet)
+            let s = level.finish(sheet, c, back, mut doors)
+            if c > 0 { sizes[c - 1] = s.size }
+            spots.push(move s)
+        }
+        spots.reverse()
+        out = gather(g, sheet, spots, back, depth, chains)
+        for e in 0..edges {
+            hints[e] = (across(out, g.edges[e].from), across(out, g.edges[e].to))
+        }
+    }
+    turn(g.dir, mut out)
+    out
+}
+
+priv fn across(a: Arranged, r: Ref) -> f64 {
+    let box = match r { .Dot(d) => a.dots[d], .Group(x) => a.groups[x] }
+    box.x + box.w / 2.0
+}
+
+priv fn container(group: Option<u64>) -> u64 { if group is .Some(x) { x + 1 } else { 0 } }
+
+/// Marks the edges that must point back for the others to run one way. Follows the order of the text.
+priv fn break_cycles(h: Holder, mut back: Vec<bool>) {
+    let (at, n) = numbered(h.items)
+    let next: Vec<Vec<(u64, u64)>> = [[] for i in 0..n]
+    let entered: Vec<bool> = Vec.filled(n, false)
+    for t in h.ties {
+        next[at.of(t.a)].push((at.of(t.b), t.e))
+        entered[at.of(t.b)] = true
+    }
+    // 0 is new, 1 is on the way down, 2 is done.
+    let state: Vec<u64> = Vec.filled(n, 0)
+    for pass in 0..2 {
+        for i in 0..n {
+            if state[i] != 0 || pass == 0 && entered[i] { continue }
+            let path: Vec<(u64, u64)> = [(i, 0)]
+            state[i] = 1
+            while path.len() > 0 {
+                let top = path.len() - 1
+                let (v, k) = path[top]
+                if k == next[v].len() { state[v] = 2; path.truncate(top); continue }
+                path[top] = (v, k + 1)
+                let (to, e) = next[v][k]
+                if state[to] == 1 { back[e] = true } else if state[to] == 0 { state[to] = 1; path.push((to, 0)) }
+            }
+        }
+    }
+}
+
+/// The place of each dot and group in a list of items.
+priv struct Numbers { dots: Map<u64, u64>, groups: Map<u64, u64> }
+
+priv fn numbered(items: Vec<Item>) -> (Numbers, u64) {
+    let n = Numbers { dots: Map.new(), groups: Map.new() }
+    for i in 0..items.len() {
+        match items[i] { .Dot(d) => n.dots.insert(d, i), .Group(x) => n.groups.insert(x, i), .Bend(_) | .Tag(_) | .Door(_) => {} }
+    }
+    (n, items.len())
+}
+
+priv fn Numbers.of(n: Numbers, item: Item) -> u64 {
+    match item { .Dot(d) => n.dots.get(d) ?? 0, .Group(x) => n.groups.get(x) ?? 0, .Bend(_) | .Tag(_) | .Door(_) => 0 }
+}
+
+/// One container while it is laid out.
+priv struct Tier {
+    verts: Vec<Vert>
+    hops: Vec<Hop>
+    /// The verts of each rank, in order.
+    ranks: Vec<Vec<u64>>
+    /// The edges that start in here, among those with a door.
+    starts: Set<u64>
+}
+
+priv fn door_key(e: u64, c: u64) -> u64 { e * 4096 + c }
+
+/// Gives every item a rank, and every edge a vert in each rank it passes.
+fn Tier.build(mut l: Tier, g: Graph, sheet: Sheet, h: Holder, back: Vec<bool>, sizes: Vec<engine.Size>, doors: Map<u64, f64>, c: u64, mut bends: u64) {
+    let (at, n) = numbered(h.items)
+    // A label takes a rank of its own between two others.
+    let step: u64 = if h.ties.any({ t => sheet.labels[t.e].w > 0.0 }) { 2 } else { 1 }
+    let ends: Vec<(u64, u64)> = [if back[t.e] { (at.of(t.b), at.of(t.a)) } else { (at.of(t.a), at.of(t.b)) } for t in h.ties]
+    let rank: Vec<u64> = Vec.filled(n, 0)
+    let into: Vec<u64> = Vec.filled(n, 0)
+    let next: Vec<Vec<u64>> = [[] for i in 0..n]
+    for t in 0..ends.len() {
+        next[ends[t].0].push(t)
+        into[ends[t].1] += 1
+    }
+    let first = into.clone()
+    let todo: Vec<u64> = [i for i in 0..n if into[i] == 0]
+    let k: u64 = 0
+    while k < todo.len() {
+        let v = todo[k]
+        k += 1
+        for t in next[v] {
+            let to = ends[t].1
+            rank[to] = std.num.max(rank[to], rank[v] + g.edges[h.ties[t].e].span * step)
+            into[to] -= 1
+            if into[to] == 0 { todo.push(to) }
+        }
+    }
+    // What nothing leads to moves down next to what it leads to.
+    for v in 0..n {
+        if first[v] > 0 || next[v].is_empty() { continue }
+        let low = std.u64.MAX
+        for t in next[v] { low = std.num.min(low, rank[ends[t].1] - g.edges[h.ties[t].e].span * step) }
+        rank[v] = low
+    }
+    let last = rank.fold(0u64) { a, b => std.num.max(a, b) }
+    let alone = [i for i in 0..n if first[i] == 0 && next[i].is_empty()]
+    if alone.len() > 6 || alone.len() < n && alone.len() > 4 {
+        let columns = std.num.max(6, std.f64.ceil(std.f64.sqrt(alone.len().to_f64())).to_u64())
+        let start = if alone.len() < n { last + step } else { 0 }
+        for i in 0..alone.len() { rank[alone[i]] = start + i / columns * step }
+        last = rank[alone[alone.len() - 1]]
+    }
+    let up = h.exits.any { x => !x.down }
+    for i in 0..n {
+        let size = match h.items[i] {
+            .Dot(d) => engine.Size { w: sheet.dots[d].w + sheet.spare[d] * 2.0, h: sheet.dots[d].h }
+            .Group(x) => sizes[x]
+            .Bend(_) | .Tag(_) | .Door(_) => engine.Size {}
+        }
+        l.verts.push(Vert { item: h.items[i], w: size.w, h: size.h, rank: rank[i] + (if up { 1 } else { 0 }) })
+    }
+    if up { last += 1 }
+    let bottom = if h.exits.any({ x => x.down }) { last + 1 } else { last }
+    for t in 0..ends.len() {
+        let e = h.ties[t].e
+        let (a, b) = ends[t]
+        let (from, to) = (l.verts[a].rank, l.verts[b].rank)
+        bends += to - from - 1
+        if bends > MAX_BENDS { continue }
+        let tag = if sheet.labels[e].w > 0.0 { (from + to) / 2 } else { 0 }
+        l.string(sheet, e, a, b, tag, doors)
+    }
+    for x in h.exits {
+        let v = at.of(x.item)
+        let r = l.verts[v].rank
+        bends += if x.down { bottom - r } else { r }
+        if bends > MAX_BENDS { continue }
+        let door = l.verts.len()
+        l.verts.push(Vert { item: .Door(x.e), w: 0.0, h: 0.0, rank: if x.down { bottom } else { 0 } })
+        if x.start { l.starts.insert(x.e) }
+        if x.down { l.string(sheet, x.e, v, door, 0, doors) } else { l.string(sheet, x.e, door, v, 0, doors) }
+    }
+    for r in 0..=bottom { l.ranks.push([]) }
+}
+
+/// Adds the hops of one edge down from `a` to `b`.
+fn Tier.string(mut l: Tier, sheet: Sheet, e: u64, a: u64, b: u64, tag: u64, doors: Map<u64, f64>) {
+    let last = a
+    for r in l.verts[a].rank + 1..l.verts[b].rank {
+        let size = sheet.labels[e]
+        l.verts.push(if r == tag { Vert { item: .Tag(e), w: size.w + 12.0, h: size.h + 8.0, rank: r } } else { Vert { item: .Bend(e), w: 0.0, h: 0.0, rank: r } })
+        l.hops.push(l.hop(e, last, l.verts.len() - 1, doors))
+        last = l.verts.len() - 1
+    }
+    l.hops.push(l.hop(e, last, b, doors))
+}
+
+fn Tier.hop(l: Tier, e: u64, a: u64, b: u64, doors: Map<u64, f64>) -> Hop {
+    let out = Hop { e, a, b }
+    if l.verts[a].item is .Group(x) { if doors.get_view(door_key(e, x + 1)) is .Some(at) { out.oa = at - l.verts[a].w / 2.0; out.fixed_a = true } }
+    if l.verts[b].item is .Group(x) { if doors.get_view(door_key(e, x + 1)) is .Some(at) { out.ob = at - l.verts[b].w / 2.0; out.fixed_b = true } }
+    out
+}
+
+/// For each vert, its hops up and down.
+fn Tier.links(l: Tier) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
+    let up: Vec<Vec<u64>> = [[] for v in l.verts]
+    let down: Vec<Vec<u64>> = [[] for v in l.verts]
+    for i in 0..l.hops.len() { up[l.hops[i].b].push(i); down[l.hops[i].a].push(i) }
+    (up, down)
+}
+
+/// Orders each rank so that few lines cross: each vert goes to the average place of its neighbours, over and over.
+fn Tier.sort(mut l: Tier, hints: Vec<(f64, f64)>, hinted: bool) {
+    let (up, down) = l.links()
+    // Start with neighbours together.
+    let seen: Vec<bool> = Vec.filled(l.verts.len(), false)
+    for v in 0..l.verts.len() {
+        if seen[v] || up[v].len() > 0 { continue }
+        let todo: Vec<u64> = [v]
+        while todo.try_pop() is .Some(at) {
+            if seen[at] { continue }
+            seen[at] = true
+            l.ranks[l.verts[at].rank].push(at)
+            for k in 0..down[at].len() { todo.push(l.hops[down[at][down[at].len() - 1 - k]].b) }
+        }
+    }
+    let place: Vec<f64> = Vec.filled(l.verts.len(), 0.0)
+    for r in l.ranks { for i in 0..r.len() { place[r[i]] = i.to_f64() } }
+    // Doors follow what is on the other side of the border.
+    let wish: Vec<Option<f64>> = Vec.filled(l.verts.len(), .None)
+    if hinted {
+        for r in l.ranks {
+            let doors = [v for v in r if l.verts[v].item is .Door(_)]
+            if doors.is_empty() { continue }
+            let far = [l.far(v, hints) for v in doors]
+            let order = [i for i in 0..doors.len()]
+            order.sort_by { a, b => rising(far[a], far[b]) }
+            for i in 0..order.len() { wish[doors[order[i]]] = .Some(i.to_f64()) }
+        }
+    }
+    let best = l.ranks.clone()
+    let least = l.crossings(place)
+    let idle: u64 = 0
+    for i in 0..24u64 {
+        if least == 0 && !(hinted && i < 4) || idle > 7 { break }
+        let downwards = i % 2 == 0
+        for k in 0..l.ranks.len() {
+            let r = if downwards { k } else { l.ranks.len() - 1 - k }
+            let key: Vec<f64> = []
+            for v in l.ranks[r] {
+                let near = if downwards { up[v] } else { down[v] }
+                let sum = 0.0
+                for h in near { sum += place[if downwards { l.hops[h].a } else { l.hops[h].b }] + (if downwards { l.hops[h].oa } else { l.hops[h].ob }) * 0.0001 }
+                key.push(if wish[v] is .Some(w) { w } else if near.is_empty() { place[v] } else { sum / near.len().to_f64() })
+            }
+            let order = [j for j in 0..key.len()]
+            order.sort_by { a, b => rising(key[a], key[b]) }
+            let now = [l.ranks[r][j] for j in order]
+            for j in 0..now.len() { place[now[j]] = j.to_f64() }
+            l.ranks[r] = move now
+        }
+        l.swap_neighbours(up, down, mut place, wish)
+        let count = l.crossings(place)
+        if count < least || hinted && i == 0 { least = count; best = l.ranks.clone(); idle = 0 } else { idle += 1 }
+    }
+    l.ranks = move best
+}
+
+/// Where the edge through a door has its other end.
+fn Tier.far(l: Tier, v: u64, hints: Vec<(f64, f64)>) -> f64 {
+    let .Door(e) = l.verts[v].item else { return 0.0 }
+    if l.starts.contains(e) { hints[e].1 } else { hints[e].0 }
+}
+
+priv fn rising(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// How many pairs of lines cross between two ranks, for all ranks.
+fn Tier.crossings(l: Tier, place: Vec<f64>) -> u64 {
+    let by_rank: Vec<Vec<(f64, u64)>> = [[] for r in l.ranks]
+    for h in l.hops { by_rank[l.verts[h.a].rank].push((place[h.a], place[h.b].to_u64())) }
+    let total: u64 = 0
+    for r in 0..by_rank.len() {
+        if by_rank[r].len() < 2 { continue }
+        by_rank[r].sort_by { a, b => if a.0 == b.0 { rising(a.1.to_f64(), b.1.to_f64()) } else { rising(a.0, b.0) } }
+        // A Fenwick tree counts how many earlier lines end further right.
+        let size = l.ranks[r + 1].len()
+        let tree: Vec<u64> = Vec.filled(size + 1, 0)
+        for i in 0..by_rank[r].len() {
+            let to = by_rank[r][i].1
+            let left: u64 = 0
+            let k = to + 1
+            while k > 0 { left += tree[k]; k -= lowest_bit(k) }
+            total += i - left
+            k = to + 1
+            while k <= size { tree[k] += 1; k += lowest_bit(k) }
+        }
+    }
+    total
+}
+
+priv fn lowest_bit(k: u64) -> u64 { k - (k & (k - 1)) }
+
+/// Swaps verts next to each other wherever that takes away crossings.
+fn Tier.swap_neighbours(mut l: Tier, up: Vec<Vec<u64>>, down: Vec<Vec<u64>>, mut place: Vec<f64>, wish: Vec<Option<f64>>) {
+    if l.hops.len() > 3000 { return }
+    for pass in 0..3 {
+        let better = false
+        for r in 0..l.ranks.len() {
+            for i in 1..l.ranks[r].len() {
+                let u = l.ranks[r][i - 1]
+                let v = l.ranks[r][i]
+                if wish[u].is_some() && wish[v].is_some() { continue }
+                let now: u64 = 0
+                let then: u64 = 0
+                for a in up[u] { for b in up[v] {
+                    let (x, y) = (place[l.hops[a].a], place[l.hops[b].a])
+                    if x > y { now += 1 } else if x < y { then += 1 }
+                } }
+                for a in down[u] { for b in down[v] {
+                    let (x, y) = (place[l.hops[a].b], place[l.hops[b].b])
+                    if x > y { now += 1 } else if x < y { then += 1 }
+                } }
+                if then < now {
+                    l.ranks[r].swap(i - 1, i)
+                    place[v] = (i - 1).to_f64()
+                    place[u] = i.to_f64()
+                    better = true
+                }
+            }
+        }
+        if !better { return }
+    }
+}
+
+priv fn Item.solid(i: Item) -> bool { i is .Dot(_) | .Group(_) }
+
+priv fn apart(a: Vert, b: Vert) -> f64 {
+    let room = if a.item.solid() && b.item.solid() { 36.0 } else if a.item is .Door(_) && b.item is .Door(_) { TRACK } else { 20.0 }
+    (a.w + b.w) / 2.0 + room
+}
+
+/// Gives each vert its place across: near its neighbours, in the order of its rank, without overlap.
+fn Tier.spread(mut l: Tier) {
+    let (up, down) = l.links()
+    for r in l.ranks {
+        for i in 1..r.len() { l.verts[r[i]].x = l.verts[r[i - 1]].x + apart(l.verts[r[i - 1]], l.verts[r[i]]) }
+    }
+    for i in 0..14u64 {
+        for k in 0..l.ranks.len() {
+            let r = if i % 2 == 0 { k } else { l.ranks.len() - 1 - k }
+            let wants: Vec<(f64, f64)> = []
+            for v in l.ranks[r] {
+                let sum = 0.0
+                let weight = 0.0
+                if i % 2 == 0 || i > 9 {
+                    for h in up[v] {
+                        let p = l.hops[h]
+                        let w = stiff(l.verts[p.a], l.verts[v])
+                        sum += (l.verts[p.a].x + p.oa - p.ob) * w
+                        weight += w
+                    }
+                }
+                if i % 2 == 1 || i > 9 {
+                    for h in down[v] {
+                        let p = l.hops[h]
+                        let w = stiff(l.verts[p.b], l.verts[v])
+                        sum += (l.verts[p.b].x + p.ob - p.oa) * w
+                        weight += w
+                    }
+                }
+                wants.push(if weight > 0.0 { (sum / weight, weight) } else { (l.verts[v].x, 0.1) })
+            }
+            l.settle(r, wants)
+        }
+    }
+    for v in mut l.verts { v.x = std.f64.round(v.x) }
+}
+
+priv fn stiff(a: Vert, b: Vert) -> f64 {
+    if a.item.solid() && b.item.solid() { 1.0 } else if a.item.solid() || b.item.solid() { 2.0 } else { 8.0 }
+}
+
+/// The places closest to the wanted ones, in squares by weight, that keep order and distance: verts that
+/// press against each other move as one block.
+fn Tier.settle(mut l: Tier, r: u64, wants: Vec<(f64, f64)>) {
+    // Each block: its place, weight and how many verts.
+    let blocks: Vec<(f64, f64, u64)> = []
+    let shift: Vec<f64> = []
+    let off = 0.0
+    for i in 0..wants.len() {
+        if i > 0 { off += apart(l.verts[l.ranks[r][i - 1]], l.verts[l.ranks[r][i]]) }
+        shift.push(off)
+        let now = (wants[i].0 - off, wants[i].1, 1u64)
+        while blocks.len() > 0 && blocks[blocks.len() - 1].0 > now.0 {
+            let b = blocks[blocks.len() - 1]
+            blocks.truncate(blocks.len() - 1)
+            now = ((b.0 * b.1 + now.0 * now.1) / (b.1 + now.1), b.1 + now.1, b.2 + now.2)
+        }
+        blocks.push(now)
+    }
+    let i: u64 = 0
+    for b in blocks {
+        for k in 0..b.2 {
+            l.verts[l.ranks[r][i]].x = b.0 + shift[i]
+            i += 1
+        }
+    }
+}
+
+/// A laid out container, in its own coordinates.
+priv struct Spots {
+    items: Vec<(Item, engine.Rect)>
+    /// The pieces of edges, each from top to bottom.
+    lines: Vec<(u64, Vec<engine.Point>)>
+    tags: Vec<(u64, engine.Point)>
+    size: engine.Size
+}
+
+fn Tier.finish(mut l: Tier, sheet: Sheet, c: u64, back: Vec<bool>, mut doors: Map<u64, f64>) -> Spots {
+    let out = Spots { items: [], lines: [], tags: [], size: .{} }
+    let (left, right, top, under): (f64, f64, f64, f64) = if c == 0 { (0.0, 0.0, 0.0, 0.0) } else { sheet.pads }
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for v in l.verts { low = std.f64.min(low, v.x - v.w / 2.0); high = std.f64.max(high, v.x + v.w / 2.0) }
+    if l.verts.is_empty() { low = 0.0; high = 0.0 }
+    let least = if c == 0 { 0.0 } else { std.f64.max(sheet.titles[c - 1].w, 60.0) }
+    let grow = std.f64.max(least - (high - low + left + right), 0.0)
+    let shift = std.f64.round(left + grow / 2.0 - low)
+    for v in mut l.verts { v.x += shift }
+    out.size.w = std.f64.ceil(high - low + left + right + grow)
+    let (up, down) = l.links()
+    let ends = l.ends(sheet, up, down)
+    l.smooth(down, mut ends)
+    let y = top
+    let tall = [r.fold(0.0f64) { m, v => std.f64.max(m, l.verts[v].h) } for r in l.ranks]
+    let lanes: Vec<Vec<u64>> = [[] for r in l.ranks]
+    for h in 0..l.hops.len() { lanes[l.verts[l.hops[h].a].rank].push(h) }
+    let pieces: Vec<Vec<engine.Point>> = [[] for h in l.hops]
+    let labelled = l.verts.any { v => v.item is .Tag(_) }
+    let boxes: Vec<engine.Rect> = Vec.filled(l.verts.len(), .{})
+    for r in 0..l.ranks.len() {
+        for v in l.ranks[r] {
+            let at = l.verts[v]
+            boxes[v] = engine.Rect { x: at.x - at.w / 2.0, y: y + std.f64.floor((tall[r] - at.h) / 2.0), w: at.w, h: at.h }
+        }
+        y += tall[r]
+        if r + 1 == l.ranks.len() { break }
+        let (track, count) = tracks(ends, lanes[r])
+        let border = l.ranks[r].any({ v => l.verts[v].item is .Door(_) }) && tall[r] == 0.0 || l.ranks[r + 1].all({ v => l.verts[v].item is .Door(_) })
+        let room = if border { if count == 0 { 0.0 } else { 14.0 } } else if labelled { sheet.gap / 2.0 } else { sheet.gap }
+        if count > 0 { room = std.f64.max(room, (count - 1).to_f64() * TRACK + (if border { 28.0 } else { 40.0 })) }
+        let first = y + std.f64.floor((room - (std.num.max(count, 1) - 1).to_f64() * TRACK) / 2.0)
+        for k in 0..lanes[r].len() {
+            let h = lanes[r][k]
+            let (a, b) = ends[h]
+            if track[k] is .Some(t) {
+                pieces[h].push(engine.Point { x: a, y: first + t.to_f64() * TRACK })
+                pieces[h].push(engine.Point { x: b, y: first + t.to_f64() * TRACK })
+            }
+        }
+        y += room
+    }
+    out.size.h = std.f64.max(y + under, if c == 0 { 0.0 } else { std.f64.max(sheet.titles[c - 1].h, 40.0) })
+    for v in 0..l.verts.len() {
+        match l.verts[v].item {
+            .Dot(d) => out.items.push((.Dot(d), engine.Rect { x: boxes[v].x + sheet.spare[d], w: boxes[v].w - sheet.spare[d] * 2.0, ..boxes[v] }))
+            .Group(x) => out.items.push((.Group(x), boxes[v]))
+            .Tag(e) => out.tags.push((e, engine.Point { x: l.verts[v].x, y: boxes[v].y + boxes[v].h / 2.0 }))
+            .Door(e) => doors.insert(door_key(e, c), l.verts[v].x)
+            .Bend(_) => {}
+        }
+    }
+    // Follow each edge down from where it starts.
+    for h in 0..l.hops.len() {
+        let a = l.verts[l.hops[h].a]
+        if a.item is .Bend(_) | .Tag(_) { continue }
+        let e = l.hops[h].e
+        let line: Vec<engine.Point> = [engine.Point { x: ends[h].0, y: if a.item is .Door(_) { 0.0 } else { boxes[l.hops[h].a].bottom() } }]
+        let at = h
+        while true {
+            line.append_copy(pieces[at])
+            let b = l.hops[at].b
+            if l.verts[b].item is .Bend(_) | .Tag(_) { at = down[b][0]; continue }
+            line.push(engine.Point { x: ends[at].1, y: if l.verts[b].item is .Door(_) { out.size.h } else { boxes[b].y } })
+            break
+        }
+        out.lines.push((e, move line))
+    }
+    out
+}
+
+/// Where each hop leaves its upper vert and reaches its lower one.
+fn Tier.ends(l: Tier, sheet: Sheet, up: Vec<Vec<u64>>, down: Vec<Vec<u64>>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = [(l.verts[h.a].x + h.oa, l.verts[h.b].x + h.ob) for h in l.hops]
+    for r in l.ranks {
+        for v in r {
+            if l.loose(sheet, v) {
+                l.ports(sheet, v, up[v], false, mut out)
+                l.ports(sheet, v, down[v], true, mut out)
+            }
+        }
+    }
+    out
+}
+
+/// Moves the verts of an edge a few px to where the edge leaves its node, so that no tiny step is left.
+fn Tier.smooth(mut l: Tier, down: Vec<Vec<u64>>, mut ends: Vec<(f64, f64)>) {
+    let place: Vec<u64> = Vec.filled(l.verts.len(), 0)
+    for r in l.ranks { for i in 0..r.len() { place[r[i]] = i } }
+    for h in 0..l.hops.len() {
+        let a = l.hops[h].a
+        if l.verts[a].item is .Bend(_) | .Tag(_) { continue }
+        let way: Vec<u64> = [h]
+        let run: Vec<u64> = []
+        if l.verts[a].item is .Door(_) { run.push(a) }
+        while l.verts[l.hops[way[way.len() - 1]].b].item is .Bend(_) | .Tag(_) {
+            let v = l.hops[way[way.len() - 1]].b
+            run.push(v)
+            way.push(down[v][0])
+        }
+        let b = l.hops[way[way.len() - 1]].b
+        if l.verts[b].item is .Door(_) { run.push(b) }
+        if run.is_empty() { continue }
+        let (first, last) = (ends[h].0, ends[way[way.len() - 1]].1)
+        for back in [false, true] {
+            if (if back { l.verts[b].item is .Door(_) } else { l.verts[a].item is .Door(_) }) { continue }
+            let (goal, other) = if back { (last, first) } else { (first, last) }
+            let x = l.verts[run[if back { run.len() - 1 } else { 0 }]].x
+            let off = std.f64.abs(goal - x)
+            if off < 0.01 || off > 10.0 { continue }
+            let count: u64 = 0
+            let clear = true
+            while count < run.len() {
+                let v = run[if back { run.len() - 1 - count } else { count }]
+                if std.f64.abs(l.verts[v].x - x) > 0.01 { break }
+                let (lo, hi) = l.freedom(l.verts[v].rank, place[v])
+                if goal < lo - 12.0 || goal > hi + 12.0 { clear = false }
+                // Doors are only a track apart.
+                if l.verts[v].item is .Door(_) && (goal < lo - 4.0 || goal > hi + 4.0) { clear = false }
+                count += 1
+            }
+            let far_door = if back { l.verts[a].item is .Door(_) } else { l.verts[b].item is .Door(_) }
+            if !clear || count == run.len() && !far_door && std.f64.abs(other - x) < 0.01 { continue }
+            for k in 0..count { l.verts[run[if back { run.len() - 1 - k } else { k }]].x = goal }
+        }
+        for k in 0..way.len() {
+            let p = l.hops[way[k]]
+            if !l.verts[p.a].item.solid() { ends[way[k]].0 = l.verts[p.a].x }
+            if !l.verts[p.b].item.solid() { ends[way[k]].1 = l.verts[p.b].x }
+        }
+    }
+}
+
+/// Whether lines have a choice where to meet the vert.
+fn Tier.loose(l: Tier, sheet: Sheet, v: u64) -> bool {
+    match l.verts[v].item { .Dot(d) => sheet.reach[d] > 0.0, .Group(_) => true, .Bend(_) | .Tag(_) | .Door(_) => false }
+}
+
+fn Tier.half(l: Tier, sheet: Sheet, v: u64) -> f64 {
+    if l.verts[v].item is .Dot(d) { sheet.reach[d] } else { std.f64.max(l.verts[v].w / 2.0 - 12.0, 0.0) }
+}
+
+fn Tier.inner(l: Tier, sheet: Sheet, v: u64) -> (f64, f64) {
+    let x = l.verts[v].x
+    let half = l.half(sheet, v)
+    (x - half, x + half)
+}
+
+/// How far a vert may move without touching its neighbours.
+fn Tier.freedom(l: Tier, r: u64, i: u64) -> (f64, f64) {
+    let v = l.ranks[r][i]
+    let lo = if i == 0 { -std.f64.INFINITY } else { l.verts[l.ranks[r][i - 1]].x + apart(l.verts[l.ranks[r][i - 1]], l.verts[v]) }
+    let hi = if i + 1 == l.ranks[r].len() { std.f64.INFINITY } else { l.verts[l.ranks[r][i + 1]].x - apart(l.verts[v], l.verts[l.ranks[r][i + 1]]) }
+    (lo, hi)
+}
+
+/// Takes the small steps out of lines: first of the verts of each long edge, then of nodes that are nearly in line.
+fn Tier.align(mut l: Tier, sheet: Sheet) {
+    let (up, down) = l.links()
+    let place: Vec<u64> = Vec.filled(l.verts.len(), 0)
+    for r in l.ranks { for i in 0..r.len() { place[r[i]] = i } }
+    for pass in 0..4 {
+        for h in 0..l.hops.len() {
+            let a = l.hops[h].a
+            if l.verts[a].item is .Bend(_) | .Tag(_) { continue }
+            // The verts of this edge between two solid ones, doors included.
+            let run: Vec<u64> = []
+            if l.verts[a].item is .Door(_) { run.push(a) }
+            let at = h
+            while l.verts[l.hops[at].b].item is .Bend(_) | .Tag(_) { run.push(l.hops[at].b); at = down[l.hops[at].b][0] }
+            let b = l.hops[at].b
+            if l.verts[b].item is .Door(_) { run.push(b) }
+            let from = l.verts[a].x + l.hops[h].oa
+            let to = l.verts[b].x + l.hops[at].ob
+            let k: u64 = 0
+            while k < run.len() {
+                let lo = -std.f64.INFINITY
+                let hi = std.f64.INFINITY
+                let end = k
+                let sum = 0.0
+                while end < run.len() {
+                    let (x, y) = l.freedom(l.verts[run[end]].rank, place[run[end]])
+                    if std.f64.max(lo, x) > std.f64.min(hi, y) { break }
+                    lo = std.f64.max(lo, x)
+                    hi = std.f64.min(hi, y)
+                    sum += l.verts[run[end]].x
+                    end += 1
+                }
+                if end == k { k += 1; continue }
+                let x = std.f64.round(sum / (end - k).to_f64())
+                // In line with the end it leads to, where that is close.
+                let only = down[a].len() == 1 && k == 0 && std.f64.abs(from - x) < 40.0 && from >= lo && from <= hi
+                if !only && end == run.len() && std.f64.abs(to - x) < 40.0 && to >= lo && to <= hi { x = to }
+                else if k == 0 && std.f64.abs(from - x) < 40.0 && from >= lo && from <= hi { x = from }
+                x = std.f64.clamp(x, lo, hi)
+                for i in k..end { l.verts[run[i]].x = x }
+                k = end
+            }
+        }
+        // Lines go last.
+        if pass == 3 { break }
+        for v in 0..l.verts.len() {
+            if !l.verts[v].item.solid() { continue }
+            let (lo, hi) = l.freedom(l.verts[v].rank, place[v])
+            let half = l.half(sheet, v)
+            let wants: Vec<(f64, f64)> = []
+            for h in up[v] { let p = l.hops[h]; wants.push((l.verts[p.a].x + p.oa - p.ob, if p.fixed_b { 0.0 } else { half + l.half(sheet, p.a) * 0.5 })) }
+            for h in down[v] { let p = l.hops[h]; wants.push((l.verts[p.b].x + p.ob - p.oa, if p.fixed_a { 0.0 } else { half + l.half(sheet, p.b) * 0.5 })) }
+            if wants.len() > 40 { continue }
+            let best = l.verts[v].x
+            let most = straight(wants, best)
+            for (x, _) in wants {
+                if x < lo || x > hi || std.f64.abs(x - l.verts[v].x) > 60.0 { continue }
+                let n = straight(wants, x)
+                if n > most { most = n; best = x }
+            }
+            l.verts[v].x = best
+        }
+    }
+}
+
+/// How many lines run straight with the vert at `x`. One right in the middle counts a little more.
+priv fn straight(wants: Vec<(f64, f64)>, x: f64) -> f64 {
+    let n = 0.0
+    for (at, slack) in wants { let d = std.f64.abs(at - x); if d < 0.01 { n += 1.1 } else if d <= slack { n += 1.0 } }
+    n
+}
+
+/// Spreads the hops on one side of a vert, each as straight as it can be.
+fn Tier.ports(l: Tier, sheet: Sheet, v: u64, hops: Vec<u64>, below: bool, mut out: Vec<(f64, f64)>) {
+    let mine = [h for h in hops if !(if below { l.hops[h].fixed_a } else { l.hops[h].fixed_b })]
+    if mine.is_empty() { return }
+    let (from, to) = l.inner(sheet, v)
+    if to <= from { return }
+    let middle = l.verts[v].x
+    if mine.len() == 1 {
+        if l.verts[v].item is .Dot(d) { if sheet.centred[d] { if below { out[mine[0]].0 = middle } else { out[mine[0]].1 = middle }; return } }
+    }
+    mine.sort_by { a, b =>
+        let (x, y) = if below { (l.verts[l.hops[a].b].x + l.hops[a].ob, l.verts[l.hops[b].b].x + l.hops[b].ob) } else { (out[a].0, out[b].0) }
+        if x == y { rising(a.to_f64(), b.to_f64()) } else { rising(x, y) }
+    }
+    let gap = std.f64.min(sheet.port, (to - from) / std.num.max(mine.len() - 1, 1).to_f64())
+    // As in `settle`, with both ends of the side as limits.
+    let blocks: Vec<(f64, u64)> = []
+    for i in 0..mine.len() {
+        let h = l.hops[mine[i]]
+        let want = if below {
+            let other = l.verts[h.b].x + h.ob
+            if h.fixed_b || !l.loose(sheet, h.b) { other } else {
+                // Any place that both sides share makes a straight line.
+                let (a, b) = l.inner(sheet, h.b)
+                let (lo, hi) = (std.f64.max(a, from), std.f64.min(b, to))
+                if lo <= hi { std.f64.clamp(middle, lo, hi) } else { other }
+            }
+        } else { out[mine[i]].0 }
+        if want < from || want > to { want = middle + std.f64.clamp(want - middle, -gap, gap) }
+        let now = (want - gap * i.to_f64(), 1u64)
+        while blocks.len() > 0 && blocks[blocks.len() - 1].0 > now.0 {
+            let b = blocks[blocks.len() - 1]
+            blocks.truncate(blocks.len() - 1)
+            now = ((b.0 * b.1.to_f64() + now.0 * now.1.to_f64()) / (b.1 + now.1).to_f64(), b.1 + now.1)
+        }
+        blocks.push(now)
+    }
+    let i: u64 = 0
+    for b in blocks {
+        for k in 0..b.1 {
+            let x = std.f64.clamp(b.0, from, std.f64.max(to - gap * (mine.len() - 1).to_f64(), from)) + gap * i.to_f64()
+            let h = mine[i]
+            if below { out[h].0 = x } else { out[h].1 = x }
+            i += 1
+        }
+    }
+}
+
+/// Gives each hop that isn't straight a track of its own where others would run over it, and tells how many there are.
+priv fn tracks(ends: Vec<(f64, f64)>, lanes: Vec<u64>) -> (Vec<Option<u64>>, u64) {
+    let out: Vec<Option<u64>> = Vec.filled(lanes.len(), .None)
+    let bent = [k for k in 0..lanes.len() if std.f64.abs(ends[lanes[k]].0 - ends[lanes[k]].1) > 0.01]
+    // Lines that go right nest from the outside in, and so do those that go left. That saves crossings.
+    bent.sort_by { a, b =>
+        let (p, q) = (ends[lanes[a]], ends[lanes[b]])
+        let (left, other) = (p.1 < p.0, q.1 < q.0)
+        if left != other { if left { .Less } else { .Greater } }
+        else if p.0 == q.0 { rising(a.to_f64(), b.to_f64()) }
+        else if left { rising(p.0, q.0) } else { rising(q.0, p.0) }
+    }
+    let used: Vec<(f64, f64, u64)> = []
+    let count: u64 = 0
+    // Beyond this many the search for free tracks costs more than it gives.
+    let exact = bent.len() <= 2000
+    for k in bent {
+        let (a, b) = ends[lanes[k]]
+        let (lo, hi) = (std.f64.min(a, b) - 4.0, std.f64.max(a, b) + 4.0)
+        let t: u64 = 0
+        if exact { for u in used { if u.0 < hi && lo < u.1 { t = std.num.max(t, u.2 + 1) } } } else { t = count % 64 }
+        used.push((lo, hi, t))
+        count = std.num.max(count, t + 1)
+        out[k] = .Some(t)
+    }
+    (out, if exact { count } else { std.num.min(count, 64) })
+}
+
+/// Puts the containers into each other and joins the pieces of each edge.
+priv fn gather(g: Graph, sheet: Sheet, spots: Vec<Spots>, back: Vec<bool>, depth: Vec<(u64, u64)>, chains: Vec<(Vec<(u64, Item)>, Vec<(u64, Item)>)>) -> Arranged {
+    let edges = g.edges.len()
+    let out = Arranged {
+        dots: Vec.filled(g.dots.len(), .{}), groups: Vec.filled(g.groups.len(), .{}), lines: [[] for e in 0..edges]
+        tags: Vec.filled(edges, .{}), size: spots[0].size
+    }
+    let found: Vec<Vec<(u64, u64)>> = [[] for e in 0..edges]
+    for c in 0..spots.len() {
+        // A parent comes first, so its place is known.
+        let (x, y): (f64, f64) = if c == 0 { (0.0, 0.0) } else { (out.groups[c - 1].x, out.groups[c - 1].y) }
+        for (item, r) in spots[c].items {
+            let there = engine.Rect { x: r.x + x, y: r.y + y, ..r }
+            match item { .Dot(d) => out.dots[d] = there, .Group(k) => out.groups[k] = there, .Bend(_) | .Tag(_) | .Door(_) => {} }
+        }
+        for (e, p) in spots[c].tags { out.tags[e] = engine.Point { x: p.x + x, y: p.y + y } }
+        for i in 0..spots[c].lines.len() { found[spots[c].lines[i].0].push((c, i)) }
+    }
+    for e in 0..edges {
+        if g.edges[e].from == g.edges[e].to { continue }
+        let (a, b) = chains[e]
+        // From the inside of the start out, across, and into the inside of the end.
+        let way: Vec<u64> = [a[k].0 for k in 0..depth[e].0]
+        way.push(a[depth[e].0].0)
+        for k in 0..depth[e].1 { way.push(b[depth[e].1 - 1 - k].0) }
+        if found[e].len() != way.len() { continue }
+        let line: Vec<engine.Point> = []
+        for c in way {
+            for (holder, i) in found[e] {
+                if holder != c { continue }
+                let (x, y): (f64, f64) = if c == 0 { (0.0, 0.0) } else { (out.groups[c - 1].x, out.groups[c - 1].y) }
+                let piece = [engine.Point { x: p.x + x, y: p.y + y } for p in spots[c].lines[i].1]
+                if back[e] { piece.reverse() }
+                line.append_copy(piece)
+            }
+        }
+        out.lines[e] = move line
+    }
+    out
+}
+
+/// From lines that run down to the direction asked for.
+priv fn turn(dir: Dir, mut a: Arranged) {
+    if dir is .Down { return }
+    let (w, h) = (a.size.w, a.size.h)
+    for r in mut a.dots { r = turn_rect(dir, h, r) }
+    for r in mut a.groups { r = turn_rect(dir, h, r) }
+    for line in mut a.lines { for p in mut line { p = turn_point(dir, h, p) } }
+    for p in mut a.tags { p = turn_point(dir, h, p) }
+    if !(dir is .Up) { a.size = engine.Size { w: h, h: w } }
+}
+
+priv fn turn_point(dir: Dir, h: f64, p: engine.Point) -> engine.Point {
+    match dir {
+        .Down => p
+        .Up => engine.Point { x: p.x, y: h - p.y }
+        .Right => engine.Point { x: p.y, y: p.x }
+        .Left => engine.Point { x: h - p.y, y: p.x }
+    }
+}
+
+priv fn turn_rect(dir: Dir, h: f64, r: engine.Rect) -> engine.Rect {
+    match dir {
+        .Down => r
+        .Up => engine.Rect { x: r.x, y: h - r.y - r.h, w: r.w, h: r.h }
+        .Right => engine.Rect { x: r.y, y: r.x, w: r.h, h: r.w }
+        .Left => engine.Rect { x: h - r.y - r.h, y: r.x, w: r.h, h: r.w }
+    }
+}

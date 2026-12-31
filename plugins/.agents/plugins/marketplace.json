@@ -1,0 +1,20 @@
+{
+  "name": "blood-canvas",
+  "interface": {
+    "displayName": "Blood Canvas"
+  },
+  "plugins": [
+    {
+      "name": "blood-canvas",
+      "source": {
+        "source": "local",
+        "path": "./blood-canvas"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Design"
+    }
+  ]
+}

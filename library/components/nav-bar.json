@@ -1,0 +1,145 @@
+{
+  "id": "nav-bar", "title": "导航栏", "when": "告诉用户在哪一页、怎么回去；右侧最多放一个操作。", "avoid": "首页不需要返回键，可以直接用大标题。", "note": "左右两侧保持等宽，标题才会居中。",
+  "width": 390,
+  "states": [
+    {
+      "name": "大标题",
+      "node": {
+        "type": "row", "height": 64, "width": "fill", "padding": [0, 16], "gap": 0,
+        "children": [
+          {"type": "text", "text": "我的借阅", "size": 28, "width": "fill"},
+          {"type": "icon", "icon": "ellipsis", "size": 24, "color": "#1B1D22"}
+        ]
+      }
+    },
+    {
+      "name": "子页面",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "height": 56, "width": "fill", "padding": [0, 16], "justify": "between", "gap": 0,
+            "children": [
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "start", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "width": 44, "height": 44, "action": "back", "gap": 0,
+                    "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#1B1D22"}]
+                  }
+                ]
+              },
+              {"type": "text", "text": "订单详情"},
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "end", "gap": 0,
+                "children": [{"type": "text", "text": "帮助", "size": 16, "color": "#17614F"}]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "内容滚动后",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "height": 56, "width": "fill", "padding": [0, 16], "justify": "between", "gap": 0,
+            "children": [
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "start", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "width": 44, "height": 44, "action": "back", "gap": 0,
+                    "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#1B1D22"}]
+                  }
+                ]
+              },
+              {"type": "text", "text": "订单详情"},
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "end", "gap": 0,
+                "children": [{"type": "text", "text": "帮助", "size": 16, "color": "#17614F"}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#C5C9C6"}
+        ]
+      }
+    },
+    {
+      "name": "编辑中",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "height": 56, "width": "fill", "padding": [0, 16], "justify": "between", "gap": 0,
+            "children": [
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "start", "gap": 0,
+                "children": [{"type": "text", "text": "取消", "size": 16}]
+              },
+              {"type": "text", "text": "编辑地址"},
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "end", "gap": 0,
+                "children": [{"type": "text", "text": "完成", "size": 16, "color": "#17614F"}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#C5C9C6"}
+        ]
+      }
+    },
+    {
+      "name": "操作停用",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "height": 56, "width": "fill", "padding": [0, 16], "justify": "between", "gap": 0,
+            "children": [
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "start", "gap": 0,
+                "children": [{"type": "text", "text": "取消", "size": 16}]
+              },
+              {"type": "text", "text": "编辑地址"},
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "end", "gap": 0,
+                "children": [{"type": "text", "text": "完成", "size": 16, "color": "#17614F", "opacity": 40}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#C5C9C6"}
+        ]
+      }
+    },
+    {
+      "name": "子页面", "theme": "dark",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "height": 56, "width": "fill", "padding": [0, 16], "justify": "between", "gap": 0,
+            "children": [
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "start", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "width": 44, "height": 44, "action": "back", "gap": 0,
+                    "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#F5F6F4"}]
+                  }
+                ]
+              },
+              {"type": "text", "text": "订单详情"},
+              {
+                "type": "row", "width": 72, "height": 44, "justify": "end", "gap": 0,
+                "children": [{"type": "text", "text": "帮助", "size": 16, "color": "#7FD0B6"}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#4A5257"}
+        ]
+      }
+    }
+  ]
+}

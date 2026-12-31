@@ -1,0 +1,59 @@
+namespace app.tests
+
+test "overview represents 100 visible distant frames without mounting all 6400 layers" {
+    let s = app.State.new()
+    let d = app.Board { paper:0,layers:[] }
+    for i in 0..64 { d.layers.push(app.shape("rect",10,10,40,40,1)) }
+    for i in 0..100 { s.others.push(app.Frame { id:i+2,x:560+i.to_i32()*560,y:0,board:d.clone() }) }
+    send(mut s,.Fit(796.0,717.0,true))
+    assert s.zoom == 1
+    let n = nodes(s)
+    assert n >= 200 && n < 800
+}
+
+test "hidden frame titles do not intercept a marquee" {
+    let s = app.State.new()
+    send(mut s,.Zoom(5,0.0,0.0))
+    gesture(mut s,240.0,275.0,250.0,300.0)
+    assert s.bx == 0 && s.by == 0 && s.past.it.is_empty()
+}
+
+fn cancel_move(mut s:app.State,x:f32,y:f32) {
+    let ev = ui.DragEvent { kind:.Start,x,y,start_x:x,start_y:y,dx:0.0,dy:0.0,rect:ui.Rect.new(0.0,0.0,480.0,600.0) }
+    send(mut s,.Drag(ev))
+    send(mut s,.Drag(ui.DragEvent { kind:.Move,x:x+40.0,..ev }))
+    send(mut s,.Drag(ui.DragEvent { kind:.Cancel,..ev }))
+}
+
+test "cancel restores the prior selection across frame switches" {
+    let s = app.State.new()
+    send(mut s,.NewBoard(true))
+    send(mut s,.Focus(1))
+    send(mut s,.All)
+    let selected = s.mask.it
+    cancel_move(mut s,902.0,382.0)
+    assert s.active == 1 && s.mask.it == selected
+    assert s.others[0].board.layers[12].x == 308 && s.past.it.len() == 1
+    cancel_move(mut s,580.0,-12.0)
+    assert s.active == 1 && s.mask.it == selected && s.others[0].x == 560
+}
+
+test "cancel restores selection when switching between notes and layers" {
+    let s = app.State.new()
+    send(mut s,.Sticky)
+    cancel_move(mut s,342.0,382.0)
+    assert s.sticky.it == 1 && s.pick == 64
+    send(mut s,.All)
+    let selected = s.mask.it
+    cancel_move(mut s,200.0,260.0)
+    assert s.sticky.it == 0 && s.mask.it == selected && s.notes[0].x == 150
+}
+
+test "clicking overview frame thumbnail selects board without moving hidden content" {
+    let s = app.State.new()
+    send(mut s,.NewBoard(true))
+    send(mut s,.Focus(1))
+    send(mut s,.Zoom(5,0.0,0.0))
+    gesture(mut s,273.1,304.1,275.1,304.1)
+    assert s.active == 2 && s.pick == 64 && s.doc.layers[12].x == 308
+}

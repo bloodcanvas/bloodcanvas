@@ -1,0 +1,100 @@
+{
+  "id": "switch", "title": "开关", "when": "一项设置的开与关，拨动后立即生效。", "avoid": "需要再点“保存”才生效的选项请用复选框。", "width": 390,
+  "states": [
+    {
+      "name": "开",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "height": 56,
+        "children": [
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "新消息提醒", "weight": 500},
+              {"type": "text", "text": "锁屏时也显示", "size": 13, "color": "muted"}
+            ]
+          },
+          {
+            "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "end", "fill": "#17614F", "gap": 0,
+            "children": [{"type": "circle", "size": 24, "fill": "#FFFFFF"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "关",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "height": 56,
+        "children": [
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "新消息提醒", "weight": 500},
+              {"type": "text", "text": "锁屏时也显示", "size": 13, "color": "muted"}
+            ]
+          },
+          {
+            "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "start", "fill": "#5D636B", "gap": 0,
+            "children": [{"type": "circle", "size": 24, "fill": "#FFFFFF"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "停用",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "height": 56, "opacity": 40,
+        "children": [
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "自动续费", "weight": 500},
+              {"type": "text", "text": "由企业账号统一管理", "size": 13, "color": "muted"}
+            ]
+          },
+          {
+            "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "end", "fill": "#17614F", "gap": 0,
+            "children": [{"type": "circle", "size": 24, "fill": "#FFFFFF"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "开", "theme": "dark",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "height": 56,
+        "children": [
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "新消息提醒", "weight": 500},
+              {"type": "text", "text": "锁屏时也显示", "size": 13, "color": "muted"}
+            ]
+          },
+          {
+            "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "end", "fill": "#7FD0B6", "gap": 0,
+            "children": [{"type": "circle", "size": 24, "fill": "#14171A"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "关", "theme": "dark",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "height": 56,
+        "children": [
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "新消息提醒", "weight": 500},
+              {"type": "text", "text": "锁屏时也显示", "size": 13, "color": "muted"}
+            ]
+          },
+          {
+            "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "start", "fill": "#4A5257", "gap": 0,
+            "children": [{"type": "circle", "size": 24, "fill": "#F5F6F4"}]
+          }
+        ]
+      }
+    }
+  ]
+}

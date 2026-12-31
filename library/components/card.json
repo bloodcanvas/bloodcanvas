@@ -1,0 +1,118 @@
+{
+  "id": "card", "title": "卡片", "when": "把一个可以整体选择或移动的对象框起来，例如一个套餐、一场活动。", "avoid": "普通段落、标题和列表不要套卡片；整页都是卡片等于没有重点。", "width": 390,
+  "states": [
+    {
+      "name": "内容卡",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "align": "stretch",
+        "children": [
+          {
+            "type": "column", "width": 80, "height": "fill", "fill": "#E4F0EB", "radius": 16, "gap": 8, "align": "center",
+            "justify": "center",
+            "children": [{"type": "text", "text": "3 月", "size": 14}, {"type": "text", "text": "12", "size": 28}]
+          },
+          {
+            "type": "column", "gap": 12, "width": "fill", "padding": [16, 0],
+            "children": [
+              {"type": "text", "text": "旧衣改造工作坊", "size": 20},
+              {
+                "type": "row", "gap": 8,
+                "children": [
+                  {"type": "icon", "icon": "map-pin", "size": 16, "color": "#5D636B"},
+                  {"type": "text", "text": "周四 19:00 · 南门社区中心", "size": 14, "color": "muted"}
+                ]
+              },
+              {"type": "text", "text": "还剩 4 个名额", "size": 14}
+            ]
+          }
+        ],
+        "fill": "#FFFFFF", "radius": 16, "shadow": 1, "padding": [0, 16, 0, 0]
+      }
+    },
+    {
+      "name": "可选择",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "padding": 16, "radius": 16, "fill": "#FFFFFF", "stroke": "#C5C9C6",
+        "stroke_width": 1,
+        "children": [
+          {"type": "circle", "size": 24, "fill": "#FFFFFF", "stroke": "#5D636B", "stroke_width": 2},
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "单次票", "size": 20},
+              {"type": "text", "text": "当天有效，可进出一次", "size": 14, "color": "muted"}
+            ]
+          },
+          {"type": "text", "text": "¥45", "size": 20}
+        ]
+      }
+    },
+    {
+      "name": "已选择",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "padding": 16, "radius": 16, "fill": "#E4F0EB", "stroke": "#17614F",
+        "stroke_width": 2,
+        "children": [
+          {"type": "circle", "size": 24, "fill": "#FFFFFF", "stroke": "#17614F", "stroke_width": 7},
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "月票", "size": 20},
+              {"type": "text", "text": "30 天内不限次数", "size": 14, "color": "muted"}
+            ]
+          },
+          {"type": "text", "text": "¥168", "size": 20}
+        ]
+      }
+    },
+    {
+      "name": "停用",
+      "node": {
+        "type": "row", "gap": 16, "width": "fill", "padding": 16, "radius": 16, "fill": "#FFFFFF", "stroke": "#C5C9C6",
+        "stroke_width": 1, "opacity": 40,
+        "children": [
+          {"type": "circle", "size": 24, "fill": "#FFFFFF", "stroke": "#5D636B", "stroke_width": 2},
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "年票", "size": 20},
+              {"type": "text", "text": "今年名额已售完", "size": 14, "color": "muted"}
+            ]
+          },
+          {"type": "text", "text": "¥980", "size": 20}
+        ]
+      }
+    },
+    {
+      "name": "带操作",
+      "node": {
+        "type": "column", "gap": 24, "padding": 16, "width": "fill", "radius": 16, "fill": "#FFFFFF",
+        "children": [
+          {
+            "type": "column", "gap": 12,
+            "children": [
+              {"type": "text", "text": "3 月水费", "size": 14, "color": "muted"},
+              {"type": "text", "text": "¥ 86.40", "size": 28},
+              {"type": "text", "text": "请在 3 月 25 日前缴纳", "size": 14}
+            ]
+          },
+          {
+            "type": "row", "gap": 12, "width": "fill",
+            "children": [
+              {
+                "type": "button", "text": "看明细", "width": "fill", "height": 44, "fill": "#F3F4F1", "radius": 10,
+                "color": "#1B1D22"
+              },
+              {
+                "type": "button", "text": "现在缴费", "width": "fill", "height": 44, "fill": "#17614F", "color": "#FFFFFF",
+                "radius": 10
+              }
+            ]
+          }
+        ],
+        "shadow": 1
+      }
+    }
+  ],
+  "note": "白底卡片用 shadow 1 或 1 px 描边，二选一。可选的用描边，选中时加粗并换色。"
+}

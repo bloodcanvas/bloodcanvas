@@ -1,0 +1,41 @@
+{
+  "intent": "夜跑报名三屏",
+  "start": "活动详情",
+  "screens": [
+    {"name": "活动详情", "background": "ink", "children": [
+      {"type": "text", "text": "NIGHT RUN", "size": 14, "color": "neon"},
+      {"type": "frame", "name": "封面", "fill": "navy", "radius": 20, "height": 200, "padding": 24, "justify": "end", "children": [
+        {"type": "ellipse", "x": 190, "y": 24, "width": 128, "height": 128, "fill": "neon"},
+        {"type": "text", "text": "5K", "size": 64}
+      ]},
+      {"type": "text", "text": "沿江夜跑", "size": 40},
+      {"type": "text", "text": "周五 19:30 在滨江公园北门集合，沿江往返五公里，请提前十五分钟到达热身，并自备饮用水。", "color": "muted"},
+      {"type": "row", "gap": 12, "align": "stretch", "children": [
+        {"type": "frame", "width": "fill", "gap": 8, "children": [{"type": "text", "text": "路线", "size": 13, "color": "muted"}, {"type": "text", "text": "5.0 km", "size": 22}]},
+        {"type": "frame", "width": "fill", "gap": 8, "children": [{"type": "text", "text": "人数", "size": 13, "color": "muted"}, {"type": "text", "text": "32 人", "size": 22}]},
+        {"type": "frame", "width": "fill", "gap": 8, "children": [{"type": "text", "text": "费用", "size": 13, "color": "muted"}, {"type": "text", "text": "免费", "size": 22}]}
+      ]},
+      {"type": "spacer"},
+      {"type": "button", "text": "立即报名", "fill": "neon", "height": 56, "link": "确认报名"}
+    ]},
+    {"name": "确认报名", "background": "ink", "children": [
+      {"type": "button", "text": "返回", "width": 80, "height": 44, "fill": "navy", "action": "back"},
+      {"type": "text", "text": "确认报名", "size": 40},
+      {"type": "input", "label": "报名昵称", "value": "小林"},
+      {"type": "input", "label": "联系电话", "placeholder": "用于活动通知"},
+      {"type": "column", "gap": 0, "children": [
+        {"type": "list_row", "title": "周五 19:30", "subtitle": "滨江公园北门", "trailing": "更改", "link": "活动详情"},
+        {"type": "divider", "fill": "slate"},
+        {"type": "list_row", "title": "我已阅读活动须知"}
+      ]},
+      {"type": "spacer"},
+      {"type": "button", "text": "确认报名", "fill": "neon", "height": 56, "link": "报名成功"}
+    ]},
+    {"name": "报名成功", "background": "ink", "align": "center", "justify": "center", "children": [
+      {"type": "circle", "size": 96, "fill": "neon"},
+      {"type": "text", "text": "报名成功", "size": 40},
+      {"type": "text", "text": "周五见，小林！", "color": "muted"},
+      {"type": "button", "text": "回到首页", "width": "fill", "fill": "neon", "action": "reset"}
+    ]}
+  ]
+}

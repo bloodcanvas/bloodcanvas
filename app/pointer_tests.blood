@@ -1,0 +1,247 @@
+namespace app.tests
+
+// Real pointer events through the real window tree: hit testing, capture and routing included.
+struct Pane { s:app.State,w:ui.Scene<app.Msg> }
+
+fn pane_draw(s:app.State,mut v:ui.View<app.Msg>) { app.draw(s,fast.Env {},mut v) }
+
+fn pane_on(mut s:app.State,move m:app.Msg,move cmds:ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    let fx = fast.Fx<app.Msg> { ui:move cmds }
+    app.on(mut s,move m,mut fx)
+    fx.ui
+}
+
+fn present(mut p:Pane) {
+    let shell = ui.FakeShell {}
+    let _ = p.w.step_with(p.s,mut shell,ui.OutlineText {},pane_draw)
+}
+
+fn input_of(mut p:Pane,ev:ui.Input) {
+    p.w.input_with(mut p.s,ev,pane_draw,pane_on)
+    present(mut p)
+}
+
+fn sample_pane() -> Pane {
+    let p = Pane { s:app.State.new(),w:ui.Scene.open<app.Msg>(4096,1280.0,820.0) }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut p.s,fast.Start {},mut fx)
+    send(mut p.s,.Ui(.Start(true)))
+    p.s.past.it.clear()
+    present(mut p)
+    p
+}
+
+fn tell(mut p:Pane,move m:app.Msg) {
+    send(mut p.s,move m)
+    p.w.invalidate()
+    present(mut p)
+}
+
+fn press_at(mut p:Pane,x:f32,y:f32) {
+    input_of(mut p,.Move { x,y })
+    input_of(mut p,.Down { x,y })
+    input_of(mut p,.Up { x,y })
+}
+
+fn stage_id() -> ui.Id { ui.key("studio").child("desk").child("stage").child("viewport") }
+
+// Presses the middle of a layer where the camera shows it.
+fn press_layer(mut p:Pane,i:u64) {
+    let r = p.w.rect_of(stage_id()) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert r.w > 700.0
+    let l = p.s.doc.layers[i].clone()
+    let z = p.s.zoom.to_f32()/100.0
+    let x = r.x+r.w*0.5+((p.s.bx+l.x).to_f32()+l.w.to_f32()*0.5-p.s.cx)*z
+    let y = r.y+r.h*0.5+((p.s.by+l.y).to_f32()+l.h.to_f32()*0.5-p.s.cy)*z
+    assert x > r.x && x < r.x+r.w && y > r.y && y < r.y+r.h
+    press_at(mut p,x,y)
+}
+
+fn layer_with(s:app.State,text:str) -> u64 {
+    for i in 0..s.doc.layers.len() { if s.doc.layers[i].text == text { return i } }
+    999
+}
+
+test "a click selects an existing sample layer at the default zoom and after pan and zoom" {
+    let p = sample_pane()
+    let i = layer_with(p.s,"立即报名")
+    let title = layer_with(p.s,"沿江夜跑")
+    assert app.count(p.s) == 0 && p.s.zoom == 65
+    press_layer(mut p,i)
+    assert p.s.pick == i && app.count(p.s) == 1 && p.s.gesture.it.is_empty() && p.s.past.it.is_empty()
+    for (z,x,y) in [(100i32,0.0f32,-120.0f32),(50,90.0,60.0),(150,40.0,300.0)] {
+        tell(mut p,.Select(999))
+        tell(mut p,.Fit(796.0,717.0,false))
+        tell(mut p,.Zoom(z,0.0,0.0))
+        tell(mut p,.Pan(x,y))
+        let target = if z == 100 { title } else { i }
+        press_layer(mut p,target)
+        assert p.s.pick == target && app.count(p.s) == 1 && p.s.past.it.is_empty()
+    }
+}
+
+test "a click inside a group selects the group" {
+    let p = sample_pane()
+    tell(mut p,.Blank(390,844))
+    tell(mut p,.Widget("card"))
+    tell(mut p,.Select(999))
+    let child = layer_with(p.s,"查看")
+    assert p.s.doc.layers[child].parent != 0
+    press_layer(mut p,child)
+    assert p.s.doc.layers[p.s.pick].kind == "group" && app.count(p.s) == 1
+}
+
+// The row of the tree that stands for layer `i` of the open board.
+fn tree_row_of(mut p:Pane,i:u64) -> ui.Id {
+    tell(mut p,.Ui(.Layers(true)))
+    if app.tree_rows(p.s)[0].open == false { tell(mut p,.Ui(.Toggle(1,0))) }
+    let rows = app.tree_rows(p.s)
+    for k in 0..rows.len() {
+        if rows[k].frame == p.s.active && rows[k].at == i { return app.layers_id().child("tree").child("rows").child("rows").index(k).child("row") }
+    }
+    ui.key("none")
+}
+
+test "a click on a row of the layer list selects it, also on its words" {
+    let p = sample_pane()
+    let i = layer_with(p.s,"立即报名")
+    let row = tree_row_of(mut p,i)
+    let r = p.w.rect_of(row) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert r.h > 0.0
+    press_at(mut p,r.x+60.0,r.y+r.h*0.5)
+    assert p.s.pick == i && app.count(p.s) == 1
+}
+
+// What automation and screen readers send has no position, so only a node with a click handler hears it.
+test "an accessibility press selects through a layer row but not through its words or the canvas" {
+    let p = sample_pane()
+    let i = layer_with(p.s,"立即报名")
+    let row = tree_row_of(mut p,i)
+    input_of(mut p,.Activate { id:row.child("name") })
+    assert app.count(p.s) == 0
+    input_of(mut p,.Activate { id:stage_id() })
+    assert app.count(p.s) == 0
+    input_of(mut p,.Activate { id:row })
+    assert p.s.pick == i && app.count(p.s) == 1
+}
+
+test "letting go of the right button leaves its menu open, however the hand moves" {
+    let p = sample_pane()
+    let i = layer_with(p.s,"沿江夜跑")
+    tell(mut p,.Select(i))
+    let l = p.s.doc.layers[i].clone()
+    tell(mut p,.Ui(.Context(400.0,300.0,(p.s.bx+l.x).to_f32()+4.0,(p.s.by+l.y).to_f32()+4.0)))
+    assert p.s.shell.it.menu == "context"
+    let z = p.s.zoom.to_f32()/100.0
+    // The corner of what is selected, which the pointer shows it can take hold of.
+    let x = 450.0+((p.s.bx+l.x).to_f32()-p.s.cx)*z
+    let y = 410.0+((p.s.by+l.y).to_f32()-p.s.cy)*z
+    let area = ui.Rect.new(0.0,0.0,900.0,820.0)
+    assert app.input(p.s,ui.InputEvent { kind:.Up { button:.Right },x,y,rect:area,mods:ui.Mods {},time_ns:0 }) is .Take
+    assert app.input(p.s,ui.InputEvent { kind:.Move,x,y,rect:area,mods:ui.Mods {},time_ns:0 }) is .Take
+}
+
+test "what was undone down to the start screen can be redone from there" {
+    let q = Pane { s:app.State.new(),w:ui.Scene.open<app.Msg>(4096,1280.0,820.0) }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut q.s,fast.Start {},mut fx)
+    send(mut q.s,.Ui(.Open(1280.0,820.0)))
+    send(mut q.s,.Undo)
+    assert app.asking(q.s)
+    present(mut q)
+    input_of(mut q,.Key { key:.Char { ch:122 },mods:ui.Mods { cmd:true,shift:true } })
+    assert !app.asking(q.s) && q.s.others.len() == 2
+}
+
+fn covered(p:Pane) -> str { covered_from(p,341.0) }
+
+// What a screen reader's click reaches: the last thing drawn at the middle of each named button right of `left`.
+fn covered_from(p:Pane,left:f32) -> str { covered_in(p,ui.Rect.new(left,0.0,9999.0,9999.0)) }
+
+fn covered_in(p:Pane,area:ui.Rect) -> str {
+    let nodes:Vec<ui.engine.A11yNode> = []
+    let gone:Vec<u64> = []
+    let bytes:Vec<u8> = []
+    let _ = p.w.a11y.pack_full(mut nodes,mut gone,mut bytes)
+    // Places are told from the parent's corner.
+    let xs:Vec<f32> = []
+    let ys:Vec<f32> = []
+    for n in nodes {
+        let x = n.x
+        let y = n.y
+        for i in 0..xs.len() { if nodes[i].id == n.parent { x += xs[i]; y += ys[i] } }
+        xs.push(x)
+        ys.push(y)
+    }
+    let out = ""
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if n.role != 7 || n.label_len == 0 || xs[i] < area.x || ys[i] < area.y || xs[i]+n.w > area.x+area.w || ys[i]+n.h > area.y+area.h { continue }
+        let x = xs[i]+n.w*0.5
+        let y = ys[i]+n.h*0.5
+        // A row that is scrolled out of view is reached by scrolling.
+        let away = false
+        let up = n.parent
+        for k in 0..i {
+            let m = nodes[i-1-k]
+            if m.id != up { continue }
+            up = m.parent
+            if (m.role == 2 || m.role == 3) && (y < ys[i-1-k] || y >= ys[i-1-k]+m.h) { away = true }
+        }
+        if away { continue }
+        let inside:Vec<u64> = [n.id]
+        for j in i+1..nodes.len() {
+            let m = nodes[j]
+            let own = false
+            for id in inside { if id == m.parent { own = true; break } }
+            if own { inside.push(m.id) }
+            // The words or the picture of a button hear no press: a click has to end in the button.
+            if own && m.role >= 7 && m.role != 13 { continue }
+            if x >= xs[j] && x < xs[j]+m.w && y >= ys[j] && y < ys[j]+m.h {
+                let from = n.label_at.to_u64()
+                let name:Vec<u8> = []
+                for b in bytes[from..from+n.label_len.to_u64()] { name.push(b) }
+                out.push(std.text.from_utf8(name) catch { _ => "?" })
+                out.push(" ")
+                break
+            }
+        }
+    }
+    out
+}
+
+fn quick_bar_id() -> ui.Id { ui.key("studio").child("desk").child("stage").child("quick").child("bar") }
+
+test "nothing empty lies over the bars on the canvas, so assistive clicks reach them" {
+    let p = sample_pane()
+    assert covered(p) == ""
+    let i = layer_with(p.s,"滨江公园北门集合")
+    tell(mut p,.Select(i))
+    assert p.w.rect_of(quick_bar_id()) is .Some
+    assert covered(p) == ""
+}
+
+// Some tools list only what lies inside a part that has a size, so the bar at the top has its own.
+test "assistive clicks reach the bars, the panes and a menu, and every button has a name" {
+    let p = sample_pane()
+    tell(mut p,.Select(layer_with(p.s,"滨江公园北门集合")))
+    tell(mut p,.Ui(.Layers(true)))
+    tell(mut p,.Ui(.Props(true)))
+    assert covered(p) == ""
+    let top = p.w.rect_of(ui.key("studio").child("desk").child("stage").child("top")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert top.w > 900.0 && top.h > 40.0
+    assert nameless(p) == ""
+    tell(mut p,.Ui(.Menu("export",1000.0,48.0)))
+    assert covered(p) == "" && nameless(p) == ""
+}
+
+// Where the buttons without a name are.
+fn nameless(p:Pane) -> str {
+    let nodes:Vec<ui.engine.A11yNode> = []
+    let gone:Vec<u64> = []
+    let bytes:Vec<u8> = []
+    let _ = p.w.a11y.pack_full(mut nodes,mut gone,mut bytes)
+    let out = ""
+    for n in nodes { if n.role == 7 && n.label_len == 0 { out.push("${n.w}x${n.h} at ${n.x},${n.y}; ") } }
+    out
+}

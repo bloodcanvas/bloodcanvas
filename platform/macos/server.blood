@@ -1,0 +1,29 @@
+namespace desktop
+
+pub extern service CanvasServer {
+    fn start(dir:[u8]) -> u32 = "bc_server_start"
+    fn says() -> u64 = "bc_server_says"
+    fn take(mut dst:[u8]) -> bool = "bc_server_take"
+}
+
+// Starts the server that came with the app and tells the editor its port.
+// Someone who names a port has a server of their own.
+fn canvas_server(dir:Option<str>,mut args:Vec<str>) needs { CanvasServer } {
+    for a in args { if a.starts_with("--canvas-bridge=") { return } }
+    let .Some(d) = dir else { return }
+    args.push("--canvas-server")
+    let port = CanvasServer.start(std.bytes.of_str(d))
+    if port != 0 { args.push("--canvas-bridge=$port") }
+}
+
+// A server that can't run gives its reason where the editor asks for its state.
+fn canvas_call(mut net:Net,c:fast.Call) -> Option<fast.Answer> needs { NetSys, CanvasServer } {
+    if c.url.starts_with("http://127.0.0.1:") && c.url.ends_with("/v1/state") {
+        let size = CanvasServer.says()
+        if size != 0 {
+            let bytes = std.Vec.filled<u8>(size,0)
+            if CanvasServer.take(mut bytes) { return .Some(.Http { id:c.id.clone(),status:200,body:move bytes }) }
+        }
+    }
+    net.start(c)
+}

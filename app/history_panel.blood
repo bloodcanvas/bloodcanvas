@@ -1,0 +1,108 @@
+namespace app
+
+// The list of changes and the named versions, in a pane that stays open while one works.
+
+const LOG_W:f32 = 324.0
+const LOG_ROWS:u64 = 60
+// Enough for every text a change tells of. Words from a team can be longer.
+const LOG_LINES:u64 = 16
+
+// How long a line of the list may be.
+fn log_line(window:f32,s:State) -> f32 { pane_width(s,window)-44.0 }
+
+fn log_panel(mut v:ui.View<Msg>,s:State) {
+    v.row("tabs",ui.Box { h:.Fixed(44.0),align:.Center,gap:2.0,pad:ui.Insets.xy(10.0,0.0) }) { mut v =>
+        for (key,name) in [("","改动"),("versions","版本"),("remarks","批注"),("team","团队")] { panel_tab(mut v,"tab-$key",name,s.log_view.it.page == key,.Log(.Page(key.clone()))) }
+        v.space()
+        small_icon(mut v,"close","x","关闭",.Log(.Open(false)))
+    }
+    rule(mut v,"line")
+    match s.log_view.it.page { "team" => team_page(mut v,s), "versions" => version_list(mut v,s), "remarks" => remark_list(mut v,s), _ => change_log(mut v,s) }
+}
+
+fn change_log(mut v:ui.View<Msg>,s:State) {
+    v.scroll("changes-body",ui.Box { h:.Fill,pad:ui.Insets.all(8.0),gap:2.0 }) { mut v =>
+        let n = s.log.len()
+        if n == 0 { paragraph(mut v,"none","还没有改动。之后每次修改都会记在这里，可以单独还原其中一处。",MUTED) }
+        let most = std.num.min(n,LOG_ROWS+s.log_view.it.more)
+        let other = false
+        for k in 0..most {
+            let i = n-1-k
+            change_row(mut v,s,i,!other)
+            if s.log[i].load { other = true }
+        }
+        if most < n { push_fill(mut v,"more","更早的 ${n-most} 条",false,.Log(.More)) }
+    }
+}
+
+fn change_row(mut v:ui.View<Msg>,s:State,i:u64,here:bool) {
+    let e = s.log[i]
+    let on = s.log_view.it.pick == e.seq
+    let st = v.style(ui.Style { radius:8.0,bg:if on { tint(SOFT) } else { .None },hover_bg:tint(SOFT) })
+    v.col_ix(e.seq,ui.Box { pad:ui.Insets.xy(8.0,7.0),gap:3.0,style:st }) { mut v =>
+        v.col("head",ui.Box { gap:3.0 }) { mut v =>
+            v.on_click(Msg.Log(.Pick(e.seq)))
+            let lines = wrap_lines(e.label,12.0,log_line(v.width(),s))
+            for r in 0..std.num.min(lines.len(),LOG_LINES) { v.row_ix(r,ui.Box { h:.Fixed(17.0) }) { mut v => words_fill(mut v,"text",lines[r],12.0,ui.FACE_REGULAR,if here { INK } else { MUTED }) } }
+            v.row("by",ui.Box { h:.Fixed(15.0),gap:6.0 }) { mut v =>
+                words(mut v,"who",who_text(e.by),11.0,ui.FACE_MEDIUM,if e.by.kind == "ai" { 0x007be5 } else { MUTED })
+                let at = when_text(e.at,s.log_view.it.now,s.log_zone)
+                if !at.is_empty() { words(mut v,"when",at,11.0,ui.FACE_REGULAR,MUTED) }
+            }
+        }
+        if e.held > 0 { words(mut v,"held","${e.held} 处你或同事改过，已保留人的修改",11.0,ui.FACE_REGULAR,MUTED) }
+        v.describe_label(e.label)
+        if on { change_detail(mut v,s,i) }
+    }
+}
+
+// Exactly what a change did, and the way back.
+fn change_detail(mut v:ui.View<Msg>,s:State,i:u64) {
+    let e = s.log[i]
+    let p = boards_of(s,e.ops)
+    v.col("detail",ui.Box { gap:4.0,pad:ui.Insets { left:0.0,top:5.0,right:0.0,bottom:3.0 } }) { mut v =>
+        let n:u64 = 0
+        let texts:Vec<Op> = []
+        let others:Vec<Op> = []
+        for o in e.ops { if o.op == "set" && o.layer != 0 && o.field == "text" { texts.push(o.clone()) } else { others.push(o.clone()) } }
+        let most = std.num.max(8,texts.len())
+        // Every changed text, and of the rest a few.
+        for o in others { texts.push(o.clone()) }
+        for o in texts {
+            if n == most { break }
+            let line = wrap_lines(op_line(p,o),11.0,log_line(v.width(),s))
+            for t in line { words_fill(mut v,"op-$n-${v.node_count()}",t,11.0,ui.FACE_REGULAR,MUTED) }
+            n += 1
+        }
+        if e.ops.len() > n { words(mut v,"rest","还有 ${e.ops.len()-n} 处",11.0,ui.FACE_REGULAR,MUTED) }
+        if e.cut { words(mut v,"cut","内容太大，只记下了说明",11.0,ui.FACE_REGULAR,MUTED) }
+        if can_revert(s,i) { push_button(mut v,"revert","还原这一处",0,84.0,.Log(.Revert(e.seq))) }
+    }
+}
+
+fn version_list(mut v:ui.View<Msg>,s:State) {
+    v.row("new",ui.Box { h:.Fixed(48.0),align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+        let st = v.style(ui.Style { bg:tint(SOFT),hover_bg:tint(SOFT),pressed_bg:tint(SOFT),radius:5.0,font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(INK),caret_ink:tint(BLUE),pad:ui.Insets.xy(8.0,4.0) })
+        v.field("name","版本名称，如 评审稿 1",s.log_view.it.name,ui.FieldSpec { h:.Fixed(26.0),style:st }) { move t => Msg.Log(.Name(move t)) }
+        has_keys(mut v)
+        v.on_key(.Enter,ui.Mods {},Msg.Log(.Keep))
+        push_button(mut v,"keep","保存版本",1,68.0,.Log(.Keep))
+    }
+    rule(mut v,"new-line")
+    v.scroll("versions-body",ui.Box { h:.Fill,pad:ui.Insets.all(8.0),gap:2.0 }) { mut v =>
+        if s.versions.is_empty() { paragraph(mut v,"none","给现在的样子起个名字保存下来，之后随时可以回来。",MUTED) }
+        for k in 0..s.versions.len() {
+            let x = s.versions[s.versions.len()-1-k]
+            let st = v.style(ui.Style { radius:8.0,hover_bg:tint(SOFT) })
+            v.row_ix(x.id,ui.Box { h:.Fixed(44.0),align:.Center,gap:6.0,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+                v.col("what",ui.Box { gap:2.0 }) { mut v =>
+                    words_fill(mut v,"name",short(x.name,42),12.0,ui.FACE_MEDIUM,INK)
+                    let at = when_text(x.at,s.log_view.it.now,s.log_zone)
+                    words_fill(mut v,"by","${who_text(x.by)}  $at",11.0,ui.FACE_REGULAR,MUTED)
+                }
+                push_button(mut v,"return","回到这里",0,68.0,.Log(.Return(x.id)))
+                small_icon(mut v,"drop","minus","删除这个版本",.Log(.Drop(x.id)))
+            }
+        }
+    }
+}

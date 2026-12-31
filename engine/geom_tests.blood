@@ -1,0 +1,41 @@
+namespace engine
+
+fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.000001 }
+
+fn near_point(a: Point, b: Point) -> bool { near(a.x, b.x) && near(a.y, b.y) }
+
+test "inner transform runs first" {
+    let t = Transform.translate(10.0, 20.0).times(Transform.scale(2.0, 3.0))
+    assert t.apply(Point { x: 1.0, y: 1.0 }) == Point { x: 12.0, y: 23.0 }
+}
+
+test "positive rotation is clockwise on a y-down screen" {
+    assert Transform.rotate(90.0).apply(Point { x: 1.0 }) == Point { y: 1.0 }
+    assert Transform.rotate(-90.0).apply(Point { x: 1.0 }) == Point { y: -1.0 }
+}
+
+test "inverse undoes a mixed transform" {
+    let t = Transform.translate(-40.0, 7.0)
+        .times(Transform.rotate(33.0))
+        .times(Transform.scale(2.0, 0.5))
+    let .Some(back) = t.inverse() else { assert false; return }
+    let p = Point { x: 12.5, y: -3.0 }
+    assert near_point(back.apply(t.apply(p)), p)
+}
+
+test "a flattened transform has no inverse" {
+    assert Transform.scale(0.0, 1.0).inverse().is_none()
+}
+
+test "bounds enclose every rotated corner" {
+    let t = Transform.translate(5.0, 6.0).times(Transform.rotate(30.0))
+    let b = t.bounds(40.0, 10.0)
+    let left = 1000.0
+    let bottom = -1000.0
+    for p in t.corners(40.0, 10.0) {
+        left = std.f64.min(left, p.x)
+        bottom = std.f64.max(bottom, p.y)
+    }
+    assert near(b.x, left)
+    assert near(b.bottom(), bottom)
+}

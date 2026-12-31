@@ -1,0 +1,297 @@
+namespace app.tests
+
+test "project import is atomic and revision advances on undo" {
+    let s = app.State.new()
+    let old = app.project_data(s)
+    let id = s.doc.layers[2].id
+    send(mut s,.Add("button"))
+    assert s.doc.layers[15].kind == "button" && s.doc.layers[15].id != 0
+    send(mut s,.LoadProject(std.json.encode<app.Project>(old)))
+    assert s.doc.layers.len() == 15 && s.doc.layers[2].id == id
+    let rev = s.revision
+    send(mut s,.Undo)
+    assert s.doc.layers.len() == 16 && s.revision > rev
+    send(mut s,.LoadProject("{}"))
+    assert s.doc.layers.len() == 16
+}
+
+test "review annotations deduplicate, follow ids and reject foreign projects" {
+    let s = app.State.new()
+    let id = s.doc.layers[2].id
+    let data = "{\"project\":\"${s.project}\",\"revision\":0,\"comments\":[{\"id\":\"c1\",\"frame\":1,\"node\":${id},\"x\":22,\"y\":64,\"text\":\"标题放大\"}]}"
+    send(mut s,.Reviews(data.replace(s.project,"foreign")))
+    assert s.comments.is_empty()
+    send(mut s,.Reviews(data.clone()))
+    send(mut s,.Reviews(data.clone()))
+    send(mut s,.Raise)
+    send(mut s,.Locate(0))
+    assert s.comments.len() == 1 && s.pick == 3
+    send(mut s,.Resolve(0))
+    assert s.comments[0].done
+}
+
+test "prototype click return and exit preserve camera and board" {
+    let s = app.State.new()
+    send(mut s,.NewBoard(false))
+    send(mut s,.Focus(1))
+    send(mut s,.Select(2))
+    send(mut s,.Link("navigate",2))
+    send(mut s,.Play(1))
+    send(mut s,.Follow(2))
+    assert s.play.it == 2 && s.active == 1
+    send(mut s,.Back)
+    assert s.play.it == 1
+    send(mut s,.Play(0))
+    assert s.play.it == 0 && s.pick == 2
+}
+
+test "image import rejects arbitrary sources and resizes proportionally" {
+    let s = app.State.new()
+    let p = "{\"w\":960,\"h\":480,\"image\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==\",\"preview\":[]}"
+    send(mut s,.Import("image"))
+    send(mut s,.Device(.Pasted { text:p.replace("data:image/png;base64,","https://") }))
+    assert s.doc.layers.len() == 15
+    send(mut s,.Import("image"))
+    send(mut s,.Device(.Pasted { text:p.clone() }))
+    assert s.doc.layers.len() == 16 && s.doc.layers[15].kind == "image" && s.doc.layers[15].w == s.doc.layers[15].h*2
+    send(mut s,.Undo)
+    assert s.doc.layers.len() == 15
+}
+
+test "batch screen generation adds working frames without losing the poster" {
+    let s = app.State.new()
+    send(mut s,.Sample(false))
+    assert s.doc.w == 390 && s.others.len() == 3 && s.start_id == s.active
+    let past = s.past.it.len()
+    send(mut s,.Undo)
+    assert s.doc.w == 480 && s.active == 1 && s.start_id == 1
+    send(mut s,.Redo)
+    assert s.doc.w == 390 && s.past.it.len() == past
+}
+
+test "model requests run independently and stale completions do not replace edits" {
+    let s = app.State.new()
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut s,.Design(false),mut fx)
+    assert fx.asks.len() == 2 && !s.busy.it
+    send(mut s,.Add("button"))
+    send(mut s,.StopModels)
+    send(mut s,.Device(.No { name:"plan-1-0",why:.Offline }))
+    assert s.jobs.it.is_empty() && s.doc.layers.len() == 16
+}
+
+test "AI changes stay bound to the selected node and refuse a stale target" {
+    let s = app.State.new()
+    send(mut s,.Add("button"))
+    send(mut s,.Link("reset",0))
+    send(mut s,.Refine)
+    send(mut s,.Select(0))
+    let body = "{\"response\":\"{\\\"ink\\\":15,\\\"radius\\\":12}\"}"
+    send(mut s,.Device(.Http { id:"refine-1",status:200,body:std.bytes.of_str(body) }))
+    send(mut s,.ApplyPatch)
+    assert s.doc.layers[15].ink == 15 && s.doc.layers[15].action == "reset"
+    send(mut s,.Select(15))
+    send(mut s,.Refine)
+    send(mut s,.Paint(5))
+    send(mut s,.Device(.Http { id:"refine-2",status:200,body:std.bytes.of_str(body) }))
+    send(mut s,.ApplyPatch)
+    assert s.doc.layers[15].ink == 5
+}
+
+test "size preset, button, link and start survive import" {
+    let s = app.State.new()
+    send(mut s,.Blank(390,844))
+    send(mut s,.Add("button"))
+    send(mut s,.StartHere)
+    send(mut s,.Link("navigate",1))
+    let copy = app.State.new()
+    send(mut copy,.LoadProject(std.json.encode<app.Project>(app.project_data(s))))
+    assert copy.doc.w == 390 && copy.doc.h == 844 && copy.start_id == 2 && copy.doc.layers[0].target == 1
+    send(mut copy,.CanvasSize(64,64))
+    assert copy.doc.w == 390
+    send(mut copy,.CanvasSize(480,900))
+    assert copy.doc.w == 480
+}
+
+test "linked flow play handles hit boundaries and scroll" {
+    let s = app.State.new()
+    send(mut s,.Sample(false))
+    let l = s.doc.layers[s.doc.layers.len()-1].clone()
+    let start = s.active
+    send(mut s,.Play(start))
+    send(mut s,.Hotspot(l.x+2,l.y+2))
+    assert s.play.it == start+1 && s.active == start
+    send(mut s,.Back)
+    assert s.play.it == start
+}
+
+test "delete start board chooses valid fallback and undo restores original start" {
+    let s = app.State.new()
+    send(mut s,.NewBoard(false))
+    send(mut s,.StartHere)
+    send(mut s,.RemoveBoard)
+    assert s.start_id == 1
+    send(mut s,.Undo)
+    assert s.start_id == 2
+}
+
+test "manual component and style modification are reversible" {
+    let s = app.State.new()
+    send(mut s,.Blank(1440,900))
+    send(mut s,.Widget("card"))
+    assert app.valid(s.doc) && s.doc.layers.len() >= 3
+    send(mut s,.Undo)
+    assert s.doc.layers.is_empty()
+    send(mut s,.Add("button"))
+    send(mut s,.Style("radius",4))
+    assert s.doc.layers[0].radius == 14
+}
+
+test "first launch starts on an empty mobile board and restored work is left alone" {
+    let s = app.State.new()
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut s,fast.Start { restored:false,args:[] },mut fx)
+    assert s.doc.w == 390 && s.others.is_empty() && s.start_id == s.active
+    assert s.past.it.is_empty()
+    send(mut s,.Add("text"))
+    let t = s.doc.layers.len()
+    app.begin(mut s,fast.Start { restored:true,args:[] },mut fx)
+    assert s.doc.layers.len() == t
+}
+
+test "mac file service and web picker route through device messages" {
+    let s = app.State.new()
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut s,fast.Start { restored:true,args:["--canvas-files"] },mut fx)
+    fx.asks.clear()
+    app.on(mut s,.OpenFile("image"),mut fx)
+    assert fx.asks[0] is .Asset { name:"bc-import/image" }
+    send(mut s,.Device(.No { name:"bc-import/image",why:.Missing }))
+    assert s.import_kind.it.is_empty() && s.note.it == "已取消"
+    send(mut s,.Device(.No { name:"bc-save/html",why:.Missing }))
+    assert s.note.it == "已取消"
+    app.on(mut s,.OpenFile("project"),mut fx)
+    let t = std.json.encode<app.Project>(app.project_data(s))
+    send(mut s,.Paper(4))
+    send(mut s,.Device(.Asset { name:"bc-import/project",bytes:std.bytes.of_str(t) }))
+    assert s.doc.paper == 2 && s.import_kind.it.is_empty()
+    app.on(mut s,.Identity(123,false),mut fx)
+    assert fx.asks[2] is .Clip { text } && text.starts_with("bc-save/project\n")
+}
+
+test "project import rejects untrusted input without changing the open flow" {
+    let s = app.State.new()
+    let p = app.project_data(s)
+    p.frames[0].board.layers[0].action = "bad"
+    send(mut s,.LoadProject(std.json.encode<app.Project>(p)))
+    assert s.past.it.is_empty() && s.doc.layers[0].action.is_empty()
+}
+
+test "comments delivered after a flow edit survive undo and redo" {
+    let s = app.State.new()
+    send(mut s,.Sample(false))
+    let data = "{\"project\":\"local\",\"revision\":1,\"comments\":[{\"id\":\"c1\",\"frame\":1,\"node\":0,\"x\":22,\"y\":64,\"text\":\"标题放大\"}]}"
+    send(mut s,.Reviews(data.clone()))
+    send(mut s,.Undo)
+    assert s.comments.len() == 1
+    send(mut s,.Redo)
+    assert s.comments.len() == 1
+}
+
+test "branching after undo never reuses a commented node id" {
+    let s = app.State.new()
+    send(mut s,.Add("text"))
+    let before = s.doc.layers[s.pick].id
+    send(mut s,.Undo)
+    send(mut s,.Add("rect"))
+    assert s.doc.layers[s.pick].id != before
+}
+
+test "old board cannot silently steal comment anchors after a replace" {
+    let s = app.State.new()
+    let last = s.doc.next_id
+    send(mut s,.Compose(1))
+    send(mut s,.Accept)
+    assert s.doc.layers[0].id >= last
+}
+
+test "view-only changes never move a frame on tiny pointer jitter" {
+    let s = app.State.new()
+    gesture(mut s,24.0,-10.0,26.0,-10.0)
+    assert s.bx == 0 && s.past.it.is_empty()
+}
+
+test "text edits form one undo step until selection changes" {
+    let s = app.State.new()
+    send(mut s,.Edit("Night"))
+    send(mut s,.Edit("Night Run"))
+    assert s.past.it.len() == 1
+    send(mut s,.Select(3))
+    send(mut s,.Select(2))
+    send(mut s,.Edit("Night 2026"))
+    send(mut s,.Undo)
+    assert s.doc.layers[2].text == "Night Run"
+    send(mut s,.Undo)
+    assert s.doc.layers[2].text == "ORBIT"
+}
+
+test "undo after adding a flow does not lose later review status or alter project identity" {
+    let s = app.State.new()
+    send(mut s,.Sample(false))
+    send(mut s,.Identity(99,false))
+    send(mut s,.Undo)
+    assert s.project == "bc-99"
+}
+
+test "horizontal or vertical drawing creates a bounded shape and cancel creates nothing" {
+    let s = app.State.new()
+    send(mut s,.Tool("rect"))
+    gesture(mut s,470.0,580.0,420.0,510.0)
+    assert s.doc.layers.len() == 16 && s.doc.layers[15].w == 50 && s.doc.layers[15].h == 70
+    assert s.doc.layers[15].x == 420 && s.doc.layers[15].y == 510 && app.valid(s.doc)
+    send(mut s,.Undo)
+    assert s.doc.layers.len() == 15
+}
+
+test "shareable project omits local notes and comments while internal undo and reload keep them" {
+    let s = app.State.new()
+    send(mut s,.Sticky)
+    send(mut s,.WriteNote("Private-DO-NOT-SHARE"))
+    send(mut s,.Reviews("{\"project\":\"local\",\"revision\":1,\"comments\":[{\"id\":\"c1\",\"frame\":1,\"node\":0,\"x\":22,\"y\":64,\"text\":\"private-REVIEW\"}]}"))
+    let share = std.json.encode<app.Project>(app.project_data(s))
+    assert !share.contains("Private-DO-NOT-SHARE") && !share.contains("private-REVIEW")
+    send(mut s,.LoadProject(share.clone()))
+    assert s.notes.len() == 1 && s.comments.len() == 1
+    send(mut s,.Undo)
+    assert s.notes.len() == 1 && s.comments.len() == 1
+}
+
+test "invalid serializable state cannot overwrite the last good project" {
+    let s = app.State.new()
+    let fx = fast.Fx.new<app.Msg>()
+    s.doc.layers[0].action = "not-a-link"
+    app.on(mut s,.ProjectCopy,mut fx)
+    assert fx.asks.is_empty() && !s.note.it.is_empty()
+}
+
+test "a project file keeps the project's name, and opening another never leaves the old one" {
+    let s = app.State.new()
+    s.title = "城市夜跑报名"
+    let kept = std.json.encode<app.Project>(app.project_data(s))
+    s.title = "订单后台"
+    send(mut s,.LoadProject(kept.clone()))
+    assert s.title == "城市夜跑报名" && app.html(s).contains("<title>城市夜跑报名</title>")
+    send(mut s,.Undo)
+    assert s.title == "订单后台"
+    send(mut s,.Redo)
+    assert s.title == "城市夜跑报名"
+    // A file from before names were kept opens without one.
+    let old = kept.replace("\"title\":\"城市夜跑报名\",","")
+    assert old.len() < kept.len()
+    send(mut s,.LoadProject(old))
+    assert s.title.is_empty() && s.note.it.contains("已载入")
+    let long = ""
+    for _ in 0..100 { long.push("长") }
+    send(mut s,.LoadProject(kept.replace("城市夜跑报名","  名字\\n$long")))
+    assert s.title.starts_with("名字 长") && s.title.len() <= app.MOST_TITLE+3
+}

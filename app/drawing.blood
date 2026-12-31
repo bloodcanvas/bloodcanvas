@@ -1,0 +1,349 @@
+namespace app
+
+// Turns Mermaid text, laid out by product/diagram, into layers the editor already knows:
+// shapes, one-line texts and lines.
+
+@derive(std.Json) pub struct DiagramText { pub title:str,pub text:str }
+
+@derive(std.Json) pub struct Trouble { pub line:u64,pub level:str,pub text:str }
+
+@derive(std.Json) pub struct Face { pub weight:u32 = 0,pub align:str = "" }
+
+/// `faces` has the font weight and side for each layer, weight 0 for those without words.
+@derive(std.Json) pub struct Drawing { pub error:str = "",pub message:str = "",pub problems:Vec<Trouble> = [],pub board:Option<Board> = .None,pub faces:Vec<Face> = [] }
+
+
+// Advance widths of ASCII 32–126 in the editor's bold face at 12 points, in thousandths of the size.
+const DRAWING_WIDTHS:[u32;95] = [
+    258,356,569,671,671,1036,744,348,429,429,484,671,348,484,348,334,685,512,643,669,687,663,684,624,
+    694,684,348,348,671,671,671,557,927,732,693,741,747,622,597,760,783,318,601,709,595,906,768,786,
+    674,786,694,675,660,760,721,1009,729,708,676,429,334,429,671,589,500,590,651,587,651,601,413,645,
+    632,287,287,601,295,932,627,620,647,647,440,557,417,627,583,847,581,597,566,429,299,429,671
+]
+
+fn glyph_step(b:u8,size:f64) -> f64 {
+    if b >= 224 { return size }
+    if b >= 192 { return size*0.6 }
+    if b < 32 || b > 126 { return 0.0 }
+    DRAWING_WIDTHS[(b-32).to_u64()].to_f64()/1000.0*size
+}
+
+fn text_run(t:str,size:f64) -> f64 {
+    let w = 0.0
+    for i in 0..t.len() { w += glyph_step(t.byte(i),size) }
+    w
+}
+
+// Breaks after spaces where there are any, otherwise between characters.
+fn drawing_rows(t:str,size:f64,wrap:f64) -> Vec<str> {
+    let out:Vec<str> = []
+    for line in t.split("\n") {
+        let from:u64 = 0
+        let gap:u64 = 0
+        let w = 0.0
+        for i in 0..line.len() {
+            let s = glyph_step(line.byte(i),size)
+            if s > 0.0 && w+s > wrap+0.01 && i > from {
+                let cut = if gap > from { gap } else { i }
+                out.push(line[from..cut].trim())
+                from = cut
+                w = text_run(line[from..i].clone(),size)
+            }
+            w += s
+            if line.byte(i) == 32 || line.byte(i) >= 224 { gap = if line.byte(i) == 32 { i+1 } else { i } }
+        }
+        out.push(line[from..line.len()].trim())
+    }
+    out
+}
+
+fn drawing_ruler(n:engine.Node,wrap:Option<f64>) -> engine.Size {
+    let all = drawing_rows(n.text,n.font.size,wrap ?? 1000000.0)
+    let w = 0.0
+    for r in all { w = std.f64.max(w,text_run(r,n.font.size)) }
+    engine.Size { w,h:all.len().to_f64()*std.f64.round(n.font.size*1.4) }
+}
+
+struct Draft { board:Board,faces:Vec<Face>,group:u64 }
+
+fn whole_px(v:f64) -> i32 { std.f64.round(v).to_i32() }
+
+fn drawing_ink(c:engine.Rgba) -> u64 { CUSTOM+c.r.to_u64()*65536+c.g.to_u64()*256+c.b.to_u64() }
+
+fn drawing_add(mut d:Draft,move l:Layer,move face:Face) {
+    l.id = d.board.layers.len()+1
+    l.parent = d.group
+    if face.weight > 0 { l.weight = face.weight.to_i32(); l.align = face.align.clone() }
+    l.w = std.num.clamp(l.w,1,d.board.w)
+    l.h = std.num.clamp(l.h,1,d.board.h)
+    l.x = std.num.clamp(l.x,0,d.board.w-l.w)
+    l.y = std.num.clamp(l.y,0,d.board.h-l.h)
+    d.board.layers.push(move l)
+    d.faces.push(move face)
+}
+
+// One layer for each line of text, since a text layer has only one.
+fn drawing_words(mut d:Draft,n:engine.Node,r:engine.Rect) {
+    let size = std.f64.round(n.font.size)
+    let all = drawing_rows(n.text,n.font.size,r.w+0.5)
+    let tall = std.f64.round(n.font.size*1.4)
+    let top = r.y+(r.h-tall*all.len().to_f64())/2.0
+    for i in 0..all.len() {
+        if all[i].is_empty() { continue }
+        let w = text_run(all[i],n.font.size)
+        let x = match n.font.align { .Left => r.x,.Center => r.x+(r.w-w)/2.0,.Right => r.x+r.w-w }
+        let y = top+tall*i.to_f64()+tall/2.0-size*0.6
+        for part in drawing_pieces(all[i]) {
+            let wide = text_run(part,n.font.size)
+            // More than the words need: seen from afar, the editor sets small text wider and cuts what does not fit.
+            let spare = std.f64.ceil(wide*0.06)+2.0
+            let side = match n.font.align { .Left => 0.0,.Center => spare,.Right => 2.0*spare }
+            let l = shape("text",whole_px(x-side),whole_px(y),whole_px(wide+2.0*spare),whole_px(size),drawing_ink(n.fill))
+            l.text = part.clone()
+            drawing_add(mut d,move l,Face { weight:n.font.weight,align:match n.font.align { .Left => "left",.Center => "center",.Right => "right" } })
+            x += wide
+        }
+    }
+}
+
+// A layer holds 256 bytes. Longer lines go on in the next one.
+fn drawing_pieces(t:str) -> Vec<str> {
+    let out:Vec<str> = []
+    let from:u64 = 0
+    while from < t.len() {
+        let to = if t.len()-from <= 256 { t.len() } else { t.floor_char_boundary(from+256) }
+        out.push(t[from..to].clone())
+        from = to
+    }
+    out
+}
+
+fn drawing_line(mut d:Draft,p:Vec<engine.Point>,stroke:f64,color:engine.Rgba) -> Layer {
+    let at:Vec<(i32,i32)> = []
+    for q in p { let r = (whole_px(q.x),whole_px(q.y)); if at.is_empty() || at[at.len()-1] != r { at.push(r) } }
+    // At most 32 corners. Very long ways take a short cut in the middle.
+    while at.len() > 32 { let _ = try at.remove(at.len()/2) }
+    if at.len() == 1 { at.push((at[0].0+1,at[0].1)) }
+    let c = drawing_ink(color)
+    let l = shape("line",0,0,1,1,c)
+    lay_line(mut l,at,d.board.w,d.board.h)
+    l.stroke = std.num.max(whole_px(stroke),1)
+    l.stroke_ink = c
+    l
+}
+
+fn line_mark(h:engine.Head) -> str {
+    match h { .Nothing => "",.Arrow | .Triangle => "arrow",.Cross => "cross",.Circle => "circle",.One => "one",.ZeroOne => "zero-one",.Many => "many",.ZeroMany => "zero-many" }
+}
+
+// A shape the editor has no kind for, as a closed line.
+fn drawing_outline(mut d:Draft,n:engine.Node,r:engine.Rect,corners:Vec<(f64,f64)>) {
+    let l = drawing_line(mut d,[engine.Point { x:r.x+c.0,y:r.y+c.1 } for c in corners],1.0,n.stroke)
+    drawing_add(mut d,move l,Face {})
+}
+
+fn drawing_figure(mut d:Draft,n:engine.Node,r:engine.Rect) {
+    let (w,h) = (r.w,r.h)
+    let k = std.f64.min(h/2.0,w/4.0)
+    match n.outline {
+        .Diamond => { drawing_outline(mut d,n,r,[(w/2.0,0.0),(w,h/2.0),(w/2.0,h),(0.0,h/2.0),(w/2.0,0.0)]); return }
+        .Hexagon => { drawing_outline(mut d,n,r,[(k,0.0),(w-k,0.0),(w,h/2.0),(w-k,h),(k,h),(0.0,h/2.0),(k,0.0)]); return }
+        .Slant => { drawing_outline(mut d,n,r,[(k,0.0),(w,0.0),(w-k,h),(0.0,h),(k,0.0)]); return }
+        .Cylinder => {
+            // The lid and then round the outside.
+            let lid = std.f64.min(h/6.0,12.0)
+            let p:Vec<(f64,f64)> = []
+            for i in 0..=8u64 { let a = i.to_f64()*3.14159265/8.0; p.push((w/2.0*(1.0-std.f64.cos(a)),lid*(1.0+std.f64.sin(a)))) }
+            for i in 1..=8u64 { let a = i.to_f64()*3.14159265/8.0; p.push((w/2.0*(1.0+std.f64.cos(a)),lid*(1.0-std.f64.sin(a)))) }
+            for i in 0..=8u64 { let a = i.to_f64()*3.14159265/8.0; p.push((w/2.0*(1.0-std.f64.cos(a)),h-lid+lid*std.f64.sin(a))) }
+            p.push((w,lid))
+            drawing_outline(mut d,n,r,p)
+            return
+        }
+        .Box | .Module => {}
+    }
+    if n.fill.a == 0 && n.stroke_width == 0.0 { return }
+    let paper = engine.Rgba { r:255,g:255,b:255,a:255 }
+    let l = shape("rect",whole_px(r.x),whole_px(r.y),whole_px(r.x+w)-whole_px(r.x),whole_px(r.y+h)-whole_px(r.y),drawing_ink(if n.fill.a == 0 { paper } else { n.fill }))
+    l.radius = whole_px(std.f64.min(n.radius,std.f64.min(w,h)/2.0))
+    if n.stroke_width > 0.0 { l.stroke = 1; l.stroke_ink = drawing_ink(n.stroke) }
+    drawing_add(mut d,move l,Face {})
+    if n.outline is .Module { for x in [8.0f64,w-8.0] { drawing_outline(mut d,n,r,[(x,0.0),(x,h)]) } }
+}
+
+// What belongs together when it is moved: a node with its words, an entity with its rows, a participant.
+fn moves_whole(n:engine.Node) -> bool { n.kind is .Group || n.kind is .Frame && n.layout.flow is .Column && !(n.name == "表名") }
+
+// The colour behind the middle of this rectangle: of the innermost group there, or the paper.
+fn ground(s:engine.Scene,l:engine.LayoutResult,root:engine.NodeId,r:engine.Rect) -> engine.Rgba {
+    let under = engine.Rgba { r:255,g:255,b:255,a:255 }
+    for b in s.entries() {
+        if !(b.node.kind is .Frame) || !(b.node.layout.flow is .Free) || b.node.id == root || b.node.fill.a == 0 { continue }
+        if l.find(s,b.node.id) is .Some(p) { if p.bounds.contains(engine.Point { x:r.x+r.w/2.0,y:r.y+r.h/2.0 }) { under = b.node.fill } }
+    }
+    under
+}
+
+fn line_under(s:engine.Scene,l:engine.LayoutResult,r:engine.Rect) -> bool {
+    for e in s.entries() {
+        if e.node.wire is .None { continue }
+        let p = l.line(s,e.node.id)
+        for k in 1..p.len() {
+            let (a,b) = (p[k-1],p[k])
+            if std.f64.max(a.x,b.x) > r.x && std.f64.min(a.x,b.x) < r.right() && std.f64.max(a.y,b.y) > r.y && std.f64.min(a.y,b.y) < r.y+r.h { return true }
+        }
+    }
+    false
+}
+
+fn draw_diagram(q:DiagramText,s:engine.Scene,root:engine.NodeId,grouped:bool) -> Draft {
+    let l = engine.layout(s,drawing_ruler)
+    let d = Draft { board:Board { paper:8,layers:[],name:q.title.clone(),source:q.text.clone() },faces:[],group:0 }
+    if s.node(root) is .Some(n) { d.board.w = whole_px(std.f64.ceil(n.w)); d.board.h = whole_px(std.f64.ceil(n.h)) }
+    if d.board.w > MOST_SIDE || d.board.h > MOST_SIDE { return d }
+    d.board.paper = drawing_ink(engine.Rgba { r:255,g:255,b:255,a:255 })
+    // The group of each node that is in one.
+    let within:Map<u64,u64> = Map.new()
+    let tags:Vec<(engine.Node,engine.Rect,engine.Rgba)> = []
+    for e in s.entries() {
+        let n = e.node
+        if n.id == root { continue }
+        d.group = 0
+        if n.wire.clone() is .Some(w) {
+            let way = l.line(s,n.id)
+            if way.is_empty() { continue }
+            let line = drawing_line(mut d,way,if n.stroke_width > 2.0 { 3.0 } else { n.stroke_width-0.1 },n.stroke)
+            line.dash = w.dashed
+            line.head = line_mark(w.head)
+            line.tail = line_mark(w.tail)
+            drawing_add(mut d,move line,Face {})
+            if l.label(s,n.id) is .Some(r) {
+                // The line stops for a label on it: what is behind shows there.
+                let under = engine.Rgba { a:0 }
+                if w.label is .On {
+                    under = ground(s,l,root,r)
+                }
+                tags.push((n.clone(),r,under))
+            }
+            continue
+        }
+        let .Some(p) = l.find(s,n.id) else { continue }
+        if within.get_view(e.parent.value) is .Some(g) { d.group = g; within.insert(n.id.value,g) }
+        if grouped && d.group == 0 && moves_whole(n) {
+            let g = shape("group",whole_px(p.bounds.x),whole_px(p.bounds.y),whole_px(p.bounds.w),whole_px(p.bounds.h),0)
+            drawing_add(mut d,move g,Face {})
+            d.group = d.board.layers.len()
+            within.insert(n.id.value,d.group)
+        }
+        if n.kind is .Text {
+            // A title with no room beside a line interrupts it, as a label does.
+            if d.group == 0 && line_under(s,l,p.bounds) { tags.push((n.clone(),p.bounds,ground(s,l,root,p.bounds))) } else { drawing_words(mut d,n,p.bounds) }
+            continue
+        }
+        // Striped rows would take a layer each.
+        if n.kind is .Group || n.layout.flow is .Row { continue }
+        drawing_figure(mut d,n,p.bounds)
+    }
+    d.group = 0
+    for (n,r,under) in tags {
+        if under.a > 0 {
+            let patch = shape("rect",whole_px(r.x)-4,whole_px(r.y),whole_px(r.w)+8,whole_px(r.h),drawing_ink(under))
+            drawing_add(mut d,move patch,Face {})
+        }
+        let t = n.clone()
+        if under.a > 0 { t.font.align = .Center }
+        drawing_words(mut d,t,r)
+    }
+    d.board.next_id = d.board.layers.len()+1
+    d
+}
+
+pub fn drawing(q:DiagramText) -> Drawing {
+    let s = engine.Scene.new()
+    let c = diagram.create(s,q.text,diagram.Place { parent:engine.NodeId.canvas(),index:0,x:0.0,y:0.0 },drawing_ruler)
+    let out = Drawing { problems:[Trouble { line:p.line,level:if p.level is .Error { "error" } else { "warning" },text:p.text.clone() } for p in c.problems] }
+    let .Some(root) = c.root else { out.error = "INVALID_DIAGRAM"; out.message = "图的文字有问题，未提交"; return out }
+    let done = try engine.commit(mut s,move c.txn)
+    if done is .Err(_) { out.error = "INVALID_DIAGRAM"; out.message = "无法画出这张图"; return out }
+    let d = draw_diagram(q,s,root,true)
+    if d.board.layers.len() > MOST_LAYERS { d = draw_diagram(q,s,root,false) }
+    if d.board.w > MOST_SIDE || d.board.h > MOST_SIDE {
+        out.error = "TOO_LARGE"
+        out.message = "这张图需要 ${d.board.w}×${d.board.h}，一块画板最多 ${MOST_SIDE}×${MOST_SIDE}"
+        return out
+    }
+    if d.board.layers.len() > MOST_LAYERS {
+        out.error = "TOO_LARGE"
+        out.message = "这张图需要 ${d.board.layers.len()} 个图层，一块画板最多 ${MOST_LAYERS} 个"
+        return out
+    }
+    if !valid(d.board) { out.error = "INVALID_DIAGRAM"; out.message = "画出的图没有通过编辑器校验"; return out }
+    out.faces = d.faces.clone()
+    out.board = .Some(d.board.clone())
+    out
+}
+
+// ---- drawing again ----
+
+/// Lays the diagram out again from its Mermaid text, as one step of undo. Colours, links and words that
+/// somebody changed stay, and so does what they added.
+pub fn redraw(mut s:State) {
+    if s.doc.source.is_empty() { return }
+    let r = drawing(DiagramText { title:s.doc.name.clone(),text:s.doc.source.clone() })
+    let .Some(d) = r.board.clone() else { s.note.it = r.message.clone(); return }
+    let old = s.doc.clone()
+    d.paper = old.paper
+    let n = d.layers.len()
+    let .Some(first) = first_id(d,old) else {
+        rekey(mut d,std.num.max(s.reserve,old.next_id))
+        finish_redraw(mut s,move d)
+        return
+    }
+    rekey(mut d,first)
+    for i in 0..n {
+        let j = layer_at(old,first+i)
+        if j == 256 || old.layers[j].kind != d.layers[i].kind { continue }
+        let l = old.layers[j].clone()
+        let at = d.layers[i].clone()
+        l.x = at.x; l.y = at.y; l.w = at.w; l.h = at.h; l.parent = at.parent
+        l.points = at.points.clone()
+        d.layers[i] = move l
+        if old.layers[j].text != at.text { fit_words(mut d,i) }
+    }
+    for l in old.layers {
+        if (l.id >= first && l.id < first+n) || d.layers.len() == 256 { continue }
+        let own = l.clone()
+        own.w = std.num.min(own.w,d.w)
+        own.h = std.num.min(own.h,d.h)
+        if own.kind == "circle" { own.w = std.num.min(own.w,own.h); own.h = own.w }
+        own.x = bound(own.x,0,d.w-own.w)
+        own.y = bound(own.y,0,d.h-own.h)
+        d.layers.push(move own)
+    }
+    // A group somebody made of parts of the diagram holds them no longer.
+    for i in 0..d.layers.len() { if d.layers[i].parent != 0 && layer_at(d,d.layers[i].parent) == 256 { d.layers[i].parent = 0 } }
+    d.next_id = std.num.max(old.next_id,first+n)
+    finish_redraw(mut s,move d)
+}
+
+// The id of the diagram's first layer on this board: its layers have ids in a row, and most still have their words.
+fn first_id(d:Board,old:Board) -> Option<u64> {
+    let votes:Map<u64,u64> = Map.new()
+    let best:Option<u64> = .None
+    let most:u64 = 0
+    for k in 0..d.layers.len() {
+        if d.layers[k].text.is_empty() { continue }
+        for l in old.layers {
+            if l.text != d.layers[k].text || l.kind != d.layers[k].kind || l.id <= k { continue }
+            let n = (votes.get_view(l.id-k) ?? 0)+1
+            votes.insert(l.id-k,n)
+            if n > most { most = n; best = .Some(l.id-k) }
+        }
+    }
+    best
+}
+
+fn finish_redraw(mut s:State,move d:Board) {
+    if !valid(d) { s.note.it = "重新排版没有成功，画板没有变化"; return }
+    if keep(mut s,move d) { choose(mut s,256); s.shell.it.board = true; s.note.it = "已重新排版，可以撤销" } else { s.note.it = "已经排好了" }
+}

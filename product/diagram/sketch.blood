@@ -1,0 +1,209 @@
+namespace diagram
+
+/// A node to be, without its ID. `parent` is an index into the sketch, and so are the IDs its wire ends on.
+priv struct Piece {
+    /// Finds the piece again after the text changed. Unique in a sketch.
+    key: str
+    /// The key without the wording. Pieces with the same one are matched in order when their keys are not found.
+    loose: str
+    /// The piece this one is a part of, such as the box of a text. Itself when it stands alone.
+    unit: u64
+    part: str
+    parent: u64
+    /// Back to front among its siblings: 0 behind, then nodes, lines and notes.
+    layer: u64
+    node: engine.Node
+}
+
+/// All pieces of a diagram, each parent before its children. The first is the frame around the whole.
+priv struct Sketch { pieces: Vec<Piece>, taken: Set<str> }
+
+priv fn rgb(v: u32) -> engine.Rgba { engine.Rgba { r: (v / 65536).to_u8(), g: (v / 256 % 256).to_u8(), b: (v % 256).to_u8(), a: 255 } }
+
+priv const INK: u32 = 0x1F2937
+priv const EDGE: u32 = 0x4B5B76
+priv const LINE: u32 = 0x64748B
+
+/// Adds something that stands alone.
+fn Sketch.unit(mut k: Sketch, key: str, loose: str, parent: u64, layer: u64, move node: engine.Node) -> u64 {
+    let at = k.pieces.len()
+    let own = key.clone()
+    let n: u64 = 1
+    while k.taken.contains(own) { n += 1; own = "$key #$n" }
+    k.taken.insert(own.clone())
+    k.pieces.push(Piece { key: move own, loose: loose.clone(), unit: at, part: "", parent, layer, node: move node })
+    at
+}
+
+/// Adds a part of the unit `of`.
+fn Sketch.part(mut k: Sketch, of: u64, part: str, parent: u64, move node: engine.Node) -> u64 {
+    let key = "${k.pieces[of].key}/$part"
+    let at = k.unit(key, "", parent, 1, move node)
+    k.pieces[at].unit = of
+    k.pieces[at].part = part.clone()
+    at
+}
+
+/// Which piece shows what. The parts of a piece follow it in a fixed order: see `draw_graph` and `draw_talk`.
+priv struct Shown { sketch: Sketch, groups: Vec<u64> = [], dots: Vec<u64> = [], edges: Vec<u64> = [], events: Vec<u64> = [] }
+
+priv fn blank(kind: engine.Kind, name: str) -> engine.Node { engine.Node { id: engine.NodeId {}, kind, name: name.clone() } }
+
+priv fn words(text: str, size: f64, weight: u32, color: u32, align: engine.TextAlign) -> engine.Node {
+    engine.Node { text: text.clone(), fill: rgb(color), font: engine.Font { size, weight, align }, height: .Hug, ..blank(.Text, "文字") }
+}
+
+/// A box whose text stays in the middle.
+priv fn boxed(name: str, fill: u32, stroke: u32, radius: f64) -> engine.Node {
+    engine.Node { fill: rgb(fill), stroke: rgb(stroke), stroke_width: 1.5, radius, layout: .{ flow: .Column, main: .Center, cross: .Center }, ..blank(.Frame, name) }
+}
+
+priv fn sketch(d: Diagram) -> Shown {
+    let k = Sketch { pieces: [], taken: Set.new() }
+    let name = match d { .Graph(g) => if g.entities { "ER 图" } else { "流程图" }, .Talk(_) => "时序图" }
+    k.unit("", "", 0, 0, engine.Node { fill: rgb(0xFFFFFF), ..blank(.Frame, name) })
+    match d { .Graph(g) => draw_graph(g, move k), .Talk(t) => draw_talk(t, move k) }
+}
+
+priv const TINTS: [(u32, u32); 5] = [(0xF1F5FB, 0xB6C5DD), (0xF2F9F4, 0xB3D3BF), (0xFBF6EE, 0xDFCBA6), (0xF6F3FB, 0xC9BCE0), (0xFBF2F3, 0xE0BCC2)]
+
+priv fn draw_graph(g: Graph, move k: Sketch) -> Shown {
+    let s = Shown { sketch: move k }
+    // The label's piece comes right after the group's.
+    for i in 0..g.groups.len() {
+        let group = g.groups[i]
+        let (fill, stroke) = TINTS[i % 5]
+        let at = s.sketch.unit("g/${group.key}", "", if group.parent is .Some(p) { s.groups[p] } else { 0 }, 0
+            engine.Node { fill: rgb(fill), stroke: rgb(stroke), stroke_width: 1.0, radius: 10.0, ..blank(.Frame, group.label) })
+        s.sketch.part(at, "text", at, words(group.label, 13.0, 600, 0x475569, .Left))
+        s.groups.push(at)
+    }
+    for d in g.dots {
+        let parent = if d.group is .Some(p) { s.groups[p] } else { 0 }
+        if g.entities {
+            // The head, its text, and for each row its name, type and note.
+            let at = s.sketch.unit("n/${d.key}", "", parent, 1, engine.Node { fill: rgb(0xFFFFFF), stroke: rgb(EDGE), stroke_width: 1.5, radius: 6.0, clip: true, layout: .{ flow: .Column }, ..blank(.Frame, d.label) })
+            let head = s.sketch.part(at, "head", at, engine.Node { width: .Fill, h: 36.0, fill: rgb(0x334E7B), layout: .{ flow: .Column, main: .Center, cross: .Center }, ..blank(.Frame, "表名") })
+            s.sketch.part(at, "text", head, words(d.label, 14.0, 600, 0xFFFFFF, .Center))
+            for i in 0..d.rows.len() {
+                let r = d.rows[i]
+                let row = s.sketch.unit("n/${d.key}/a/${r.name}", "n/${d.key}/a", at, 1, engine.Node {
+                    width: .Fill, h: 28.0, fill: rgb(if i % 2 == 0 { 0xFFFFFF } else { 0xF4F6FA })
+                    layout: .{ flow: .Row, gap: 14.0, left: 12.0, right: 12.0, cross: .Center }, ..blank(.Frame, r.name)
+                })
+                s.sketch.part(row, "name", row, words(r.name, 13.0, 500, INK, .Left))
+                s.sketch.part(row, "kind", row, words(r.kind, 12.0, 400, 0x64748B, .Left))
+                s.sketch.part(row, "note", row, words(r.note, 12.0, 400, 0x9A6B15, .Left))
+            }
+            s.dots.push(at)
+            continue
+        }
+        let (fill, stroke): (u32, u32) = match d.form {
+            .Diamond => (0xFFF8E6, 0xC99A2E), .Cylinder => (0xECF7F0, 0x4C9A6A), .Hexagon => (0xF3EFFB, 0x8468B8), .Pill | .Circle => (0xEAF1FD, 0x4A74C4)
+            .Box | .Round | .Slant | .Module => (0xFFFFFF, EDGE)
+        }
+        let node = boxed(d.label, fill, stroke, match d.form { .Round => 12.0, .Pill | .Circle => 1000.0, .Box => 4.0, .Diamond | .Hexagon | .Slant | .Cylinder | .Module => 0.0 })
+        node.outline = match d.form { .Diamond => .Diamond, .Hexagon => .Hexagon, .Slant => .Slant, .Cylinder => .Cylinder, .Module => .Module, .Box | .Round | .Pill | .Circle => .Box }
+        let at = s.sketch.unit("n/${d.key}", "", parent, 1, move node)
+        s.sketch.part(at, "text", at, words(d.label, 14.0, 400, INK, .Center))
+        s.dots.push(at)
+    }
+    for e in g.edges {
+        // A hidden edge has no piece.
+        if e.hidden { s.edges.push(0); continue }
+        let (a, b) = (s.of(e.from), s.of(e.to))
+        let ends = "e/${s.sketch.pieces[a].key}>${s.sketch.pieces[b].key}"
+        let wire = engine.Wire { from: end(a), to: end(b), tail: e.tail, head: e.head, dashed: e.dashed }
+        let at = s.sketch.unit("$ends/${e.label}", ends, shared(s.sketch, a, b), 2, engine.Node {
+            text: e.label.clone(), fill: rgb(0x475569), font: .{ size: 12.0, align: .Center }, stroke: rgb(LINE), stroke_width: if e.thick { 3.0 } else { 1.5 }
+            wire: .Some(wire), ..blank(.Connector, if e.label.is_empty() { "连线" } else { e.label })
+        })
+        s.edges.push(at)
+    }
+    s
+}
+
+fn Shown.of(s: Shown, r: Ref) -> u64 { match r { .Dot(d) => s.dots[d], .Group(x) => s.groups[x] } }
+
+priv fn end(piece: u64) -> engine.End { .Node { id: engine.NodeId { value: piece }, side: .Auto, at: 0.5 } }
+
+/// The innermost piece that holds both, neither of them itself.
+priv fn shared(k: Sketch, a: u64, b: u64) -> u64 {
+    let above: Set<u64> = Set.new()
+    let at = k.pieces[a].parent
+    while at != 0 { above.insert(at); at = k.pieces[at].parent }
+    at = k.pieces[b].parent
+    while at != 0 && !above.contains(at) { at = k.pieces[at].parent }
+    at
+}
+
+/// The people first: a group that holds the head, its text and the lifeline. Then the title, if any.
+priv fn draw_talk(t: Talk, move k: Sketch) -> Shown {
+    let s = Shown { sketch: move k }
+    for p in t.people {
+        let at = s.sketch.unit("p/${p.key}", "", 0, 1, blank(.Group, p.label))
+        let head = s.sketch.part(at, "head", at, if p.actor { boxed(p.label, 0xEAF1FD, 0x4A74C4, 1000.0) } else { boxed(p.label, 0xFFFFFF, EDGE, 6.0) })
+        s.sketch.part(at, "text", head, words(p.label, 14.0, 500, INK, .Center))
+        s.sketch.part(at, "line", at, engine.Node { fill: rgb(0xA9B4C6), ..blank(.Rect, "生命线") })
+        s.dots.push(at)
+    }
+    if !t.title.is_empty() { s.sketch.unit("title", "", 0, 1, words(t.title, 18.0, 600, INK, .Left)) }
+    let open: Vec<u64> = []
+    // How many parts each open block has so far.
+    let parts: Vec<u64> = []
+    for e in t.events {
+        let holder = if open.is_empty() { 0 } else { open[open.len() - 1] }
+        match e {
+            .Say { from, to, text, dashed, tail, head } => {
+                let ends = "m/${t.people[from].key}>${t.people[to].key}"
+                let wire = engine.Wire { from: end(s.dots[from] + 3), to: end(s.dots[to] + 3), route: if from == to { .Orthogonal } else { .Straight }, tail, head, dashed, label: if from == to { .Right } else { .Above } }
+                // The number of an `autonumber` is no part of what the message says.
+                s.events.push(s.sketch.unit("$ends/${unnumbered(text)}", ends, 0, 2, engine.Node {
+                    text: text.clone(), fill: rgb(INK), font: .{ size: 13.0 }, stroke: rgb(EDGE), stroke_width: 1.5, wire: .Some(wire), ..blank(.Connector, text)
+                }))
+            }
+            .Note { side: _, first: _, last: _, text } => {
+                let at = s.sketch.unit("o/$text", "o", 0, 3, boxed("备注", 0xFFF7DB, 0xE0C46C, 4.0))
+                s.sketch.part(at, "text", at, words(text, 12.0, 400, 0x5B4A15, .Center))
+                s.events.push(at)
+            }
+            .Open { word, text } => {
+                let at = s.sketch.unit("b/$word/$text", "b/$word", holder, 0, engine.Node { stroke: rgb(0x9AA8BD), stroke_width: 1.0, radius: 6.0, ..blank(.Frame, "$word $text") })
+                s.sketch.part(at, "word", at, words(word, 12.0, 700, 0x3B5B92, .Left))
+                s.sketch.part(at, "text", at, words(condition(text), 12.0, 400, 0x475569, .Left))
+                open.push(at)
+                parts.push(0)
+                s.events.push(at)
+            }
+            .Part { word: _, text } => {
+                parts[parts.len() - 1] += 1
+                let n = parts[parts.len() - 1]
+                let wire = engine.Wire { from: .Point { x: 0.0, y: 0.0 }, to: .Point { x: 1.0, y: 0.0 }, route: .Straight, head: .Nothing, dashed: true }
+                s.events.push(s.sketch.part(holder, "$n/line", holder, engine.Node { stroke: rgb(0x9AA8BD), stroke_width: 1.0, wire: .Some(wire), ..blank(.Connector, "分隔线") }))
+                s.sketch.part(holder, "$n/text", holder, words(condition(text), 12.0, 400, 0x475569, .Left))
+            }
+            .Close => { open.try_pop(); parts.try_pop(); s.events.push(holder) }
+        }
+    }
+    s
+}
+
+priv fn condition(text: str) -> str { if text.is_empty() { "" } else { "[$text]" } }
+
+priv fn unnumbered(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 57 { i += 1 }
+    if i > 0 && i + 2 <= text.len() && text.byte(i) == 46 && text.byte(i + 1) == 32 { text[i + 2..text.len()].clone() } else { text.clone() }
+}
+
+priv fn resize(mut s: Shown, at: u64, z: engine.Size) {
+    s.sketch.pieces[at].node.w = z.w
+    s.sketch.pieces[at].node.h = z.h
+}
+
+priv fn put(mut s: Shown, at: u64, r: engine.Rect) {
+    s.sketch.pieces[at].node.x = r.x
+    s.sketch.pieces[at].node.y = r.y
+    s.sketch.pieces[at].node.w = r.w
+    s.sketch.pieces[at].node.h = r.h
+}

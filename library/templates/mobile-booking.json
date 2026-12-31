@@ -1,0 +1,542 @@
+{
+  "id": "mobile-booking", "title": "手机预订：羽毛球订场", "when": "按日期、时间和场地选空位，确认后付款。", "character": "深绿场馆色加亮绿选中色；核心是一张可比较的时间表，而不是一串卡片。",
+  "palette": ["#13221C", "#FFFFFF", "#FFFDF5", "#EFF3F0", "#DFE6E1", "#586860", "#B4C0B9", "#0F5B47", "#D6EE76"],
+  "submit": {
+    "intent": "羽毛球馆订场，三屏",
+    "screens": [
+      {
+        "name": "选场地", "background": "#FFFFFF", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "column", "gap": 12, "padding": [48, 24, 24, 24], "fill": "#0F5B47", "width": "fill",
+            "children": [
+              {
+                "type": "row", "align": "center", "width": "fill", "gap": 0,
+                "children": [{"type": "text", "text": "东桥羽毛球馆", "size": 28, "width": "fill"}]
+              },
+              {
+                "type": "row", "gap": 8,
+                "children": [
+                  {"type": "icon", "icon": "map-pin", "size": 16, "color": "#FFFFFF"},
+                  {"type": "text", "text": "步行 12 分钟 · 今天开到 22:00", "size": 14}
+                ]
+              },
+              {
+                "type": "row", "gap": 8, "width": "fill", "padding": [12, 0, 0, 0],
+                "children": [
+                  {
+                    "type": "column", "width": "fill", "height": 64, "gap": 8, "align": "center", "justify": "center",
+                    "fill": "#0F5B47", "radius": 10,
+                    "children": [
+                      {"type": "text", "text": "今天", "size": 13, "color": "#FFFFFF"},
+                      {"type": "text", "text": "11", "size": 20, "color": "#FFFFFF"}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": "fill", "height": 64, "gap": 8, "align": "center", "justify": "center",
+                    "fill": "#D6EE76", "radius": 10,
+                    "children": [
+                      {"type": "text", "text": "周四", "size": 13, "color": "#13221C"},
+                      {"type": "text", "text": "12", "size": 20, "color": "#13221C"}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": "fill", "height": 64, "gap": 8, "align": "center", "justify": "center",
+                    "fill": "#0F5B47", "radius": 10,
+                    "children": [
+                      {"type": "text", "text": "周五", "size": 13, "color": "#FFFFFF"},
+                      {"type": "text", "text": "13", "size": 20, "color": "#FFFFFF"}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": "fill", "height": 64, "gap": 8, "align": "center", "justify": "center",
+                    "fill": "#0F5B47", "radius": 10,
+                    "children": [
+                      {"type": "text", "text": "周六", "size": 13, "color": "#FFFFFF"},
+                      {"type": "text", "text": "14", "size": 20, "color": "#FFFFFF"}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": "fill", "height": 64, "gap": 8, "align": "center", "justify": "center",
+                    "fill": "#0F5B47", "radius": 10,
+                    "children": [
+                      {"type": "text", "text": "周日", "size": 13, "color": "#FFFFFF"},
+                      {"type": "text", "text": "15", "size": 20, "color": "#FFFFFF"}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "gap": 12, "padding": [24, 24, 16, 24],
+            "children": [
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "spacer", "width": 48},
+                  {
+                    "type": "column", "width": "fill", "align": "center", "gap": 0,
+                    "children": [{"type": "text", "text": "1 号", "size": 14, "color": "#13221C"}]
+                  },
+                  {
+                    "type": "column", "width": "fill", "align": "center", "gap": 0,
+                    "children": [{"type": "text", "text": "2 号", "size": 14, "color": "#13221C"}]
+                  },
+                  {
+                    "type": "column", "width": "fill", "align": "center", "gap": 0,
+                    "children": [{"type": "text", "text": "3 号", "size": 14, "color": "#13221C"}]
+                  },
+                  {
+                    "type": "column", "width": "fill", "align": "center", "gap": 0,
+                    "children": [{"type": "text", "text": "4 号", "size": 14, "color": "#13221C"}]
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "16:00", "size": 14, "color": "#586860", "width": 48},
+                  {
+                    "type": "button", "text": "¥45", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥45", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥45", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "17:00", "size": 14, "color": "#586860", "width": 48},
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "18:00", "size": 14, "color": "#586860", "width": 48},
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "19:00", "size": 14, "color": "#586860", "width": 48},
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "已选", "width": "fill", "height": 48, "fill": "#0F5B47", "color": "#FFFFFF",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "20:00", "size": 14, "color": "#586860", "width": 48},
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥60", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "21:00", "size": 14, "color": "#586860", "width": 48},
+                  {
+                    "type": "button", "text": "¥45", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥45", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "¥45", "width": "fill", "height": 48, "fill": "#FFFFFF", "stroke": "#0F5B47",
+                    "radius": 6
+                  },
+                  {
+                    "type": "button", "text": "已订", "width": "fill", "height": 48, "fill": "#EFF3F0", "color": "#586860",
+                    "radius": 6
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "padding": [0, 24], "gap": 0,
+            "children": [{"type": "text", "text": "每格 1 小时，17:00 前和 21:00 后便宜 15 元", "size": 13, "color": "#586860"}]
+          },
+          {"type": "spacer"},
+          {"type": "line", "fill": "#DFE6E1"},
+          {
+            "type": "row", "padding": [16, 24, 32, 24], "width": "fill", "gap": 0,
+            "children": [
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "2 号场 · 19:00–20:00", "size": 14, "color": "#586860"},
+                  {"type": "text", "text": "¥60", "size": 28, "color": "#13221C"}
+                ]
+              },
+              {
+                "type": "button", "text": "下一步", "width": 136, "height": 56, "fill": "#0F5B47", "color": "#FFFFFF", "radius": 10,
+                "link": "确认预订"
+              }
+            ],
+            "fill": "#FFFFFF"
+          }
+        ]
+      },
+      {
+        "name": "确认预订", "background": "#FFFFFF", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "padding": [48, 24, 8, 12], "gap": 4,
+            "children": [
+              {
+                "type": "column", "width": 44, "height": 44, "justify": "center", "action": "back", "gap": 0,
+                "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#13221C"}]
+              },
+              {"type": "text", "text": "确认预订", "size": 20, "color": "#13221C"}
+            ]
+          },
+          {
+            "type": "column", "gap": 12, "padding": [8, 24, 24, 24],
+            "children": [
+              {
+                "type": "frame", "direction": "free", "width": 342, "height": 152,
+                "children": [
+                  {
+                    "type": "rect", "x": 0, "y": 0, "width": 78, "height": 152, "fill": "#0F5B47", "radius": 2,
+                    "stroke": "#FFFFFF", "stroke_width": 2
+                  },
+                  {"type": "rect", "x": 8, "y": 0, "width": 2, "height": 152, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 68, "y": 0, "width": 2, "height": 152, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 0, "y": 75, "width": 78, "height": 3, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 0, "y": 48, "width": 78, "height": 2, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 0, "y": 102, "width": 78, "height": 2, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 38, "y": 0, "width": 2, "height": 48, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 38, "y": 102, "width": 2, "height": 50, "fill": "#FFFFFF"},
+                  {
+                    "type": "rect", "x": 88, "y": 0, "width": 78, "height": 152, "fill": "#D6EE76", "radius": 2,
+                    "stroke": "#13221C", "stroke_width": 2
+                  },
+                  {"type": "rect", "x": 96, "y": 0, "width": 2, "height": 152, "fill": "#13221C"},
+                  {"type": "rect", "x": 156, "y": 0, "width": 2, "height": 152, "fill": "#13221C"},
+                  {"type": "rect", "x": 88, "y": 75, "width": 78, "height": 3, "fill": "#13221C"},
+                  {"type": "rect", "x": 88, "y": 48, "width": 78, "height": 2, "fill": "#13221C"},
+                  {"type": "rect", "x": 88, "y": 102, "width": 78, "height": 2, "fill": "#13221C"},
+                  {"type": "rect", "x": 126, "y": 0, "width": 2, "height": 48, "fill": "#13221C"},
+                  {"type": "rect", "x": 126, "y": 102, "width": 2, "height": 50, "fill": "#13221C"},
+                  {
+                    "type": "rect", "x": 176, "y": 0, "width": 78, "height": 152, "fill": "#0F5B47", "radius": 2,
+                    "stroke": "#FFFFFF", "stroke_width": 2
+                  },
+                  {"type": "rect", "x": 184, "y": 0, "width": 2, "height": 152, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 244, "y": 0, "width": 2, "height": 152, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 176, "y": 75, "width": 78, "height": 3, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 176, "y": 48, "width": 78, "height": 2, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 176, "y": 102, "width": 78, "height": 2, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 214, "y": 0, "width": 2, "height": 48, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 214, "y": 102, "width": 2, "height": 50, "fill": "#FFFFFF"},
+                  {
+                    "type": "rect", "x": 264, "y": 0, "width": 78, "height": 152, "fill": "#0F5B47", "radius": 2,
+                    "stroke": "#FFFFFF", "stroke_width": 2
+                  },
+                  {"type": "rect", "x": 272, "y": 0, "width": 2, "height": 152, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 332, "y": 0, "width": 2, "height": 152, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 264, "y": 75, "width": 78, "height": 3, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 264, "y": 48, "width": 78, "height": 2, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 264, "y": 102, "width": 78, "height": 2, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 302, "y": 0, "width": 2, "height": 48, "fill": "#FFFFFF"},
+                  {"type": "rect", "x": 302, "y": 102, "width": 2, "height": 50, "fill": "#FFFFFF"}
+                ]
+              },
+              {
+                "type": "row", "justify": "between", "width": "fill", "gap": 0,
+                "children": [
+                  {"type": "text", "text": "入口", "size": 13, "color": "#586860"},
+                  {"type": "text", "text": "2 号场", "size": 14, "color": "#13221C"},
+                  {"type": "text", "text": "更衣室", "size": 13, "color": "#586860"}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "gap": 12, "padding": [0, 24, 24, 24],
+            "children": [
+              {"type": "text", "text": "3 月 12 日 周四", "size": 28, "color": "#13221C"},
+              {
+                "type": "row", "gap": 8,
+                "children": [
+                  {"type": "icon", "icon": "clock", "size": 20, "color": "#586860"},
+                  {"type": "text", "text": "19:00–20:00，请提前 10 分钟到", "size": 16, "color": "#586860"}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "padding": [0, 24], "gap": 0,
+            "children": [
+              {"type": "line", "fill": "#DFE6E1"},
+              {
+                "type": "row", "height": 72, "width": "fill", "gap": 0,
+                "children": [
+                  {
+                    "type": "column", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "球拍", "weight": 500, "color": "#13221C"},
+                      {"type": "text", "text": "¥10 / 支", "size": 13, "color": "#586860"}
+                    ]
+                  },
+                  {
+                    "type": "row", "gap": 16,
+                    "children": [
+                      {
+                        "type": "button", "width": 44, "height": 44, "fill": "#EFF3F0", "color": "#13221C", "radius": 10,
+                        "icon": "minus"
+                      },
+                      {"type": "text", "text": "2", "size": 20, "color": "#13221C"},
+                      {
+                        "type": "button", "width": 44, "height": 44, "fill": "#EFF3F0", "color": "#13221C", "radius": 10,
+                        "icon": "plus"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {"type": "line", "fill": "#DFE6E1"},
+              {
+                "type": "row", "height": 72, "width": "fill", "gap": 0,
+                "children": [
+                  {
+                    "type": "column", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "羽毛球", "weight": 500, "color": "#13221C"},
+                      {"type": "text", "text": "¥8 / 个", "size": 13, "color": "#586860"}
+                    ]
+                  },
+                  {
+                    "type": "row", "gap": 16,
+                    "children": [
+                      {
+                        "type": "button", "width": 44, "height": 44, "fill": "#EFF3F0", "color": "#13221C", "radius": 10,
+                        "icon": "minus"
+                      },
+                      {"type": "text", "text": "0", "size": 20, "color": "#13221C"},
+                      {
+                        "type": "button", "width": 44, "height": 44, "fill": "#EFF3F0", "color": "#13221C", "radius": 10,
+                        "icon": "plus"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {"type": "line", "fill": "#DFE6E1"}
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "gap": 16, "align": "center", "padding": [24, 24, 32, 24],
+            "children": [
+              {
+                "type": "row", "justify": "between", "width": "fill", "gap": 0,
+                "children": [
+                  {"type": "text", "text": "场地 60 + 球拍 20", "size": 14, "color": "#586860"},
+                  {"type": "text", "text": "合计 ¥80", "size": 20, "color": "#13221C"}
+                ]
+              },
+              {
+                "type": "button", "text": "支付 ¥80", "width": "fill", "height": 56, "fill": "#0F5B47", "color": "#FFFFFF",
+                "radius": 10, "link": "预订成功"
+              },
+              {"type": "text", "text": "开场前 2 小时可以免费取消", "size": 13, "color": "#586860"}
+            ]
+          }
+        ]
+      },
+      {
+        "name": "预订成功", "background": "#0F5B47", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "column", "padding": [48, 24, 24, 24], "gap": 16,
+            "children": [
+              {"type": "icon", "icon": "circle-check", "size": 32, "color": "#D6EE76"},
+              {"type": "text", "text": "订好了，周四见。", "size": 28}
+            ]
+          },
+          {
+            "type": "column", "padding": [0, 24], "gap": 0,
+            "children": [
+              {
+                "type": "column", "fill": "#FFFDF5", "width": "fill", "gap": 0,
+                "children": [
+                  {
+                    "type": "column", "gap": 24, "padding": [24, 24, 16, 24],
+                    "children": [
+                      {"type": "text", "text": "3 月 12 日 周四", "size": 16, "color": "#586860"},
+                      {"type": "text", "text": "19:00", "size": 64, "color": "#13221C"},
+                      {"type": "text", "text": "2 号场，打到 20:00", "size": 20, "color": "#13221C"}
+                    ]
+                  },
+                  {
+                    "type": "frame", "direction": "free", "width": 342, "height": 24,
+                    "children": [
+                      {"type": "ellipse", "x": 0, "y": 0, "width": 24, "height": 24, "fill": "#0F5B47"},
+                      {"type": "rect", "x": 36, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 50, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 64, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 78, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 92, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 106, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 120, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 134, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 148, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 162, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 176, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 190, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 204, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 218, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 232, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 246, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 260, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 274, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 288, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "rect", "x": 302, "y": 11, "width": 8, "height": 2, "fill": "#B4C0B9"},
+                      {"type": "ellipse", "x": 318, "y": 0, "width": 24, "height": 24, "fill": "#0F5B47"}
+                    ]
+                  },
+                  {
+                    "type": "column", "gap": 16, "padding": [8, 24, 24, 24],
+                    "children": [
+                      {"type": "text", "text": "进门时输入", "size": 14, "color": "#586860"},
+                      {
+                        "type": "row", "gap": 8, "width": "fill",
+                        "children": [
+                          {
+                            "type": "column", "width": "fill", "height": 72, "align": "center", "justify": "center",
+                            "fill": "#FFFFFF", "radius": 6, "gap": 0,
+                            "children": [{"type": "text", "text": "4", "size": 40, "color": "#13221C"}]
+                          },
+                          {
+                            "type": "column", "width": "fill", "height": 72, "align": "center", "justify": "center",
+                            "fill": "#FFFFFF", "radius": 6, "gap": 0,
+                            "children": [{"type": "text", "text": "7", "size": 40, "color": "#13221C"}]
+                          },
+                          {
+                            "type": "column", "width": "fill", "height": 72, "align": "center", "justify": "center",
+                            "fill": "#FFFFFF", "radius": 6, "gap": 0,
+                            "children": [{"type": "text", "text": "2", "size": 40, "color": "#13221C"}]
+                          },
+                          {
+                            "type": "column", "width": "fill", "height": 72, "align": "center", "justify": "center",
+                            "fill": "#FFFFFF", "radius": 6, "gap": 0,
+                            "children": [{"type": "text", "text": "9", "size": 40, "color": "#13221C"}]
+                          }
+                        ]
+                      },
+                      {"type": "text", "text": "球拍 2 支，到前台领取", "size": 14, "color": "#586860"}
+                    ]
+                  }
+                ],
+                "radius": 16, "shadow": 2
+              }
+            ]
+          },
+          {
+            "type": "column", "gap": 12, "padding": 24,
+            "children": [
+              {"type": "text", "text": "东桥路 88 号体育中心 B1", "size": 16, "weight": 500},
+              {
+                "type": "row", "gap": 8,
+                "children": [
+                  {"type": "icon", "icon": "train-front", "size": 16, "color": "#FFFFFF"},
+                  {"type": "text", "text": "地铁 4 号线东桥站 2 口，步行 6 分钟", "size": 14}
+                ]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "row", "gap": 12, "padding": [0, 24, 32, 24], "width": "fill",
+            "children": [
+              {
+                "type": "button", "text": "取消预订", "width": 128, "height": 56, "fill": "#0F5B47", "stroke": "#FFFFFF", "radius": 10,
+                "link": "选场地"
+              },
+              {
+                "type": "button", "text": "完成", "width": "fill", "height": 56, "fill": "#D6EE76", "color": "#13221C", "radius": 10,
+                "action": "reset"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

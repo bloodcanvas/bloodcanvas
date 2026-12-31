@@ -1,0 +1,98 @@
+namespace app.tests
+
+fn plus_names(s:app.State) -> Vec<str> { [i.text.clone() for i in app.plus_items(s,"side")] }
+
+fn chip_keys(s:app.State,w:f32) -> Vec<str> { [c.key.clone() for c in app.chips(s,w)] }
+
+test "the foot of the box has only the plus and send, whatever is on" {
+    for w in [1280.0f32,800.0] {
+        let place = if w < app.WIDE { "first" } else { "start" }
+        let p = pane_of(checking_desk().s,w,820.0)
+        let foot = box_of(place).child("foot")
+        for gone in ["dot","status","model","style","image","many"] { assert p.w.rect_of(foot.child(gone)) is .None }
+        assert p.w.rect_of(foot.child("plus")) is .Some(_) && p.w.rect_of(foot.child("send")) is .Some(_)
+        press_id(mut p,foot.child("plus"))
+        assert p.s.shell.it.menu == "add-$place"
+        let menu = ui.key(if w < app.WIDE { "small" } else { "studio" }).child("menu").child("items")
+        let r = p.w.rect_of(menu) ?? ui.Rect.new(-1.0,0.0,0.0,0.0)
+        assert r.x >= 8.0 && r.y >= 8.0 && r.x+r.w <= w-8.0 && r.y+r.h <= 812.0
+    }
+}
+
+test "behind the plus is everything that was in the box, and why something can't be used" {
+    let d = checking_desk()
+    assert plus_names(d.s) == ["参考图","风格","出几个方向","多模型对比","画完自动检查","","命令"]
+    let all = app.plus_items(d.s,"side")
+    assert all[4].say.contains("13 秒") && all[4].say.contains("成品图会发给 Codex") && !all[4].off
+    for i in 0..d.s.link.it.helpers.len() { d.s.link.it.helpers[i].reference = 0 }
+    app.read_powers(mut d.s,std.bytes.of_str("{\"api\":1}"))
+    let all = app.plus_items(d.s,"side")
+    assert all[4].off && all[4].say == "连接的助手还不能检查" && all[0].off && all[0].say == app.BLIND
+    d.s.link.it.helpers[0].ready = false
+    assert app.plus_items(d.s,"side")[4].say == "没有找到 Codex，不能检查"
+}
+
+test "what is on shows as a chip that takes it away" {
+    let d = checking_desk()
+    d.s.shell.it.started = true
+    act(mut d,.Ui(.Style("clay")))
+    act(mut d,.Ui(.Ways(3)))
+    act(mut d,.Ui(.Checks(true)))
+    assert chip_keys(d.s,300.0) == ["style-on","ways-on","checks-on"]
+    // Where the row below the box says it, no chip does.
+    assert chip_keys(d.s,600.0) == ["checks-on"]
+    for c in app.chips(d.s,300.0) { act(mut d,c.msg.clone()) }
+    assert d.s.style.is_empty() && d.s.link.it.ways == 0 && !d.s.checks && app.chips(d.s,300.0).is_empty()
+}
+
+test "comparing opens the list of models, and the box says how many" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Compare("side")))
+    assert d.s.versus && d.s.shell.it.menu == "models-side"
+    act(mut d,.Ui(.Model("agy","neon")))
+    act(mut d,.Ui(.Model("codex","c-max")))
+    assert app.chips(d.s,300.0)[0].text == "对比 2 个模型"
+    act(mut d,.Ui(.Compare("side")))
+    assert !d.s.versus && d.s.shell.it.menu.is_empty()
+}
+
+test "the level opens at once from its own words" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Model("agy","neon")))
+    let p = pane_of(d.s,1280.0,820.0)
+    press_id(mut p,under_of(if app.asking(p.s) { "start" } else { "side" }).child("level"))
+    assert p.s.shell.it.menu.starts_with("models-") && p.s.shell.it.sub == "level"
+}
+
+const ADDRESS:str = "https://example.com/averyveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddressaveryveryverylongaddress"
+
+test "a long address put in at once leaves the keyboard in the box, and never reaches the canvas" {
+    let p = sample_pane()
+    let there = p.s.doc.layers.len()
+    press_id(mut p,app.compose_id("side",0))
+    input_of(mut p,.Commit { text:ADDRESS })
+    let last = app.compose_lines(ADDRESS,app.compose_inner(p.s,"side"),app.compose_size("side")).len()-1
+    assert last >= 8 && p.w.focused() == app.compose_id("side",last)
+    input_of(mut p,.Commit { text:"好" })
+    assert p.s.link.it.text == "${ADDRESS}好"
+    input_of(mut p,.Key { key:.Char { ch:97 },mods:ui.Mods { cmd:true } })
+    input_of(mut p,.Key { key:.Backspace })
+    assert p.s.link.it.text.is_empty() && p.s.doc.layers.len() == there && there > 0
+    assert p.w.focused() == app.compose_id("side",0)
+}
+
+test "everything in the box is selected at once, whatever is done with it" {
+    let start = sample_pane()
+    start.s.link.it.text = "第一行\n第二行\n第三行"
+    for how in ["type","delete","arrow","press"] {
+        let p = pane_of(start.s,1280.0,820.0)
+        press_id(mut p,app.compose_id("side",1))
+        input_of(mut p,.Key { key:.Char { ch:97 },mods:ui.Mods { cmd:true } })
+        match how {
+            "type" => { input_of(mut p,.Commit { text:"好" }); assert p.s.link.it.text == "好" }
+            "delete" => { input_of(mut p,.Key { key:.Delete }); assert p.s.link.it.text.is_empty() }
+            "arrow" => { input_of(mut p,.Key { key:.End }); input_of(mut p,.Commit { text:"！" }); assert p.s.link.it.text == "第一行\n第二行\n第三行！" }
+            _ => { press_id(mut p,app.compose_id("side",0)); input_of(mut p,.Key { key:.End }); input_of(mut p,.Commit { text:"！" }); assert p.s.link.it.text == "第一行！\n第二行\n第三行" }
+        }
+    }
+}

@@ -1,0 +1,101 @@
+namespace engine
+
+priv struct Step { txn: Vec<Op>, key: str }
+
+/// Undo and redo for one scene. Once a scene has a history, change it only through that history.
+pub struct History {
+    /// Transactions that undo, latest last.
+    priv done: Vec<Step>
+    priv undone: Vec<Step>
+    /// Whether the next step may join the last one.
+    priv open: bool
+}
+
+pub fn History.new() -> History { History { done: [], undone: [], open: false } }
+
+pub fn History.can_undo(h: History) -> bool { !h.done.is_empty() }
+
+pub fn History.can_redo(h: History) -> bool { !h.undone.is_empty() }
+
+/// Commits, and returns the dirty IDs. A step with the same `key` as the one before, such as the next key typed
+/// in one text, undoes together with it. An empty key never joins.
+pub fn History.apply(mut h: History, mut s: Scene, move txn: Vec<Op>, key: str) -> Vec<NodeId> fails { Refusal } {
+    let Commit { inverse, dirty } = commit(mut s, move txn)?
+    h.undone.clear()
+    let n = h.done.len()
+    if h.open && !key.is_empty() && h.done[n - 1].key == key {
+        merge(mut h.done[n - 1].txn, move inverse)
+    } else {
+        h.done.push(Step { txn: move inverse, key: key.clone() })
+    }
+    h.open = true
+    dirty
+}
+
+/// Ends a drag or a run of typing: the next step stands on its own.
+pub fn History.seal(mut h: History) { h.open = false }
+
+/// Returns the dirty IDs, or `.None` when there is nothing to undo.
+pub fn History.undo(mut h: History, mut s: Scene) -> Option<Vec<NodeId>> fails { Refusal } {
+    h.open = false
+    turn(mut h.done, mut h.undone, mut s)?
+}
+
+pub fn History.redo(mut h: History, mut s: Scene) -> Option<Vec<NodeId>> fails { Refusal } {
+    h.open = false
+    turn(mut h.undone, mut h.done, mut s)?
+}
+
+priv fn turn(mut from: Vec<Step>, mut to: Vec<Step>, mut s: Scene) -> Option<Vec<NodeId>> fails { Refusal } {
+    let .Some(step) = from.try_pop() else { return .None }
+    let Step { txn, key } = move step
+    let Commit { inverse, dirty } = commit(mut s, move txn)?
+    to.push(Step { txn: move inverse, key: move key })
+    .Some(move dirty)
+}
+
+/// Makes `old` undo a newer step too. When both only set properties, the oldest value of each is enough,
+/// so a drag of any length keeps one per node.
+priv fn merge(mut old: Vec<Op>, move new: Vec<Op>) {
+    let kept: Set<u64> = Set.new()
+    let sets = new.all { op => op.slot_key().is_some() }
+    for op in old {
+        if op.slot_key() is .Some(k) { kept.insert(k) } else { sets = false }
+    }
+    if sets {
+        for op in move new {
+            if op.slot_key() is .Some(k) { if !kept.contains(k) { old.push(move op) } }
+        }
+        return
+    }
+    let first = std.mem.replace(mut old, move new)
+    old.append_move(move first)
+}
+
+/// Tells one property of one node from every other. `.None` for steps that change the tree.
+priv fn Op.slot_key(op: Op) -> Option<u64> {
+    let .Set { id, prop } = op else { return .None }
+    let n: u64 = match prop {
+        .Name(_) => 0
+        .Position { .. } => 1
+        .Size { .. } => 2
+        .Sizing { .. } => 3
+        .Rotation(_) => 4
+        .Opacity(_) => 5
+        .Radius(_) => 6
+        .Fill(_) => 7
+        .Stroke { .. } => 8
+        .Clip(_) => 9
+        .Hidden(_) => 10
+        .Locked(_) => 11
+        .Text(_) => 12
+        .Font(_) => 13
+        .Source(_) => 14
+        .Layout(_) => 15
+        .Link(_) => 16
+        .Outline(_) => 17
+        .Wire(_) => 18
+    }
+    // IDs are below 2^53, so this can't overflow.
+    .Some(id.value * 32 + n)
+}

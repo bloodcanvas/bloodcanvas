@@ -1,0 +1,180 @@
+namespace app
+
+// The bar above the canvas and the panes at its right: layers, changes and remarks, properties.
+
+/// The bar above the canvas and above the player, as high as the head of the conversation.
+const BAR:f32 = 44.0
+
+/// From this width on the conversation, the canvas and the panes stand side by side.
+pub const WIDE:f32 = 860.0
+
+const MOST_RIGHT:f32 = 460.0
+
+// What the panes leave of the canvas while there is a choice.
+const LEAST_STAGE:f32 = 300.0
+
+const LEAST_PANE:f32 = 120.0
+
+fn layers_open(s:State) -> bool { s.shell.it.layers && !s.shell.it.bare && !asking(s) }
+
+fn log_open(s:State) -> bool { s.log_view.it.open && !s.shell.it.bare }
+
+fn open_panes(s:State) -> u64 {
+    (if layers_open(s) { 1u64 } else { 0u64 })+(if log_open(s) { 1u64 } else { 0u64 })+(if panel_open(s) { 1u64 } else { 0u64 })
+}
+
+/// Where the canvas begins: behind the list of designs and the conversation.
+fn stage_left(s:State) -> f32 { shelf_width(s)+talk_width(s) }
+
+fn talk_width(s:State) -> f32 { if s.shell.it.bare || s.shell.it.folded || asking(s) { 0.0 } else { side_width(s)+1.0 } }
+
+/// How wide the panes are in a window of this width, or nothing while all are closed.
+pub fn pane_width(s:State,window:f32) -> f32 {
+    if open_panes(s) == 0 { return 0.0 }
+    let want = if log_open(s) { std.num.max(s.right,LOG_W) } else { s.right }
+    std.num.clamp(want,RIGHT,std.num.max(RIGHT,std.num.min(MOST_RIGHT,window-stage_left(s)-LEAST_STAGE)))
+}
+
+/// The part of the canvas that stays free on both sides of its middle.
+fn clear_width(w:f32,pane:f32) -> f32 { if w > 3.0*pane { w-2.0*pane } else { w } }
+
+// What the bar above and the tools below take from the height a view is fitted into.
+const EDGES:f32 = 64.0
+
+// Where the first of several panes ends.
+fn first_height(s:State,n:u64,tall:f32) -> f32 {
+    if n < 2 { return tall }
+    let share = if n == 2 { s.split } else { std.num.min(s.split,0.5) }
+    std.num.max(LEAST_PANE,tall*share)
+}
+
+/// Closes the pane that was opened last. With none open it hides everything but the canvas, or brings it back.
+pub fn close_pane(s:State) -> Msg {
+    let props = panel_open(s)
+    let layers = layers_open(s)
+    if open_panes(s) == 0 { return Msg.Ui(.Bare) }
+    let last = s.shell.it.top
+    if log_open(s) && (last == "log" || !(layers || props)) { return Msg.Log(.Open(false)) }
+    if layers && (last == "layers" || !props) { return Msg.Ui(.Layers(false)) }
+    if s.tab.it == "files" || s.tab.it == "ai" || s.tab.it == "add" { return Msg.Tab("") }
+    if s.sticky.it != 0 { return Msg.Ui(.Deselect) }
+    Msg.Ui(.Props(false))
+}
+
+/// Moves the edge between the canvas and the panes, or between the first pane and the next.
+/// `room` is the width of the window for the one, the height of all panes for the other.
+fn drag_pane(mut s:State,edge:str,room:f32,ev:ui.DragEvent) {
+    let side = edge == "right"
+    if ev.kind is .Start { s.shell.it.from = if side { pane_width(s,room) } else { s.split }; return }
+    if !(ev.kind is .Move || ev.kind is .End) { return }
+    if side {
+        if open_panes(s) == 0 { return }
+        s.right = s.shell.it.from+ev.start_x-ev.x
+        s.right = pane_width(s,room)
+    } else { s.split = std.num.clamp(s.shell.it.from+(ev.y-ev.start_y)/std.num.max(1.0f32,room),0.2,0.8) }
+}
+
+/// Bytes of a project's name, about 66 Chinese characters.
+pub const MOST_TITLE:u64 = 200
+
+fn retitle(mut s:State,t:str) {
+    let name = short_name(mut s,t,MOST_TITLE)
+    for i in 0..name.len() { if name.byte(i) < 32 { return } }
+    s.title = move name
+}
+
+/// The name as it fits, or all of it while it is being changed.
+fn title_shown(s:State,wide:f32) -> str {
+    if s.shell.it.key == "title" { return s.shell.it.text.clone() }
+    let room = wide-14.0
+    // A name that is cut leaves room for its dots, which are as wide as one Chinese character.
+    if cut_to(s.title,13.0,room) == s.title { s.title.clone() } else { cut_to(s.title,13.0,room-13.0) }
+}
+
+fn title_field(mut v:ui.View<Msg>,s:State,wide:f32) {
+    let on = s.shell.it.key == "title"
+    let st = v.style(ui.Style { radius:5.0,font:ui.Font.sized(13.0,ui.FACE_SEMIBOLD),color:tint(if s.title.is_empty() && !on { MUTED } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(6.0,4.0),bg:tint(if on { SOFT } else { WHITE }),hover_bg:tint(SOFT),pressed_bg:tint(SOFT) })
+    v.field("input","未命名项目",title_shown(s,wide),ui.FieldSpec { h:.Fixed(HIT),style:st }) { move t => Msg.Ui(.Type("title",move t)) }
+    let whole = s.title.clone()
+    // Typing begins with the whole name. The message for that says too that the field has the keyboard.
+    v.on_input_masked(ui.InputMask.focus_change()) { move e => .Send(if e.kind is .Focus && !on { Msg.Ui(.Type("title",whole.clone())) } else { Msg.Ui(.Writing(e.kind is .Focus)) }) }
+    v.on_key(.Enter,ui.Mods {},Msg.Ui(.Enter("title")))
+    v.on_key(.Escape,ui.Mods {},Msg.Ui(.Cancel))
+}
+
+// The title while the conversation is away, then who is there, the panes, play and export.
+fn top_bar(mut v:ui.View<Msg>,s:State,w:f32,pane:f32,desktop:bool) {
+    v.stack("top",ui.Box { w:.Fixed(w),h:.Fixed(BAR+1.0) }) { mut v =>
+        let white = fill(mut v,WHITE)
+        v.col("card",ui.Box { w:.Fixed(w),h:.Fixed(BAR+1.0),style:white }) { mut v =>
+            let away = s.shell.it.folded
+            // The buttons of the window are at the left on a desktop.
+            let listed = shelf_width(s)
+            let left:f32 = if away && desktop && listed == 0.0 { 78.0 } else { 10.0 }
+            v.row("bar",ui.Box { h:.Fixed(BAR),align:.Center,gap:4.0,pad:ui.Insets { left,top:0.0,right:10.0,bottom:0.0 } }) { mut v =>
+                if away {
+                    small_icon(mut v,"open","side","展开左栏",.Ui(.Folded(false)))
+                    small_icon(mut v,"menu","menu","主菜单",.Ui(.Menu("main",listed+left+ICON+4.0,BAR)))
+                    let wide = std.num.clamp(w-560.0,80.0,260.0)
+                    v.col("name",ui.Box { w:.Fixed(wide),h:.Fixed(HIT),justify:.Center }) { mut v => title_field(mut v,s,wide) }
+                }
+                v.space()
+                crew_row(mut v,crew(s),w-pane,v.height())
+                let n = waiting_for(s).len()
+                if n > 1 { push_button(mut v,"look","逐个看 $n",0,84.0,.Ui(.Judge("start"))) }
+                icon_button(mut v,"layers","layers","图层",ICON,20.0,s.shell.it.layers,.Ui(.Layers(!s.shell.it.layers)))
+                icon_button(mut v,"props","sliders","属性",ICON,20.0,s.shell.it.props,.Ui(.Props(!s.shell.it.props)))
+                icon_button(mut v,"log","clock","改动与版本",ICON,20.0,s.log_view.it.open,.Log(.Open(!s.log_view.it.open)))
+                edge_icon(mut v,"play","play","播放",.Present)
+                push_button(mut v,"export","导出",1,52.0,.Ui(.Menu("export",v.width()-220.0,BAR+4.0)))
+            }
+            rule(mut v,"line")
+        }
+    }
+}
+
+// The panes lie over the canvas, so nothing on it moves when they come and go.
+fn right_panes(mut v:ui.View<Msg>,s:State,e:fast.Env,w:f32,pane:f32,h:f32) {
+    let top = if asking(s) { 0.0 } else { BAR+1.0 }
+    let tall = h-top
+    let n = open_panes(s)
+    let first = first_height(s,n,tall)
+    let rest = if n < 2 { tall } else { (tall-first)/(n-1).to_f32() }
+    v.row("right-place",floats(w-pane,top)) { mut v =>
+        let edge = fill(mut v,LINES)
+        v.rect("edge",ui.Box { w:.Fixed(1.0),h:.Fixed(tall),style:edge })
+        let white = v.style(arrives(ui.Style { bg:tint(WHITE) }))
+        v.col("panes",ui.Box { w:.Fixed(pane-1.0),h:.Fixed(tall),style:white }) { mut v =>
+            let above = false
+            if layers_open(s) {
+                v.col("layers",ui.Box { h:.Fixed(first) }) { mut v => tree(mut v,s,e,first) }
+                above = true
+            }
+            if log_open(s) {
+                v.col("log",ui.Box { h:.Fixed(if above { rest } else { first }) }) { mut v =>
+                    if above { rule(mut v,"above") }
+                    log_panel(mut v,s)
+                }
+                above = true
+            }
+            if panel_open(s) {
+                v.col("place",ui.Box { h:.Fixed(if above { rest } else { first }) }) { mut v =>
+                    if above { rule(mut v,"above") }
+                    right_panel(mut v,s,e)
+                }
+            }
+        }
+    }
+    let window = v.width()
+    v.stack("pane-edge",floats(w-pane-3.0,top)) { mut v =>
+        v.rect("grip",ui.Box { w:.Fixed(6.0),h:.Fixed(tall) })
+        v.on_drag { ev => .Some(Msg.Ui(.DragPane("right",window,ev))) }
+        v.decorative()
+    }
+    if n < 2 { return }
+    v.stack("pane-split",floats(w-pane+4.0,top+first-3.0)) { mut v =>
+        v.rect("grip",ui.Box { w:.Fixed(pane-8.0),h:.Fixed(6.0) })
+        v.on_drag { ev => .Some(Msg.Ui(.DragPane("split",tall,ev))) }
+        v.decorative()
+    }
+}

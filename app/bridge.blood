@@ -1,0 +1,909 @@
+namespace app
+
+// The editor's side of docs/v1-chat.md. Everything here waits for `on`: one timer, and at most one
+// call of each kind on its way. An answer counts only when it belongs to the call still waited for.
+
+const PORT:u64 = 47831
+const MOST_CARDS:u64 = 12
+const MOST_FOLDERS:u64 = 8
+const MOST_DONE:u64 = 500
+const SYNC_RETRY:u64 = 15
+const MOST_SCOPES:u64 = 32
+const MOST_SYNC:u64 = 41943040
+
+@derive(std.Default)
+pub struct Link {
+    pub online:bool
+    // This platform can't call servers, so there is nothing to retry.
+    pub off:bool
+    // Where the bridge listens, when it is not the usual place.
+    pub port:u64
+    pub agent:str
+    pub busy:bool
+    pub trouble:str
+    // What keeps the assistants from drawing, as the bridge says it, see need.blood.
+    pub need:Need
+    pub cards:Vec<Card>
+    pub runs:Vec<Run>
+    pub sketches:Vec<Sketch>
+    // Batches one direction was taken from.
+    pub settled:Vec<str>
+    // Batches of which the names are out.
+    told:Vec<str>
+    // Directions the bridge took on and hasn't told anything about yet.
+    pub phantom:u64
+    // Directions to ask for next. 0 leaves it to the assistant at the start, and means one later.
+    pub ways:u64
+    // Whether the assistant tool knows styles, and how large a picture it takes. 0: none.
+    pub styled:bool
+    pub sees:u64
+    // It can look at what it drew, and the candidate of which the pages from before that are shown.
+    pub checks:bool
+    pub old_side:u64
+    pub compared:u64
+    // Read again after a restart, only to compare with.
+    firsts:Vec<Card>
+    // The picture that goes with the next words.
+    pub picture:Raster
+    // Who draws this one request because of the picture, once the person agreed.
+    pub painter:str
+    pub others:bool
+    // Finished runs the person opened, or closed when they stood open.
+    pub folds:Vec<str>
+    // The row of candidates under the pointer.
+    pub over:str
+    // The free canvas when something was last sent, and where the camera was put for which row.
+    // The design the canvas was last led to.
+    pub sight:str
+    pub room_w:f32
+    pub room_h:f32
+    pub follow:bool
+    aimed:str
+    camera:str
+    pub peek:u64
+    pub text:str
+    pub messages:Vec<ChatMessage>
+    pub log:Vec<Bubble>
+    // Said and on its way, until it comes back through the inbox.
+    pub sent:Vec<Wish>
+    // Where the log is scrolled to. It follows the newest message until the person scrolls up.
+    pub at:f64
+    pub away:bool
+    pub cursor:u64
+    wait:u64
+    timer:u64
+    ticks:u64
+    // Seconds since the last wish went out, and one. 0 when nobody knows.
+    waited:u64
+    // Words about things on the canvas that wait for a change, and whether the open change shows what was there.
+    pub asked:Vec<Asked>
+    said:Vec<Said>
+    pub before:bool
+    // Candidates that became pages. Undo offers them again.
+    taken:Vec<Taken>
+    // Runs of which a page is being drawn again, and the assistants there are.
+    redo:Vec<str>
+    helpers:Vec<Helper>
+    talks:Vec<Talk>
+    // The server came with the app, so nobody has to set it up.
+    own:bool
+    // Names the person gave that the bridge may not know yet.
+    names:Vec<NewName>
+    // The bridge knows models and conversations.
+    pub rich:bool
+    calls:u64
+    state_call:str
+    // The assistants are looked at again because the person asked, until the bridge said how they are.
+    pub looks:bool
+    look_call:str
+    // Installing Codex and signing in to it, as the bridge last said it.
+    pub setup:Setting
+    setup_call:str
+    // The person's own key, see key.blood: the services there are and what the bridge last said about the key,
+    pub shops:Vec<Shop>
+    pub key_service:str
+    key_checks:bool
+    key_failed:str
+    key_say:str
+    // what is typed and for which service, what to say about it, and whether a new one is typed beside one that works,
+    pub key:fast.Secret
+    pub key_shop:str
+    pub key_note:str
+    pub key_new:bool
+    pub key_drop:bool
+    key_page:str
+    // the one in use, for a server that starts again, and how far handing it over is.
+    key_held:fast.Secret
+    key_for:str
+    key_call:str
+    key_sent:str
+    // The service of the last check that was asked for here. Its failure says nothing about another one.
+    key_tried:str
+    key_asked:bool
+    key_given:bool
+    key_probed:bool
+    pub key_unsafe:bool
+    state_cursor:u64
+    // Asked before the last chat message, so it can't know that the assistant is busy with it.
+    state_old:bool
+    inbox_call:str
+    epoch:u64
+    inbox_epoch:u64
+    sync_call:str
+    synced:str
+    sending:str
+    seen:str
+    held:u64
+    // Ticks until a sync that failed is tried again without a change.
+    retry:u64
+    // The selections sent so far, oldest first. A proposal must be for one of them.
+    scopes:Vec<str>
+    result_call:str
+    chat_call:str
+    saying:Wish
+    queue:Vec<Wish>
+    last:Wish
+    // The chat waits for this sync, so that the assistant sees the selection it is about.
+    gate:str
+}
+
+/// Something an assistant made that only the person can put into the project.
+pub struct Card {
+    pub seq:u64
+    pub id:str
+    pub intent:str
+    // The pages of `screens`. Empty for a proposal.
+    pub pages:Vec<Board> = []
+    pub ids:Vec<u64> = []
+    pub start:u64 = 0
+    pub links:Vec<PageLink> = []
+    // The project's own pages of the design these were added to. Empty for a design of its own.
+    pub beside:Vec<u64> = []
+    // The proposal, and the selection it was made for.
+    pub text:str = ""
+    pub base:str = ""
+    pub frame:u64 = 0
+    // The run that made it, and whether another direction was taken instead.
+    pub run:str = ""
+    pub aside:bool = false
+    // A change of whole pages, and the words here that asked for a change.
+    pub whole:bool = false
+    pub about:About = About {}
+    // The run that proposed the change, for the colour and the name of who did.
+    pub maker:str = ""
+    // The candidate this one puts right, and the pages it changed.
+    pub corrects:str = ""
+    pub first:u64 = 0
+    pub fixes:Vec<Fix> = []
+}
+
+/// Pages that were taken: the numbers they got here, and the candidate they came from, if any.
+/// `beside` is a page of the design they were added to, or 0.
+pub struct Taken { pub key:str,pub first:u64,pub pages:u64,pub beside:u64 = 0,pub cards:Vec<Card> = [] }
+
+/// The same for the next start, without the pages: they are on the canvas.
+@derive(std.Json)
+pub struct Landed { pub key:str,pub first:u64 = 0,pub pages:u64 = 0,pub beside:u64 = 0,pub runs:Vec<str> = [],pub corrects:str = "" }
+
+/// What became of a candidate. Kept until the bridge has it.
+@derive(std.Json)
+pub struct Outcome { pub seq:u64 = 0,pub id:str,pub status:str,pub note:str = "" }
+
+/// The project that was open when a candidate arrived, and the number of the one it puts right. Kept, because the candidate is read again after a restart.
+@derive(std.Json)
+pub struct Origin { pub seq:u64 = 0,pub project:str = "",pub aside:bool = false,pub of:u64 = 0 }
+
+/// How far the inbox of a folder was read, for when the bridge comes back to it.
+@derive(std.Json)
+pub struct Place {
+    pub home:str = ""
+    pub at:u64 = 0
+    pub done:Vec<u64> = []
+    pub outbox:Vec<Outcome> = []
+    pub from:Vec<Origin> = []
+}
+
+@derive(std.Json)
+struct BridgeState { api:u64,workspace:str = "",folder:str = "",agent:str = "",seq:u64 = 0,busy:bool = false,runs:Vec<str> = [],trouble:str = "" }
+
+@derive(std.Json)
+struct BridgeReply { ok:bool = false,error:str = "",runs:Vec<str> = [],session:str = "" }
+
+@derive(std.Json)
+struct Sync { project:str,selection:str,target:Target }
+
+@derive(std.Json)
+struct SyncMany { project:str,selection:str,target:Targets }
+
+@derive(std.Json)
+struct Say { text:str,directions:u64 }
+
+@derive(std.Json)
+struct SayTo { text:str,directions:u64,agent:str }
+
+@derive(std.Json)
+struct InboxItem { seq:u64,kind:str = "",body:str = "" }
+
+@derive(std.Json)
+struct Inbox { seq:u64 = 0,items:Vec<InboxItem> = [] }
+
+@derive(std.Json)
+struct Screens { id:str,run:str = "",corrects:str = "",intent:str = "",start:u64 = 0,frames:Vec<Frame>,links:Vec<PageLink> = [],beside:Vec<u64> = [] }
+
+@derive(std.Json)
+struct Corrects { corrects:str = "" }
+
+/// A tap on a new page that leads to one of the project's own. `frame` and `layer` are numbers of the candidate.
+@derive(std.Json)
+pub struct PageLink { pub frame:u64 = 0,pub layer:u64 = 0,pub to:u64 = 0 }
+
+@derive(std.Json)
+struct Named { id:str = "" }
+
+fn bridge_call(mut s:State,kind:str,method:str,path:str,body:str,timeout:u32,mut fx:fast.Fx<Msg>) -> str {
+    s.link.it.calls += 1
+    let id = "canvas-$kind-${s.link.it.calls}"
+    let host = "http://127.0.0.1:${if s.link.it.port == 0 { PORT } else { s.link.it.port }}"
+    let c = if method == "GET" { fast.Call.get(id,"$host$path") } else { fast.Call.post(id,"$host$path",body) }
+    c.headers.push("X-Canvas: 1")
+    c.timeout_ms = timeout
+    fx.http(move c)
+    id
+}
+
+fn ask_state(mut s:State,mut fx:fast.Fx<Msg>) {
+    if s.link.it.off || !s.link.it.state_call.is_empty() { return }
+    s.link.it.state_cursor = s.link.it.cursor
+    s.link.it.state_old = false
+    s.link.it.state_call = bridge_call(mut s,"state","GET",if picker_open(s) || !s.link.it.need.say.is_empty() { "/v1/state?watch=1" } else { "/v1/state" },"",5000,mut fx)
+}
+
+fn ask_inbox(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.link.it.inbox_call.is_empty() { return }
+    s.link.it.inbox_epoch = s.link.it.epoch
+    let path = "/v1/inbox?after=${s.link.it.cursor}"
+    s.link.it.inbox_call = bridge_call(mut s,"inbox","GET",path,"",10000,mut fx)
+}
+
+// Changes whenever the project or the selection does. Cheap enough for every tick.
+fn canvas_stamp(s:State) -> str {
+    "${s.project}/${s.revision}/${s.active}/${about_stamp(shared_about(s))}"
+}
+
+fn send_sync(mut s:State,mut fx:fast.Fx<Msg>) {
+    let stamp = canvas_stamp(s)
+    s.link.it.sending = stamp.clone()
+    s.link.it.held = 0
+    s.link.it.retry = 0
+    let about = shared_about(s)
+    let scope = shared_scope_data(s,about)
+    // Its own ids, so that copying a selection by hand and syncing never get in each other's way.
+    scope.id = "sel-${scope.frame}-${s.revision}-${s.link.it.calls+1}"
+    let selection = ""
+    if !scope.scope.is_empty() {
+        let d = board_of(s,scope.frame) ?? s.doc.clone()
+        let cache = cache_of(d,move scope)
+        selection = std.json.encode<ProposalData>(cache.data)
+        if s.link.it.scopes.len() >= MOST_SCOPES { let _ = s.link.it.scopes.remove(0) catch { _ => return } }
+        s.link.it.scopes.push(std.json.encode<ScopeCache>(cache))
+    }
+    let project = std.json.encode<Project>(project_data(s))
+    let fits = project.len() <= MOST_PROJECT
+    let body = if !fits { "" } else if about.pages.is_empty() {
+        std.json.encode<Sync>(Sync { project:move project,selection:move selection,target:Target { page:about.frame,layers:about.ids.clone() } })
+    } else { std.json.encode<SyncMany>(SyncMany { project:move project,selection:move selection,target:Targets { page:about.frame,pages:about.pages.clone() } }) }
+    if !fits || body.len() > MOST_SYNC {
+        s.link.it.synced = move stamp
+        s.link.it.trouble = "项目太大，助手看不到最新内容"
+        chat_failed(mut s,"项目太大，无法同步给助手")
+        return
+    }
+    s.link.it.sync_call = bridge_call(mut s,"sync","POST","/v1/sync",body,15000,mut fx)
+}
+
+fn send_result(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.link.it.online || s.outbox.is_empty() || !s.link.it.result_call.is_empty() { return }
+    let body = std.json.encode<Outcome>(s.outbox[0])
+    s.link.it.result_call = bridge_call(mut s,"result","POST","/v1/result",body,10000,mut fx)
+}
+
+fn schedule(mut s:State,ms:i64,mut fx:fast.Fx<Msg>) {
+    s.link.it.timer += 1
+    fx.ui.after(std.time.millis(ms),Msg.BridgeTick(s.link.it.timer))
+}
+
+fn go_offline(mut s:State,why:str,mut fx:fast.Fx<Msg>) {
+    s.link.it.online = false
+    s.link.it.busy = false
+    s.link.it.looks = false
+    s.link.it.look_call = ""
+    s.link.it.setup_call = ""
+    s.link.it.key_call = ""
+    s.link.it.key_sent = ""
+    s.link.it.key_checks = false
+    s.link.it.key_given = false
+    s.link.it.trouble = why.clone()
+    s.link.it.epoch += 1
+    if s.link.it.chat_call.is_empty() { chat_failed(mut s,"连接断开，消息没有发出") }
+    s.link.it.wait = std.num.clamp(s.link.it.wait*2,1000,15000)
+    schedule(mut s,s.link.it.wait.to_i64(),mut fx)
+}
+
+fn tick(mut s:State,mut fx:fast.Fx<Msg>) {
+    team_tick(mut s,mut fx)
+    if !s.link.it.online { ask_state(mut s,mut fx); return }
+    s.link.it.ticks += 1
+    if s.link.it.waited > 0 { s.link.it.waited += 1 }
+    pass_second(mut s)
+    if s.link.it.retry > 0 {
+        s.link.it.retry -= 1
+        if s.link.it.retry == 0 { s.link.it.synced = "" }
+    }
+    let stamp = canvas_stamp(s)
+    if stamp != s.link.it.synced && s.link.it.sync_call.is_empty() && s.gesture.it.is_empty() {
+        // Wait for a quiet second, but not forever while someone keeps working.
+        s.link.it.held += 1
+        if stamp == s.link.it.seen || s.link.it.held > 4 { send_sync(mut s,mut fx) }
+    }
+    s.link.it.seen = move stamp
+    // The inbox doesn't say whether the assistant is still working, or which one there is.
+    if s.link.it.ticks%(if setup_busy(s) || key_busy(s) { 1 } else if picker_pace(s) > 0 { picker_pace(s) } else if s.link.it.busy || !s.link.it.need.say.is_empty() { 2 } else { 10 }) == 0 { ask_state(mut s,mut fx) }
+    send_result(mut s,mut fx)
+    ask_inbox(mut s,mut fx)
+    schedule(mut s,1000,mut fx)
+}
+
+// Folders often share a name, so the bridge gives each a number of its own. An older one has only the name.
+fn folder_key(b:BridgeState) -> str {
+    if plain_value(b.folder,128) { "#${b.folder}" } else { b.workspace.clone() }
+}
+
+// Puts the inbox of the last folder aside and takes up that of `home` where it was left.
+fn change_folder(mut s:State,home:str) {
+    let old = Place { home:s.inbox_home.clone(),at:s.inbox_at,done:std.mem.take(mut s.inbox_done),outbox:std.mem.take(mut s.outbox),from:std.mem.take(mut s.inbox_from) }
+    if !old.home.is_empty() { s.inbox_else.push(move old) }
+    s.inbox_home = home.clone()
+    s.inbox_at = 0
+    for i in 0..s.inbox_else.len() {
+        if s.inbox_else[i].home != home { continue }
+        let p = s.inbox_else.remove(i) catch { _ => break }
+        s.inbox_at = p.at
+        s.inbox_done = p.done.clone()
+        s.outbox = p.outbox.clone()
+        s.inbox_from = p.from.clone()
+        break
+    }
+    while s.inbox_else.len() > MOST_FOLDERS { let _ = s.inbox_else.remove(0) catch { _ => break } }
+}
+
+fn connected(mut s:State,b:BridgeState,mut fx:fast.Fx<Msg>) {
+    let home = folder_key(b)
+    let moved = home != s.inbox_home
+    let known = !moved
+    if moved { for p in s.inbox_else { if p.home == home && p.at <= b.seq { known = true; break } } }
+    let restarted = moved || b.seq < s.inbox_at || b.seq < s.link.it.state_cursor
+    s.link.it.agent = agent_name(b.agent)
+    s.link.it.busy = b.busy
+    if s.link.it.online && !restarted { return }
+    if restarted {
+        if moved { change_folder(mut s,home) }
+        if !moved || !known {
+            // Recent items only: an old folder may hold thousands.
+            s.inbox_at = if b.seq > 50 { b.seq-50 } else { 0 }
+            s.inbox_done.clear()
+            s.inbox_from.clear()
+            s.outbox.clear()
+        }
+        s.link.it.cursor = s.inbox_at
+        s.link.it.epoch += 1
+        // An answer still to come is about the other folder.
+        s.link.it.result_call = ""
+        close_item(mut s)
+        s.link.it.cards.clear()
+        s.link.it.runs.clear()
+        s.link.it.sketches.clear()
+        s.link.it.phantom = 0
+        s.link.it.asked.clear()
+        s.link.it.messages.clear()
+        compose_log(mut s)
+    } else if s.link.it.cursor < s.inbox_at { s.link.it.cursor = s.inbox_at }
+    s.link.it.online = true
+    s.link.it.trouble = ""
+    if s.link.it.sync_call.is_empty() { send_sync(mut s,mut fx) } else { s.link.it.sending = "" }
+    send_result(mut s,mut fx)
+    schedule(mut s,1000,mut fx)
+}
+
+fn agent_name(id:str) -> str {
+    match id {
+        "codex" => "Codex"
+        "agy" => "反重力"
+        "pi" => "Pi"
+        "claude" | "claude-code" => "Claude Code"
+        "builtin" => "内置"
+        _ => if plain_value(id,32) { id.clone() } else { "" }
+    }
+}
+
+fn state_answer(mut s:State,status:u16,body:[u8],mut fx:fast.Fx<Msg>) {
+    if status != 200 || body.len() > MOST_REPLY { go_offline(mut s,"",mut fx); return }
+    let b = fast.load<BridgeState>(body) ?? { go_offline(mut s,"",mut fx); return }
+    if !b.trouble.is_empty() { go_offline(mut s,short_text(b.trouble),mut fx); return }
+    if b.api != 1 { go_offline(mut s,"助手工具的版本不同，请更新",mut fx); return }
+    if s.link.it.state_old && s.link.it.online { b.busy = s.link.it.busy }
+    read_helpers(mut s,body)
+    read_powers(mut s,body)
+    read_need(mut s,body)
+    if s.link.it.setup_call.is_empty() { read_setup(mut s,body) }
+    if s.link.it.key_call.is_empty() { read_key(mut s,body,mut fx) }
+    if s.link.it.look_call.is_empty() { s.link.it.looks = false }
+    lost_runs(mut s,b)
+    connected(mut s,b,mut fx)
+    if s.link.it.online { say_next(mut s,mut fx) }
+}
+
+// `why` is empty when the bridge took the project. A failure is not the end of the connection:
+// if the bridge is gone, the inbox will say so.
+fn sync_done(mut s:State,id:str,why:str,mut fx:fast.Fx<Msg>) {
+    s.link.it.synced = std.mem.take(mut s.link.it.sending)
+    s.link.it.trouble = if why.is_empty() { "" } else { "同步失败：$why" }
+    s.link.it.retry = if why.is_empty() { 0 } else { SYNC_RETRY }
+    if s.link.it.saying.text.is_empty() || !s.link.it.chat_call.is_empty() { return }
+    if s.link.it.gate != id {
+        send_sync(mut s,mut fx)
+        s.link.it.gate = s.link.it.sync_call.clone()
+    } else if why.is_empty() { post_chat(mut s,mut fx) }
+    else { chat_failed(mut s,s.link.it.trouble.clone()) }
+}
+
+fn sync_answer(mut s:State,id:str,failed:bool,status:u16,body:[u8],mut fx:fast.Fx<Msg>) {
+    if failed { sync_done(mut s,id,"没有收到回答，稍后重试",mut fx); return }
+    let r = if body.len() <= MOST_REPLY { fast.load<BridgeReply>(body) ?? BridgeReply {} } else { BridgeReply {} }
+    let why = if status == 200 && r.ok { "" } else if r.error.is_empty() { "本机桥没有收下内容，稍后重试" } else { short(r.error,120) }
+    sync_done(mut s,id,why,mut fx)
+}
+
+fn inbox_answer(mut s:State,status:u16,body:[u8],mut fx:fast.Fx<Msg>) {
+    if !s.link.it.online || s.link.it.inbox_epoch != s.link.it.epoch { return }
+    if status != 200 { go_offline(mut s,"",mut fx); return }
+    let box = fast.load<Inbox>(body) ?? { go_offline(mut s,"收到的内容无法读取",mut fx); return }
+    s.link.it.wait = 0
+    let from = s.link.it.cursor
+    // In the order of their numbers, whatever the order they came in, and each number once.
+    for _ in 0..std.num.min(box.items.len(),50) {
+        let next = box.items.len()
+        for i in 0..box.items.len() {
+            let n = box.items[i].seq
+            if n > s.link.it.cursor && (next == box.items.len() || n < box.items[next].seq) { next = i }
+        }
+        if next == box.items.len() { break }
+        s.link.it.cursor = box.items[next].seq
+        receive_item(mut s,box.items[next])
+    }
+    if s.link.it.cursor == from { return }
+    keep_place(mut s)
+    mask_names(mut s)
+    compose_log(mut s)
+    keep_ended(mut s)
+    aim(mut s)
+    offer_change(mut s,mut fx)
+    send_result(mut s,mut fx)
+    say_next(mut s,mut fx)
+    // A batch may end early because of its size. Only an empty one says that nothing is left.
+    ask_inbox(mut s,mut fx)
+}
+
+fn receive_item(mut s:State,item:InboxItem) {
+    if item.kind == "message" { receive_message(mut s,item.seq,item.body); return }
+    if item.kind == "run" { receive_run(mut s,item.seq,item.body); return }
+    if item.kind == "sketch" { receive_sketch(mut s,item.body); return }
+    if item.kind != "proposal" && item.kind != "screens" && item.kind != "revision" { return }
+    for seq in s.inbox_done { if seq == item.seq { keep_first(mut s,item); return } }
+    let c = Card { seq:item.seq,id:"",intent:"" }
+    let named = std.json.decode<Named>(if item.body.len() > MOST_BODY { "{}" } else { item.body }) catch { _ => Named {} }
+    if plain_value(named.id,128) { c.id = named.id.clone() }
+    for old in s.link.it.cards { if item.kind == "screens" && old.pages.len() > 0 && old.id == c.id { return } }
+    let (status,why) = if item.kind == "proposal" { read_proposal(s,item.body,mut c) } else if item.kind == "revision" { read_revision(s,item.body,mut c) } else { read_screens(s,item.body,mut c) }
+    if status.is_empty() && item.kind != "screens" {
+        let from = std.json.decode<OfRun>(item.body) catch { _ => OfRun {} }
+        if plain_value(from.run,64) { c.maker = from.run.clone() }
+        answer_asked(mut s,from.run,mut c)
+        if item.kind == "revision" { drop_replaced(mut s,mut c) }
+    }
+    if status.is_empty() && !c.corrects.is_empty() && swap_corrected(mut s,mut c) { return }
+    if status.is_empty() { replace_card(mut s,c) }
+    // Directions nobody took make room first.
+    if status.is_empty() && s.link.it.cards.len() >= MOST_CARDS {
+        for i in 0..s.link.it.cards.len() {
+            if !s.link.it.cards[i].aside { continue }
+            let old = s.link.it.cards.remove(i) catch { _ => break }
+            s.inbox_done.push(old.seq)
+            report(mut s,old.seq,old.id,"rejected","")
+            break
+        }
+    }
+    if status.is_empty() && s.link.it.cards.len() >= MOST_CARDS { status = "rejected"; why = "候选稿太多，请先处理已有的" }
+    if status.is_empty() {
+        let known = false
+        for o in s.inbox_from { if o.seq == c.seq { known = true; c.aside = o.aside; break } }
+        if !known { s.inbox_from.push(Origin { seq:c.seq,project:s.project.clone() }) }
+        let late = settled(s,batch_of(s,c.run))
+        if !c.run.is_empty() { drop_sketches(mut s,c.run) }
+        s.link.it.cards.push(move c)
+        if late { let i = s.link.it.cards.len()-1; put_aside(mut s,i,true) }
+        return
+    }
+    if status == "seen" { return }
+    report(mut s,item.seq,c.id,status,why)
+    // The design is there. Nobody asked about a correction that failed.
+    if !(std.json.decode<Corrects>(item.body) catch { _ => Corrects {} }).corrects.is_empty() { return }
+    s.link.it.messages.push(ChatMessage { role:"status",text:"有一份候选稿没有收下：$why" })
+}
+
+// A direction that was drawn again: the newer candidate stands where the older one stood.
+fn replace_card(mut s:State,c:Card) {
+    let i = card_of(s,c.run)
+    if i >= s.link.it.cards.len() { return }
+    let old = s.link.it.cards.remove(i) catch { _ => return }
+    s.inbox_done.push(old.seq)
+    if s.link.it.peek == old.seq { s.link.it.peek = c.seq }
+    report(mut s,old.seq,old.id,"stale","已换成重画的一稿")
+}
+
+fn read_proposal(s:State,body:str,mut c:Card) -> (str,str) {
+    if body.len() > MOST_MESSAGE { return ("invalid","提案超过 1 MiB") }
+    let p = std.json.decode<ProposalData>(body) catch { _ => return ("invalid","提案格式不对") }
+    if processed(s,p) { return ("stale","这个选区的提案已经采用过，请重新读取选区") }
+    let base = ""
+    for t in s.link.it.scopes {
+        let cache = std.json.decode<ScopeCache>(t) catch { _ => continue }
+        if cache.data.id != p.id { continue }
+        let why = proposal_check(cache.data,p)
+        if !why.is_empty() { return ("invalid",why) }
+        if p.project != s.project { return ("stale","已打开别的项目") }
+        why = if p.frame == s.active { layers_error(s.doc,cache) } else { "画板已移除" }
+        for f in s.others { if f.id == p.frame { why = layers_error(f.board,cache); break } }
+        if !why.is_empty() { return ("stale","选区已经改动，请重新读取选区") }
+        base = t.clone()
+        break
+    }
+    if base.is_empty() { return ("stale","选区已过期，请重新读取选区") }
+    c.intent = p.intent.clone()
+    c.frame = p.frame
+    c.text = body.clone()
+    c.base = move base
+    ("","")
+}
+
+fn read_screens(s:State,body:str,mut c:Card) -> (str,str) {
+    if body.len() > MOST_BODY { return ("invalid","页面超过 8 MiB") }
+    let p = std.json.decode<Screens>(body) catch { _ => return ("invalid","页面格式不对") }
+    if c.id.is_empty() { return ("invalid","缺少候选编号") }
+    for id in s.applied_ids { if id == "screens/${c.id}" { return ("seen","") } }
+    if p.frames.is_empty() || p.frames.len() > 12 { return ("invalid","需要 1–12 个页面") }
+    let found = false
+    for i in 0..p.frames.len() {
+        let f = p.frames[i]
+        if f.id == 0 { return ("invalid","页面缺少编号") }
+        for id in c.ids { if id == f.id { return ("invalid","页面编号 ${f.id} 重复") } }
+        c.ids.push(f.id)
+        if f.id == p.start { c.start = i; found = true }
+    }
+    if !found { return ("invalid","起始页面不存在") }
+    for f in p.frames {
+        if !valid(f.board) { return ("invalid","页面 ${f.id} 的内容或尺寸无效") }
+        let d = f.board.clone()
+        for i in 0..d.layers.len() {
+            let l = d.layers[i]
+            if !valid_extras(l) { return ("invalid","页面 ${f.id} 含未知动作") }
+            // A number left over here could point at one of the person's own boards.
+            if l.action != "navigate" { d.layers[i].target = 0; continue }
+            let known = false
+            for id in c.ids { if id == l.target { known = true; break } }
+            if !known { return ("invalid","页面 ${f.id} 的跳转目标不存在") }
+        }
+        identify(mut d)
+        c.pages.push(move d)
+    }
+    if plain_value(p.run,64) { c.run = p.run.clone() }
+    if plain_value(p.corrects,128) { c.corrects = p.corrects.clone() }
+    c.links = p.links.clone()
+    c.beside = p.beside.clone()
+    c.intent = if p.intent.trim().is_empty() { "新页面" } else { short(p.intent,256) }
+    ("","")
+}
+
+// The number tells apart two proposals for one selection. The id is empty when it could not be read.
+fn report(mut s:State,seq:u64,id:str,status:str,note:str) {
+    if s.outbox.len() >= 200 { return }
+    s.outbox.push(Outcome { seq,id:id.clone(),status:status.clone(),note:short(note,256) })
+}
+
+// After a restart the inbox is read again from the oldest candidate still open.
+fn keep_place(mut s:State) {
+    let at = s.link.it.cursor
+    for c in s.link.it.cards {
+        if c.seq <= at { at = c.seq-1 }
+        // The one it puts right is wanted again after a restart.
+        if c.first > 0 && c.first <= at { at = c.first-1 }
+    }
+    s.inbox_at = at
+    let done:Vec<u64> = []
+    for seq in s.inbox_done { if seq > at { done.push(seq) } }
+    while done.len() > MOST_DONE { let _ = done.remove(0) catch { _ => break } }
+    s.inbox_done = move done
+    let from:Vec<Origin> = []
+    for o in s.inbox_from { if o.seq > at { from.push(o.clone()) } }
+    s.inbox_from = move from
+}
+
+fn from_here(s:State,seq:u64) -> bool {
+    for o in s.inbox_from { if o.seq == seq { return o.project == s.project } }
+    false
+}
+
+/// Gives an unnamed project its number, or, with an empty `id`, marks what came for it as foreign.
+fn rename_origins(mut s:State,id:str) {
+    for i in 0..s.inbox_from.len() { if s.inbox_from[i].project == "local" { s.inbox_from[i].project = id.clone() } }
+    for k in 0..s.inbox_else.len() {
+        for i in 0..s.inbox_else[k].from.len() { if s.inbox_else[k].from[i].project == "local" { s.inbox_else[k].from[i].project = id.clone() } }
+    }
+}
+
+fn name_project(mut s:State,t:u64) {
+    if s.project != "local" { return }
+    s.project = "bc-${t}"
+    let id = s.project.clone()
+    rename_origins(mut s,id)
+}
+
+fn card_index(s:State,seq:u64) -> u64 {
+    for i in 0..s.link.it.cards.len() { if s.link.it.cards[i].seq == seq { return i } }
+    s.link.it.cards.len()
+}
+
+// The inbox item under review, or 0 for a proposal pasted by hand.
+fn open_item(s:State) -> u64 { if s.pending_edits.it.is_empty() { 0 } else { s.pending_edits.it[0].from } }
+
+fn close_item(mut s:State) {
+    s.link.it.peek = 0
+    if open_item(s) != 0 { s.pending_edits.it.clear() }
+}
+
+fn finish_item(mut s:State,seq:u64,status:str,mut fx:fast.Fx<Msg>) {
+    if open_item(s) == seq { s.pending_edits.it.clear() }
+    if s.link.it.peek == seq { s.link.it.peek = 0 }
+    let i = card_index(s,seq)
+    if i >= s.link.it.cards.len() { return }
+    let id = s.link.it.cards[i].id.clone()
+    let _ = s.link.it.cards.remove(i) catch { _ => return }
+    s.inbox_done.push(seq)
+    keep_place(mut s)
+    report(mut s,seq,id,status,if status == "accepted" || status == "rejected" { "" } else { s.note.it.clone() })
+    send_result(mut s,mut fx)
+}
+
+// Something else has the canvas, and a candidate must not change the project under it.
+fn occupied(s:State) -> bool {
+    s.busy.it || !s.draft.it.is_empty() || !s.gesture.it.is_empty() || !s.wire.it.is_empty() || !s.plan.it.is_empty() || s.play.it != 0
+}
+
+fn to_frame(mut s:State,id:u64) -> bool {
+    if s.active == id { return true }
+    if !has_frame(s,id) { return false }
+    activate(mut s,id)
+    center(mut s)
+    true
+}
+
+// Opens the changes of a proposal. A proposal that no longer fits is closed and reported.
+fn open_proposal(mut s:State,i:u64,mut fx:fast.Fx<Msg>) -> bool {
+    let c = s.link.it.cards[i].clone()
+    // The open page is a good place to look at a change that it has a part in.
+    if place_shown(s) && open_item(s) == c.seq { return true }
+    let from = s.active
+    if open_item(s) == c.seq { return if to_frame(mut s,c.frame) { frame_change(mut s); true } else { false } }
+    for f in revised_pages(c) { if f == s.active { c.frame = f; s.link.it.cards[i].frame = f } }
+    if open_item(s) != 0 { s.pending_edits.it.clear() }
+    let _ = to_frame(mut s,c.frame)
+    let why = if c.whole { open_revision(mut s,c) } else { review(mut s,c.text,c.base,c.seq) }
+    if why.is_empty() { if s.active != from { frame_change(mut s) }; return true }
+    if why != "busy" { finish_item(mut s,c.seq,why,mut fx) }
+    false
+}
+
+fn see_item(mut s:State,seq:u64,mut fx:fast.Fx<Msg>) {
+    let i = card_index(s,seq)
+    if i >= s.link.it.cards.len() { return }
+    if s.link.it.cards[i].pages.is_empty() { if open_proposal(mut s,i,mut fx) && !bar_clear(s) { frame_change(mut s) } }
+    else { s.link.it.peek = seq }
+}
+
+fn take_item(mut s:State,seq:u64,mut fx:fast.Fx<Msg>) {
+    let i = card_index(s,seq)
+    if i >= s.link.it.cards.len() { return }
+    if s.link.it.cards[i].pages.is_empty() {
+        if open_proposal(mut s,i,mut fx) { let _ = proposal_action(mut s,Msg.AcceptChanges,mut fx) }
+        return
+    }
+    if !from_here(s,seq) {
+        s.note.it = "这份候选稿属于另一个项目，没有加入"
+        finish_item(mut s,seq,"stale",mut fx)
+        return
+    }
+    let c = s.link.it.cards[i].clone()
+    if s.others.len()+1+c.pages.len() > 1000 { s.note.it = "画板太多，请先删掉一些"; return }
+    let first = !has_drawn(s)
+    let beside = page_beside(s,c)
+    if !add_linked(mut s,c.pages,c.ids,c.start,c.links,beside) { return }
+    // Added to what is there, a page does not say what the project is.
+    if first { name_after(mut s,c.run) }
+    note_taken(mut s,"screens/${c.id}",[c.clone()],c.pages.len(),beside)
+    note_made(mut s,c.run,c.pages.len())
+    finish_item(mut s,seq,"accepted",mut fx)
+    settle_batch(mut s,c.run)
+    s.shell.it.next = ["play","code","color","page"]
+    frame_group(mut s,c.pages.len())
+    s.note.it = "已加入 ${c.pages.len()} 屏，可一次撤销"
+}
+
+// The first page of the design a candidate was added to that is still there, or 0.
+fn page_beside(s:State,c:Card) -> u64 {
+    for id in c.beside { if has_frame(s,id) { return id } }
+    for l in c.links { if has_frame(s,l.to) { return l.to } }
+    0
+}
+
+fn note_taken(mut s:State,key:str,move cards:Vec<Card>,pages:u64,beside:u64) {
+    s.applied_ids.push(key.clone())
+    if s.link.it.taken.len() >= MOST_CARDS { let _ = s.link.it.taken.remove(0) catch { _ => return } }
+    s.link.it.taken.push(Taken { key:key.clone(),first:s.next_id-pages,pages,beside,cards:move cards })
+    keep_ended(mut s)
+}
+
+fn recall_taken(mut s:State) {
+    s.link.it.taken.clear()
+    for l in s.landed {
+        let cards:Vec<Card> = []
+        for run in l.runs { cards.push(Card { seq:0,id:"",intent:"",run:run.clone(),corrects:l.corrects.clone() }) }
+        s.link.it.taken.push(Taken { key:l.key.clone(),first:l.first,pages:l.pages,beside:l.beside,cards:move cards })
+    }
+}
+
+// Whether its candidate can be offered again. One from before the last start has no pages any more.
+fn can_return(t:Taken) -> bool {
+    for c in t.cards { if c.pages.is_empty() { return false } }
+    true
+}
+
+/// Which of the pages that were taken are on the canvas.
+fn taken_there(s:State) -> Vec<bool> {
+    let out:Vec<bool> = []
+    for t in s.link.it.taken {
+        let there = false
+        for id in t.first..t.first+t.pages { if has_frame(s,id) { there = true; break } }
+        out.push(there)
+    }
+    out
+}
+
+/// After undo and redo: what came back to the canvas is not offered, and what left it can be found again.
+fn match_taken(mut s:State,had:Vec<bool>) {
+    let has = taken_there(s)
+    let again:u64 = 0
+    for k in 0..had.len() {
+        if had[k] == has[k] || !can_return(s.link.it.taken[k]) { continue }
+        let key = s.link.it.taken[k].key.clone()
+        if has[k] { s.applied_ids.push(key.clone()) } else {
+            let ids:Vec<str> = []
+            for id in s.applied_ids { if id != key { ids.push(id.clone()) } }
+            s.applied_ids = move ids
+        }
+        for c in s.link.it.taken[k].cards.clone() {
+            let i = card_index(s,c.seq)
+            if has[k] {
+                if i < s.link.it.cards.len() { let _ = s.link.it.cards.remove(i) catch { _ => return } }
+                s.inbox_done.push(c.seq)
+            } else if i >= s.link.it.cards.len() {
+                let done:Vec<u64> = []
+                for seq in s.inbox_done { if seq != c.seq { done.push(seq) } }
+                s.inbox_done = move done
+                let known = false
+                for o in s.inbox_from { if o.seq == c.seq { known = true } }
+                if !known { s.inbox_from.push(Origin { seq:c.seq,project:s.project.clone() }) }
+                s.link.it.cards.push(c.clone())
+                let last = s.link.it.cards.len()-1
+                put_aside(mut s,last,true)
+                if offer_again(mut s,c.run,has) { put_aside(mut s,last,false); again = c.seq }
+            }
+            if has[k] { settle_batch(mut s,c.run) }
+        }
+        keep_place(mut s)
+        s.shell.it.next = if has[k] { ["play","code","color","page"] } else { [] }
+    }
+    if again != 0 {
+        let rows = ghost_rows(s)
+        let i = row_with(s,again)
+        if i < rows.len() { fit_row(mut s,rows[i].x,rows[i].y,rows[i].r,rows[i].b,cells(s,rows[i].run,rows[i].card).len() > ACROSS) }
+    }
+}
+
+/// The choice between directions is open again, unless another of them is on the canvas.
+fn offer_again(mut s:State,run:str,there:Vec<bool>) -> bool {
+    let batch = batch_of(s,run)
+    if batch.is_empty() { return false }
+    for k in 0..s.link.it.taken.len() {
+        if !there[k] { continue }
+        for c in s.link.it.taken[k].cards { if batch_of(s,c.run) == batch { return false } }
+    }
+    let keep:Vec<str> = []
+    for b in s.link.it.settled { if b != batch { keep.push(b.clone()) } }
+    s.link.it.settled = move keep
+    for i in 0..s.link.it.cards.len() { if batch_of(s,s.link.it.cards[i].run) == batch { put_aside(mut s,i,false) } }
+    true
+}
+
+fn bridge_action(mut s:State,msg:Msg,mut fx:fast.Fx<Msg>) -> bool {
+    if key_device(mut s,msg,mut fx) { return true }
+    match msg {
+        .Device(.Http { id,status,body }) if id.starts_with("canvas-") => bridge_answer(mut s,id,.None,status,body,mut fx)
+        .Device(.No { name,why }) if name.starts_with("canvas-") => bridge_answer(mut s,name,.Some(why),0,[],mut fx)
+        .BridgeTick(n) => if n == s.link.it.timer { tick(mut s,mut fx) }
+        .Reconnect => if !s.link.it.online { s.link.it.wait = 0; ask_state(mut s,mut fx) }
+        .Say(t) => { if t.len() > MOST_TEXT { s.note.it = "输入框放不下，只放进了前面的部分" }; s.link.it.text = short_text(t); slash_typed(mut s) }
+        .SendChat => send_chat(mut s,mut fx)
+        .ScrollChat(at,away) => { s.link.it.at = at; s.link.it.away = away }
+        .CloseItem => close_item(mut s)
+        .SeeItem(_) | .TakeItem(_) | .DropItem(_) if occupied(s) => s.note.it = "请先结束当前操作"
+        .SeeItem(seq) => { s.editing.it = false; see_item(mut s,seq,mut fx) }
+        .TakeItem(seq) => { s.editing.it = false; take_item(mut s,seq,mut fx) }
+        .DropItem(seq) => { finish_item(mut s,seq,"rejected",mut fx); s.note.it = "已拒绝候选稿" }
+        _ => return false
+    }
+    true
+}
+
+fn bridge_answer(mut s:State,id:str,no:Option<fast.Trouble>,status:u16,body:[u8],mut fx:fast.Fx<Msg>) {
+    let failed = no is .Some(_)
+    if id.starts_with("canvas-team-") {
+        let none:Vec<u8> = []
+        team_answer(mut s,id,if failed || status != 200 { none.view_of() } else { body },mut fx)
+        return
+    }
+    if id == s.link.it.state_call {
+        s.link.it.state_call = ""
+        if no is .Some(.Unsupported) { s.link.it.off = true; s.link.it.online = false; return }
+        if failed { go_offline(mut s,"",mut fx) } else { state_answer(mut s,status,body,mut fx) }
+    } else if id == s.link.it.look_call { look_answer(mut s,mut fx)
+    } else if id == s.link.it.setup_call { setup_answer(mut s,!failed && status == 200,body,mut fx)
+    } else if id == s.link.it.key_call { key_answer(mut s,!failed && status == 200,body,mut fx)
+    } else if id.starts_with("canvas-page-") { page_answer(mut s,!failed && status == 200,body,mut fx)
+    } else if id == s.link.it.inbox_call {
+        s.link.it.inbox_call = ""
+        if !failed { inbox_answer(mut s,status,body,mut fx) }
+        else if s.link.it.online { go_offline(mut s,"",mut fx) }
+    } else if id == s.link.it.sync_call {
+        s.link.it.sync_call = ""
+        if !s.link.it.online { return }
+        sync_answer(mut s,id,failed,status,body,mut fx)
+    } else if id == s.link.it.result_call {
+        s.link.it.result_call = ""
+        // Kept for later unless the bridge has it or will never take it.
+        if failed || status >= 500 || status == 403 { if s.link.it.online { go_offline(mut s,"",mut fx) }; return }
+        if !s.outbox.is_empty() { let _ = s.outbox.remove(0) catch { _ => return } }
+        send_result(mut s,mut fx)
+    } else if id.starts_with("canvas-talk-") {
+        if failed || status != 200 { s.note.it = "没有移走，请重试" }
+    } else if id.starts_with("canvas-name-") {
+        named_talk(mut s,id,!failed && status == 200)
+    } else if id.starts_with("canvas-code-") { code_answer(mut s,!failed && status == 200,body,mut fx)
+    } else if id.starts_with("canvas-guide-") {
+        let r = if !failed && body.len() <= MOST_REPLY { fast.load<BridgeReply>(body) ?? BridgeReply {} } else { BridgeReply {} }
+        s.note.it = if r.ok { "已在浏览器打开安装说明" } else if r.error.is_empty() { "没有打开，请重试" } else { short(r.error,200) }
+    } else if id.starts_with("canvas-stop-") {
+        if failed || status != 200 { s.note.it = "没有停下，请重试" }
+    } else if id.starts_with("canvas-retry-") {
+        let r = if !failed && body.len() <= MOST_REPLY { fast.load<BridgeReply>(body) ?? BridgeReply {} } else { BridgeReply {} }
+        if !r.ok || status != 200 { retry_failed(mut s,short(r.error,200)) }
+    } else if id == s.link.it.chat_call { chat_answer(mut s,failed,status,body,mut fx) }
+}

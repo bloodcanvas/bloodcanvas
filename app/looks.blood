@@ -1,0 +1,342 @@
+namespace app
+
+// What a request may carry besides its words: a style from our own library, and one picture to look at.
+// See the sixth version in docs/v1-chat.md. What was really used is said by the assistant tool alone.
+
+/// One style. Its colours are those of library/styles.json; library/check.py compares the two.
+pub struct Look { pub id:str,pub name:str,pub say:str,pub paper:u32,pub card:u32,pub text:u32,pub muted:u32,pub line:u32,pub main:u32,pub accent:u32 }
+
+pub fn looks() -> Vec<Look> {
+    [
+        Look { id:"plain",name:"素净",say:"白底墨字，一个深绿主色",paper:0xffffff,card:0xf3f4f1,text:0x1b1d22,muted:0x5d636b,line:0xe5e7e2,main:0x17614f,accent:0xfbebc2 },
+        Look { id:"night",name:"夜色",say:"近黑底，薄荷绿点亮重点",paper:0x14171a,card:0x21272a,text:0xf5f6f4,muted:0xa6afb2,line:0x4a5257,main:0x7fd0b6,accent:0xf0c96b },
+        Look { id:"court",name:"球场绿",say:"深绿配亮绿，运动感",paper:0xffffff,card:0xeff3f0,text:0x13221c,muted:0x586860,line:0xdfe6e1,main:0x0f5b47,accent:0xd6ee76 },
+        Look { id:"amber",name:"暖夜",say:"深蓝黑底，琥珀色主按钮",paper:0x12141d,card:0x1e2230,text:0xf6f3ec,muted:0xa7adc0,line:0x454b60,main:0xf0b770,accent:0x8fd6a8 },
+        Look { id:"clay",name:"陶土",say:"米白、陶土和灰绿",paper:0xfffdf8,card:0xf4ece2,text:0x2b211b,muted:0x75665a,line:0xe9ded1,main:0xb24c2c,accent:0x48685f },
+        Look { id:"book",name:"书卷",say:"纸张底色，一个酒红主色",paper:0xfbf6ee,card:0xffffff,text:0x261b1c,muted:0x71625a,line:0xe6dacb,main:0x7b2d3b,accent:0xd9a441 },
+        Look { id:"desk",name:"清晰蓝",say:"浅灰底，适合表格和后台",paper:0xf4f6fa,card:0xffffff,text:0x14213a,muted:0x52607a,line:0xe3e8f0,main:0x2459c4,accent:0x1e7552 },
+        Look { id:"wheat",name:"麦色",say:"麦色底，焦糖橙重点",paper:0xfdf9f2,card:0xffffff,text:0x2e2017,muted:0x6c5b50,line:0xede2d3,main:0xb55812,accent:0x55703c },    ]
+}
+
+fn look_of(id:str) -> Option<Look> {
+    if id.is_empty() { return .None }
+    for l in looks() { if l.id == id { return .Some(l.clone()) } }
+    .None
+}
+
+@derive(std.Json)
+struct Shown { w:i32,h:i32,image:str }
+
+@derive(std.Json,std.Default)
+struct Powers { style:bool = false,check:bool = false }
+
+/// What the assistant tool can do with them. An older one says nothing.
+pub fn read_powers(mut s:State,body:[u8]) {
+    let p = fast.load<Powers>(body) ?? Powers {}
+    s.link.it.styled = p.style
+    s.link.it.checks = p.check
+    // Each assistant says it for itself, 0 when it can't.
+    s.link.it.sees = 0
+    for h in s.link.it.helpers { if h.ready { s.link.it.sees = std.num.max(s.link.it.sees,h.reference) } }
+}
+
+/// Adds the two to a request, each only when there is one.
+fn with_looks(s:State,w:Wish,body:str) -> str {
+    let out = body[0..body.len()-1].clone()
+    if look_of(w.style) is .Some(l) { out.push(",\"style\":\"${l.id}\"") }
+    if w.reference.w > 0 && s.link.it.sees > 0 {
+        out.push(",\"reference\":")
+        out.push(std.json.encode<Shown>(Shown { w:w.reference.w,h:w.reference.h,image:w.reference.image.clone() }))
+    }
+    if w.check && s.link.it.checks { out.push(",\"check\":true") }
+    out.push("}")
+    out
+}
+
+const BLIND:str = "现有的助手都不能看图"
+
+/// `how`: from a file, from the clipboard, or away with it.
+fn picture_step(mut s:State,how:str,mut fx:fast.Fx<Msg>) {
+    if how.is_empty() { s.link.it.picture = Raster {}; s.link.it.painter = ""; return }
+    if how == "use" { s.link.it.painter = seer(s); return }
+    if s.link.it.sees == 0 { s.note.it = BLIND; return }
+    s.import_kind.it = "reference"
+    s.note.it = ""
+    fx.asset(if how == "clip" { "bc-import/clip" } else { "bc-import/image" })
+}
+
+fn take_picture(mut s:State,t:str,from:str) {
+    let p = read_raster(t) ?? { s.note.it = from.clone(); return }
+    if p.image.len() > s.link.it.sees { s.note.it = "这张图太大，请换一张小一些的"; return }
+    s.note.it = ""
+    s.link.it.picture = move p
+    s.link.it.painter = ""
+}
+
+/// Whether this assistant looks at pictures.
+fn can_see(s:State,agent:str) -> bool { helper_with(s,agent) is .Some(h) && h.ready && h.reference > 0 }
+
+/// The first assistant that does. Empty when none does.
+fn seer(s:State) -> str {
+    for h in s.link.it.helpers { if can_see(s,h.id) { return h.id.clone() } }
+    ""
+}
+
+fn any_sees(s:State,all:Vec<With>) -> bool {
+    for w in all { if can_see(s,w.agent) { return true } }
+    false
+}
+
+// Who would draw with a picture: the chosen ones, or with nobody chosen one that sees.
+fn with_picture(s:State) -> Vec<With> {
+    if can_see(s,s.link.it.painter) { return [With { agent:s.link.it.painter.clone() }] }
+    let now = with_now(s)
+    if now.is_empty() { let one = seer(s); return if one.is_empty() { [] } else { [With { agent:move one }] } }
+    // One place is changed by one of them: here by one that sees.
+    if now.len() > 1 && about_now(s,"").frame != 0 {
+        for w in now { if can_see(s,w.agent) { return [w.clone()] } }
+        return [now[0].clone()]
+    }
+    now
+}
+
+/// Who gets the next request. A picture may need somebody else for once; what was chosen stays as it was.
+pub fn with_sent(s:State) -> Vec<With> { if s.link.it.picture.w > 0 { with_picture(s) } else { with_now(s) } }
+
+/// Whether it can't go out as it is. The words stay then.
+fn picture_stuck(s:State) -> bool { s.link.it.picture.w > 0 && !any_sees(s,with_picture(s)) }
+
+// What did not go out comes back with who was to draw it.
+fn give_back(mut s:State,w:Wish) {
+    if s.link.it.picture.w > 0 || w.reference.w == 0 { return }
+    s.link.it.picture = w.reference.clone()
+    s.link.it.painter = if w.with.len() == 1 && !with_now(s).is_empty() && !any_sees(s,with_now(s)) { w.with[0].agent.clone() } else { "" }
+}
+
+// Latin letters stand a little apart from the words around them.
+fn apart(before:str,name:str,after:str) -> str {
+    if name.is_empty() || name.byte(0) >= 128 { return "$before$name$after" }
+    "${if before.is_empty() { "" } else { "$before " }}$name${if after.is_empty() || after.starts_with("，") { "" } else { " " }}$after"
+}
+
+/// Who gets the picture, or why nobody does.
+pub fn picture_goes_to(s:State) -> str {
+    if s.link.it.sees == 0 { return BLIND }
+    let all = with_picture(s)
+    let see = ""
+    let blind = ""
+    for w in all {
+        let n = agent_name(w.agent)
+        if can_see(s,w.agent) { if !see.contains(n) { see.push(if see.is_empty() { n } else { "、$n" }) } }
+        else if !blind.contains(n) { blind.push(if blind.is_empty() { n } else { "、$n" }) }
+    }
+    if see.is_empty() { return apart("",blind,"不能看图") }
+    if !blind.is_empty() { return apart("只有",see,"会看这张图") }
+    let chosen = with_now(s)
+    apart("这张图会发给",see,if chosen.is_empty() || !any_sees(s,chosen) { "，这次由它来画" } else { "" })
+}
+
+// ---- in the box for words ----
+
+const PICTURE_ROW:f32 = 40.0
+// The thumb, the cross and the gaps between them and the words.
+const PICTURE_BESIDE:f32 = 84.0
+
+fn picture_row(mut v:ui.View<Msg>,s:State,inner:f32) {
+    let p = s.link.it.picture
+    if p.w == 0 { return }
+    v.row("picture",ui.Box { h:.Fixed(PICTURE_ROW),align:.Center,gap:8.0 }) { mut v =>
+        let st = v.style(ui.Style { radius:6.0,bg:tint(SOFT) })
+        v.row("thumb",ui.Box { w:.Fixed(PICTURE_ROW),h:.Fixed(PICTURE_ROW),align:.Center,justify:.Center,style:st }) { mut v =>
+            let z = (PICTURE_ROW-4.0)/std.num.max(p.w,p.h).to_f32()
+            let (w,h) = (std.num.max(2.0f32,p.w.to_f32()*z),std.num.max(2.0f32,p.h.to_f32()*z))
+            let l = shape("image",0,0,1,1,0)
+            l.preview = p.preview.clone()
+            v.stack("of",ui.Box { w:.Fixed(w),h:.Fixed(h) }) { mut v => draw_image(mut v,l,w,h,false) }
+        }
+        v.describe_label("参考图")
+        let stuck = picture_stuck(s)
+        let offer = stuck && s.link.it.sees > 0
+        let t = if stuck && !offer { "$BLIND，请先移除" } else { picture_goes_to(s) }
+        let other = "改用 ${agent_name(seer(s))}"
+        let wide = fast.width(other,12.0)+24.0
+        let lines = wrap_lines(t,11.0,inner-PICTURE_BESIDE-(if offer { wide+8.0 } else { 0.0 }))
+        v.col("to",ui.Box { h:.Fill,justify:.Center,gap:2.0 }) { mut v => for i in 0..std.num.min(lines.len(),2) { words_fill(mut v,"line-$i",lines[i],11.0,ui.FACE_REGULAR,if stuck { 0xc0260a } else { MUTED }) } }
+        v.describe_label(t)
+        if offer { push_button(mut v,"use",other,0,wide,.Ui(.Picture("use"))) }
+        icon_button(mut v,"drop","x","移除参考图",HIT,16.0,false,.Ui(.Picture("")))
+    }
+}
+
+// Paper with the two colours that speak on it.
+fn look_chip(mut v:ui.View<Msg>,key:str,l:Look) {
+    let st = v.style(ui.Style { radius:4.0,border_w:1.0,border:tint(l.line),bg:tint(l.paper) })
+    v.row(key,ui.Box { w:.Fixed(18.0),h:.Fixed(14.0),align:.Center,justify:.Center,gap:2.0,style:st }) { mut v =>
+        v.rect("main",ui.Box { w:.Fixed(5.0),h:.Fixed(6.0),style:v.style(ui.Style { radius:1.5,bg:tint(l.main) }) })
+        v.rect("accent",ui.Box { w:.Fixed(5.0),h:.Fixed(6.0),style:v.style(ui.Style { radius:1.5,bg:tint(l.accent) }) })
+    }
+}
+
+// ---- the two small menus ----
+
+const LOOK_WIDE:f32 = 272.0
+const LOOK_CELL:f32 = 76.0
+
+fn looks_open(s:State) -> bool { s.shell.it.menu.starts_with("styles-") || s.shell.it.menu.starts_with("picture-") }
+
+fn looks_place(s:State) -> str {
+    let m = s.shell.it.menu
+    let i = m.find("-") ?? return "side"
+    m[i+1..m.len()].clone()
+}
+
+pub fn styles_id(place:str) -> ui.Id { ui.key(if place == "side" || place == "start" { "studio" } else { "small" }).child("looks") }
+
+fn open_looks(mut s:State,mut fx:fast.Fx<Msg>) {
+    s.shell.it.row = 0
+    if s.shell.it.menu.starts_with("styles-") { let i:u64 = 0; for l in looks() { i += 1; if l.id == s.style { s.shell.it.row = i } } }
+    fx.ui.focus(styles_id(looks_place(s)))
+}
+
+fn close_looks(mut s:State,write:bool,mut fx:fast.Fx<Msg>) {
+    let place = looks_place(s)
+    if looks_open(s) { fx.ui.focus(if write { compose_id(place,0) } else { compose_at(place).child("composer").child("foot").child("plus") }) }
+    s.shell.it.menu = ""
+}
+
+fn choose_look(mut s:State,id:str,mut fx:fast.Fx<Msg>) {
+    s.style = if look_of(id) is .Some(l) { l.id.clone() } else { "" }
+    close_looks(mut s,true,mut fx)
+}
+
+/// 0 is the wide row at the top; the rest stand in two columns.
+fn look_step(row:u64,k:ui.KeyIn) -> u64 {
+    let n = looks().len()
+    match k {
+        .Down => if row == 0 { 1 } else if row+2 <= n { row+2 } else { row }
+        .Up => if row <= 2 { 0 } else { row-2 }
+        .Right => if row == 0 { 1 } else if row%2 == 1 && row < n { row+1 } else { row }
+        .Left => if row > 0 && row%2 == 0 { row-1 } else { row }
+        _ => row
+    }
+}
+
+fn looks_panel(mut v:ui.View<Msg>,s:State) {
+    let styles = s.shell.it.menu.starts_with("styles-")
+    let w = v.width()
+    let h = v.height()
+    let old = styles && !s.link.it.styled
+    let need = if styles { 16.0+PICK_TALL+4.0+LOOK_CELL*((looks().len()+1)/2).to_f32()+(if old { 24.0 } else { 0.0 }) } else { 16.0+PICK_ROW*(if s.file_host.it { 2.0 } else { 1.0 })+24.0 }
+    let tall = std.num.min(need,h-16.0)
+    let wide = std.num.min(LOOK_WIDE,w-16.0)
+    let (x,y) = box_menu_spot(s,s.shell.it.menu,wide,tall,w,h)
+    behind(mut v)
+    let over = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("looks",ui.Box { h:.Fill,style:over }) { mut v =>
+        let none = v.style(ui.Style { blocks_input:false })
+        v.stack("at",ui.Box { h:.Fill,pad:offset(x,y),style:none }) { mut v =>
+            v.col("card",ui.Box { w:.Fixed(wide),h:.Fixed(tall),pad:ui.Insets.xy(0.0,8.0),style:floating(mut v,12.0) }) { mut v =>
+                v.scroll("list",ui.Box { h:.Fill,pad:ui.Insets.xy(8.0,0.0) }) { mut v => if styles { style_list(mut v,s,wide-16.0) } else { picture_list(mut v,s) } }
+                if old { v.row("old",ui.Box { h:.Fixed(24.0),align:.Center,pad:ui.Insets.xy(16.0,0.0) }) { mut v => words(mut v,"text","连接的助手还不支持风格",11.0,ui.FACE_REGULAR,MUTED) } }
+            }
+        }
+    }
+    let row = s.shell.it.row
+    let files = s.file_host.it
+    v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
+        match e.kind {
+            .Key { key:.Escape,.. } => .Send(Msg.Ui(.LeavePicker))
+            .Key { key:.Enter,.. } | .Key { key:.Space,.. } => .Send(if styles { Msg.Ui(.Style(if row == 0 { "" } else { looks()[row-1].id.clone() })) } else { Msg.Ui(.Picture(if files && row == 0 { "file" } else { "clip" })) })
+            .Key { key,.. } if key is .Down || key is .Up || key is .Left || key is .Right => .Send(Msg.Ui(.LookRow(if styles { look_step(row,key) } else if files && key is .Down { 1 } else { 0 })))
+            _ => .Pass
+        }
+    }
+}
+
+fn style_list(mut v:ui.View<Msg>,s:State,wide:f32) {
+    let row = s.shell.it.row
+    let auto = v.style(row_look(row == 0,true))
+    v.row("auto",ui.Box { h:.Fixed(PICK_TALL),align:.Center,gap:7.0,pad:ui.Insets.xy(8.0,0.0),style:auto }) { mut v =>
+        v.on_click(.Ui(.Style("")))
+        v.col("words",ui.Box { gap:2.0 }) { mut v =>
+            words(mut v,"name","自动",12.0,if s.style.is_empty() { ui.FACE_MEDIUM } else { ui.FACE_REGULAR },INK)
+            words(mut v,"say","由助手按内容配色",11.0,ui.FACE_REGULAR,MUTED)
+        }
+        v.decorative()
+        if s.style.is_empty() { icon(mut v,"on","check",16.0,INK) }
+    }
+    v.describe_label("风格自动${if s.style.is_empty() { "，已选" } else { "" }}")
+    v.rect("gap",ui.Box { h:.Fixed(4.0) })
+    let all = looks()
+    let cell = wide*0.5
+    for r in 0..(all.len()+1)/2 {
+        v.row_ix(r,ui.Box { h:.Fixed(LOOK_CELL) }) { mut v =>
+            for i in r*2..std.num.min(r*2+2,all.len()) { look_cell(mut v,all[i],cell,row == i+1,s.style == all[i].id) }
+        }
+    }
+}
+
+fn stamp(mut v:ui.View<Msg>,c:u32) -> ui.StyleId { v.style(ui.Style { radius:1.5,bg:tint(c) }) }
+
+// A page as small as a stamp: a title, a card with a button, and a spot of the second colour.
+fn look_cell(mut v:ui.View<Msg>,l:Look,wide:f32,lit:bool,on:bool) {
+    let st = v.style(row_look(lit,true))
+    v.col("look-${l.id}",ui.Box { w:.Fixed(wide),h:.Fixed(LOOK_CELL),pad:ui.Insets.all(6.0),gap:3.0,style:st }) { mut v =>
+        v.on_click(.Ui(.Style(l.id.clone())))
+        let page = v.style(ui.Style { radius:5.0,border_w:1.0,border:tint(if on { INK } else { l.line }),bg:tint(l.paper) })
+        v.row("page",ui.Box { h:.Fixed(46.0),align:.Center,gap:6.0,pad:ui.Insets.xy(8.0,0.0),style:page }) { mut v =>
+            v.col("text",ui.Box { gap:5.0,justify:.Center }) { mut v =>
+                v.rect("title",ui.Box { w:.Fixed(34.0),h:.Fixed(5.0),style:stamp(mut v,l.text) })
+                v.rect("line",ui.Box { w:.Fixed(26.0),h:.Fixed(3.0),style:stamp(mut v,l.muted) })
+                v.rect("spot",ui.Box { w:.Fixed(12.0),h:.Fixed(6.0),style:v.style(ui.Style { radius:3.0,bg:tint(l.accent) }) })
+            }
+            let card = v.style(ui.Style { radius:3.0,border_w:1.0,border:tint(l.line),bg:tint(l.card) })
+            v.col("card",ui.Box { w:.Fixed(46.0),h:.Fixed(32.0),pad:ui.Insets.all(5.0),gap:4.0,style:card }) { mut v =>
+                v.rect("line",ui.Box { w:.Fixed(24.0),h:.Fixed(3.0),style:stamp(mut v,l.muted) })
+                v.rect("rule",ui.Box { w:.Fixed(34.0),h:.Fixed(1.0),style:stamp(mut v,l.line) })
+                v.rect("go",ui.Box { w:.Fixed(34.0),h:.Fixed(8.0),style:v.style(ui.Style { radius:2.0,bg:tint(l.main) }) })
+            }
+        }
+        v.decorative()
+        v.row("foot",ui.Box { h:.Fixed(15.0),align:.Center }) { mut v =>
+            words_fill(mut v,"name",l.name,11.0,if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },INK)
+            if on { icon(mut v,"on","check",14.0,INK) }
+        }
+        v.decorative()
+    }
+    v.describe_label("${l.name}，${l.say}${if on { "，已选" } else { "" }}")
+}
+
+fn picture_list(mut v:ui.View<Msg>,s:State) {
+    let i:u64 = 0
+    for (how,t,key) in [("file","选择图片…",""),("clip","粘贴图片","⇧⌘V")] {
+        if how == "file" && !s.file_host.it { continue }
+        let st = v.style(row_look(s.shell.it.row == i,s.link.it.sees > 0))
+        v.row(how,ui.Box { h:.Fixed(PICK_ROW),align:.Center,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+            v.on_click(.Ui(.Picture(how.clone())))
+            words_fill(mut v,"name",t,12.0,ui.FACE_REGULAR,if s.link.it.sees == 0 { 0xa0a0a0 } else { INK }); v.decorative()
+            if !key.is_empty() { words(mut v,"key",key,11.0,ui.FACE_REGULAR,MUTED); v.decorative() }
+        }
+        v.describe_label(t)
+        i += 1
+    }
+    v.row("to",ui.Box { h:.Fixed(24.0),align:.Center,pad:ui.Insets.xy(8.0,0.0) }) { mut v => words(mut v,"text",picture_goes_to(s),11.0,ui.FACE_REGULAR,MUTED) }
+}
+
+// ---- on the card of a run ----
+
+/// What the assistant tool says it handed over. Nothing when it says nothing.
+pub fn run_used(r:Run) -> str {
+    let style = if look_of(r.style) is .Some(l) { "风格 ${l.name}" } else { "" }
+    if !r.reference { return style }
+    if style.is_empty() { "参考了图片" } else { "$style · 参考了图片" }
+}
+
+fn used_line(mut v:ui.View<Msg>,r:Run) {
+    let t = run_used(r)
+    if t.is_empty() { return }
+    v.row("used",ui.Box { h:.Fixed(20.0),align:.Center,gap:6.0 }) { mut v =>
+        if look_of(r.style) is .Some(l) { look_chip(mut v,"chip",l) }
+        words_fill(mut v,"text",t,11.0,ui.FACE_REGULAR,MUTED)
+    }
+}

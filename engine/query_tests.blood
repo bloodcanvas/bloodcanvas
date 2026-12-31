@@ -1,0 +1,128 @@
+namespace engine
+
+fn hit(s: Scene, x: f64, y: f64) -> u64 {
+    let .Some(n) = hit_test(s, laid(s), Point { x, y }) else { return 0 }
+    n.value
+}
+
+fn caught(s: Scene, r: Rect) -> Vec<u64> { [n.value for n in marquee(s, laid(s), r)] }
+
+test "the topmost node wins" {
+    let s = sample()
+    assert hit(s, 30.0, 30.0) == 2
+    assert hit(s, 130.0, 125.0) == 5
+    assert hit(s, 5.0, 5.0) == 1
+    assert hit(s, 250.0, 5.0) == 0
+}
+
+test "groups are hit only through their children" {
+    // Inside group 3, past ellipse 4 and text 5.
+    assert hit(sample(), 175.0, 175.0) == 1
+}
+
+test "an ellipse has no corners" {
+    let s = sample()
+    set(mut s, 5, .Hidden(true))
+    assert hit(s, 101.0, 101.0) == 1
+    assert hit(s, 120.0, 101.0) == 4
+}
+
+test "locked and hidden nodes let the pointer through" {
+    let s = sample()
+    set(mut s, 2, .Locked(true))
+    assert hit(s, 30.0, 30.0) == 1
+    set(mut s, 3, .Locked(true))
+    assert hit(s, 130.0, 125.0) == 1
+    set(mut s, 1, .Hidden(true))
+    assert hit(s, 30.0, 30.0) == 0
+}
+
+test "a clipping frame hides what sticks out" {
+    let s = sample()
+    set(mut s, 2, .Position { x: 180.0, y: 0.0 })
+    assert hit(s, 220.0, 10.0) == 2
+    set(mut s, 1, .Clip(true))
+    assert hit(s, 220.0, 10.0) == 0
+    assert hit(s, 190.0, 10.0) == 2
+}
+
+test "hits follow rotation" {
+    let s = Scene.new()
+    put(mut s, 0, Node { rotation: 45.0, ..box(1, 0.0, 0.0, 100.0, 100.0) })
+    assert hit(s, 1.0, 1.0) == 0
+    assert hit(s, 50.0, -15.0) == 1
+}
+
+test "a marquee takes leaves it touches and containers it encloses" {
+    let s = sample()
+    assert caught(s, r4(0.0, 0.0, 15.0, 15.0)) == [2]
+    assert caught(s, r4(90.0, 90.0, 100.0, 100.0)) == [3]
+    assert caught(s, r4(-5.0, -5.0, 250.0, 250.0)) == [1]
+    assert caught(s, r4(65.0, 65.0, 5.0, 5.0)) == []
+}
+
+test "a marquee respects lock, clip and rotation" {
+    let s = sample()
+    set(mut s, 2, .Position { x: 180.0, y: 0.0 })
+    set(mut s, 1, .Clip(true))
+    assert caught(s, r4(210.0, 0.0, 5.0, 5.0)) == []
+    set(mut s, 2, .Locked(true))
+    assert caught(s, r4(185.0, 5.0, 5.0, 5.0)) == []
+    let t = Scene.new()
+    put(mut t, 0, Node { rotation: 45.0, ..box(1, 0.0, 0.0, 100.0, 100.0) })
+    // In the upright box around it, but not in it.
+    assert caught(t, r4(0.0, 0.0, 5.0, 5.0)) == []
+    assert caught(t, r4(40.0, 40.0, 5.0, 5.0)) == [1]
+}
+
+test "a marquee drawn backwards works the same" {
+    assert caught(sample(), r4(15.0, 15.0, -15.0, -15.0)) == [2]
+}
+
+test "snap picks the nearest sibling edge and draws one guide" {
+    let s = Scene.new()
+    put(mut s, 0, frame(1, 0.0, 0.0, 1000.0, 1000.0))
+    put(mut s, 1, box(2, 100.0, 100.0, 50.0, 50.0))
+    put(mut s, 1, box(3, 0.0, 0.0, 20.0, 20.0))
+    // 3 is dragged so its left edge is 3 from 2's, and far from anything vertically.
+    let r = snap(s, laid(s), [id(3)], r4(103.0, 220.0, 8.0, 8.0), 5.0)
+    assert r.dx == -3.0
+    assert r.dy == 0.0
+    assert r.guides == [Guide { vertical: true, at: 100.0, from: 100.0, to: 228.0 }]
+}
+
+test "snap finds the parent's centre on both axes" {
+    let s = Scene.new()
+    put(mut s, 0, frame(1, 0.0, 0.0, 200.0, 100.0))
+    put(mut s, 1, box(2, 0.0, 0.0, 20.0, 20.0))
+    let r = snap(s, laid(s), [id(2)], r4(92.0, 38.0, 20.0, 20.0), 4.0)
+    assert r.dx == -2.0
+    assert r.dy == 2.0
+    assert r.guides == [
+        Guide { vertical: true, at: 100.0, from: 0.0, to: 100.0 },
+        Guide { vertical: false, at: 50.0, from: 0.0, to: 200.0 },
+    ]
+}
+
+test "snap ignores the moved nodes, hidden ones and lines past the threshold" {
+    let s = Scene.new()
+    put(mut s, 0, box(1, 0.0, 0.0, 10.0, 10.0))
+    put(mut s, 0, box(2, 100.0, 0.0, 10.0, 10.0))
+    put(mut s, 0, Node { hidden: true, ..box(3, 51.0, 51.0, 10.0, 10.0) })
+    let r = snap(s, laid(s), [id(1), id(2)], r4(50.0, 50.0, 10.0, 10.0), 4.0)
+    assert r == Snap { dx: 0.0, dy: 0.0, guides: [] }
+    r = snap(s, laid(s), [id(1)], r4(105.1, 50.0, 10.0, 10.0), 4.0)
+    assert near(r.dx, -0.1)
+    r = snap(s, laid(s), [id(1)], r4(134.5, 50.0, 10.0, 10.0), 4.0)
+    assert r.guides.is_empty()
+}
+
+test "equal boxes line up on all three lines, and a flat one on one" {
+    let s = Scene.new()
+    put(mut s, 0, box(1, 0.0, 0.0, 10.0, 10.0))
+    put(mut s, 0, box(2, 0.0, 500.0, 10.0, 10.0))
+    let r = snap(s, laid(s), [id(2)], r4(1.0, 500.0, 10.0, 10.0), 4.0)
+    assert [g.at for g in r.guides] == [0.0, 5.0, 10.0]
+    r = snap(s, laid(s), [id(2)], r4(1.0, 500.0, 0.0, 10.0), 4.0)
+    assert [g.at for g in r.guides] == [0.0]
+}

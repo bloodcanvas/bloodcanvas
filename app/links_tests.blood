@@ -1,0 +1,78 @@
+namespace app.tests
+
+// One new page whose button may lead to a page the person already has.
+fn page_with_links(links:str) -> str {
+    let l = button_to(0)
+    l.id = 12
+    l.action = ""
+    let d = app.Board { paper:1,w:390,h:844,name:"结算",layers:[l.clone()] }
+    "{\"id\":\"scr-l\",\"intent\":\"结算页\",\"start\":4,\"frames\":${std.json.encode<Vec<app.Frame>>([app.Frame { id:4,x:0,y:0,board:move d }])},\"links\":$links}"
+}
+
+fn kept_pages() -> Desk {
+    let d = desk()
+    let _ = connect(mut d)
+    d.s.others = [app.Frame { id:77,x:4000,y:0,board:d.s.doc.clone() }]
+    d.s.next_id = 78
+    d
+}
+
+test "the taps of a taken page lead to the kept page they name, and one undo takes both back" {
+    let d = kept_pages()
+    let before = whole(d.s)
+    deliver(mut d,2,item(1,"screens",page_with_links("[{\"frame\":4,\"layer\":12,\"to\":77}]")))
+    assert whole(d.s) == before
+    act(mut d,.TakeItem(1))
+    assert d.s.active == 78 && d.s.doc.layers[0].action == "navigate" && d.s.doc.layers[0].target == 77
+    let n = d.s.log.len()
+    act(mut d,.Undo)
+    assert !app.has_frame(d.s,78) && app.has_frame(d.s,77)
+    act(mut d,.Redo)
+    let page = app.board_of(d.s,78) ?? app.Board { paper:1,layers:[] }
+    assert page.layers.len() == 1 && page.layers[0].target == 77 && n > 0
+}
+
+test "links that lead nowhere are dropped quietly" {
+    for bad in ["[{\"frame\":4,\"layer\":12,\"to\":55}]","[{\"frame\":4,\"layer\":99,\"to\":77}]","[{\"frame\":9,\"layer\":12,\"to\":77}]","[{\"frame\":4,\"layer\":12,\"to\":4}]","[{\"frame\":4,\"layer\":12,\"to\":78}]","[]"] {
+        let d = kept_pages()
+        deliver(mut d,2,item(1,"screens",page_with_links(bad)))
+        act(mut d,.TakeItem(1))
+        assert d.s.active == 78 && d.s.doc.layers[0].action.is_empty() && d.s.doc.layers[0].target == 0 && d.s.note.it.contains("已加入")
+    }
+    // The page went away between the offer and the choice.
+    let d = kept_pages()
+    deliver(mut d,2,item(1,"screens",page_with_links("[{\"frame\":4,\"layer\":12,\"to\":77}]")))
+    d.s.others.clear()
+    act(mut d,.TakeItem(1))
+    assert d.s.active == 78 && d.s.doc.layers[0].action.is_empty()
+}
+
+test "a page that is added does not become the start, and is of the design it was added to" {
+    // With a tap back to the design, and with none, when only the server knows where it belongs.
+    for (links,beside) in [("[{\"frame\":4,\"layer\":12,\"to\":77}]","[]"),("[]","[77]"),("[]","[55,77]")] {
+        for in_start in [true,false] {
+            let d = kept_pages()
+            // Another design, of the page that was open.
+            d.s.doc.layers.push(app.shape("rect",0,0,20,20,1))
+            d.s.start_id = if in_start { 77 } else { d.s.active }
+            let was = d.s.start_id
+            let body = page_with_links(links)
+            deliver(mut d,2,item(1,"screens","${body[0..body.len()-1]},\"beside\":$beside}"))
+            act(mut d,.TakeItem(1))
+            assert d.s.active == 78 && d.s.start_id == was
+            assert app.start_of(d.s,78) == 77
+            // It stays so after a restart.
+            d.s.link.it.taken.clear()
+            app.recall_taken(mut d.s)
+            assert app.start_of(d.s,78) == 77
+        }
+    }
+}
+
+test "pages that are added to nothing that is there still bring their own start" {
+    let d = kept_pages()
+    let body = page_with_links("[]")
+    deliver(mut d,2,item(1,"screens","${body[0..body.len()-1]},\"beside\":[55]}"))
+    act(mut d,.TakeItem(1))
+    assert d.s.active == 78 && d.s.start_id == 78
+}

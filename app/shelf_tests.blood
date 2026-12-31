@@ -1,0 +1,294 @@
+namespace app.tests
+
+fn shelf_at(key:str) -> ui.Id { app.shelf_id().child(key) }
+
+fn cmd_key(ch:u32,shift:bool) -> ui.Input { .Key { key:.Char { ch },mods:ui.Mods { cmd:true,shift } } }
+
+fn done_run(home:str,last:str) -> Desk {
+    let d = blank_desk()
+    d.s.link.it.rich = true
+    let screens = "${screen("home",home,"ready")},${screen("done",last,"ready")}"
+    deliver(mut d,3,"${item(1,"message",message("user","做一个订场 App"))},${item(2,"screens",run_screens("r-1","scr-1"))},${item(3,"run",run_body("r-1",1,1,"done","订场",screens))}")
+    d
+}
+
+fn talks_desk() -> Desk {
+    let d = done_run("首页","完成")
+    d.s.link.it.talks = [app.Talk { id:"s-1",title:"订场" },app.Talk { id:"s-2",title:"夜跑" }]
+    d
+}
+
+// ---- the suggestion ----
+
+test "the words offered after a run come from the names of its pages" {
+    assert app.suggestion(done_run("首页","完成").s) == "给「首页」再做一个深色版"
+    assert app.suggestion(done_run("首页","订单列表").s) == "给「订单列表」补一页没有内容的样子"
+    assert app.suggestion(done_run("登录","完成").s) == "给「登录」补一页填错时的样子"
+}
+
+test "in the empty box Tab and the right arrow take the offered words, and Enter alone sends nothing" {
+    let d = done_run("首页","完成")
+    let words = app.suggestion(d.s)
+    for k in [ui.KeyIn.Tab,ui.KeyIn.Right] {
+        let p = pane_of(d.s,1280.0,820.0)
+        press_id(mut p,app.compose_id("side",0))
+        input_of(mut p,.Key { key:.Enter })
+        assert p.s.link.it.text.is_empty() && p.s.link.it.sent.is_empty() && p.s.link.it.queue.is_empty()
+        input_of(mut p,.Key { key:k })
+        assert p.s.link.it.text == words && p.w.focused() == app.compose_id("side",0)
+    }
+}
+
+test "typing or taking the offered words ends the offer, also once the box is empty again" {
+    let d = done_run("首页","完成")
+    act(mut d,.Ui(.Compose("side",0,"换",280.0)))
+    act(mut d,.Ui(.Compose("side",0,"",280.0)))
+    assert app.suggestion(d.s).is_empty()
+    let e = done_run("首页","完成")
+    act(mut e,.Ui(.Example(app.suggestion(e.s),"side")))
+    act(mut e,.Ui(.WholeBox("side","drop")))
+    assert app.suggestion(e.s).is_empty()
+}
+
+test "nothing is offered while pages are drawn, while words are on their way, or while directions wait" {
+    assert app.suggestion(drawing_desk().s).is_empty() && app.suggestion(rivals(2,false).s).is_empty()
+    let d = done_run("首页","完成")
+    act(mut d,.Say("换成深色"))
+    act(mut d,.Ui(.Send(900.0,760.0)))
+    assert d.s.link.it.text.is_empty() && app.suggestion(d.s).is_empty()
+}
+
+test "what was already asked for in this conversation is not offered again" {
+    let d = done_run("首页","完成")
+    d.s.link.it.log.push(app.Bubble { role:"user",text:app.suggestion(d.s),lines:[],seq:1 })
+    assert app.suggestion(d.s).is_empty()
+}
+
+// ---- the list of designs ----
+
+test "the list of designs is closed once there are pages, and opens beside the conversation" {
+    let p = pane_of(talks_desk().s,1280.0,820.0)
+    let side = ui.key("studio").child("desk").child("side")
+    assert place_of(p,side).x == 0.0 && p.w.rect_of(shelf_at("talk-0")) is .None
+    tell(mut p,.Ui(.Shelf(true)))
+    assert place_of(p,side).x == app.SHELF+1.0 && place_of(p,shelf_at("talk-1")).w > 100.0
+    let box = app.compose_spot(p.s,"side",1280.0,820.0)
+    let real = place_of(p,box_of("side"))
+    assert real.x == box.left && real.y == box.top
+    press_id(mut p,shelf_at("talk-1"))
+    assert p.s.talk == "s-2" && app.shelf_open(p.s)
+}
+
+test "whether the list is open is kept for the next start" {
+    let d = talks_desk()
+    act(mut d,.Ui(.Shelf(true)))
+    let saved = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(d.s))) ?? app.State.new()
+    assert saved.shelf == 1
+}
+
+test "the list stands beside the first page while nothing is drawn, and the menus follow the box" {
+    for w in [1280.0f32,900.0] {
+        let d = able_desk()
+        d.s.link.it.talks = [app.Talk { id:"s-1",title:"订场" }]
+        let p = pane_of(d.s,w,820.0)
+        assert app.shelf_open(p.s) && place_of(p,shelf_at("talk-0")).w > 100.0
+        let box = app.compose_spot(p.s,"start",w,820.0)
+        let real = place_of(p,box_of("start"))
+        assert (real.x-box.left).abs() < 1.0 && (real.x+real.w-box.right).abs() < 1.0 && (real.y-box.top).abs() < 1.0
+        tell(mut p,.Ui(.Shelf(false)))
+        assert !app.shelf_open(p.s) && place_of(p,box_of("start")).x < real.x
+    }
+}
+
+test "without any design there is no list" {
+    assert !app.shelf_open(able_desk().s)
+}
+
+test "a design is named in the list where its row stood" {
+    let d = talks_desk()
+    d.s.shelf = 1
+    let p = pane_of(d.s,1280.0,820.0)
+    let row = place_of(p,shelf_at("talk-1"))
+    assert p.w.rect_of(shelf_at("talk-1").child("rename")) is .None
+    input_of(mut p,.Move { x:row.x+30.0,y:row.y+10.0 })
+    press_id(mut p,shelf_at("talk-1").child("rename"))
+    assert p.w.focused() == shelf_at("name").child("input") && place_of(p,shelf_at("name")).y == row.y
+}
+
+// ---- the keys ----
+
+test "a new design begins with an empty conversation, keeps the pages and typed words, and waits in the box" {
+    let p = pane_of(talks_desk().s,1280.0,820.0)
+    p.s.talk = "s-1"
+    let pages = p.s.link.it.cards.len()
+    tell(mut p,.Say("半句话"))
+    tell(mut p,.Ui(.Folded(true)))
+    input_of(mut p,cmd_key(110,false))
+    assert p.s.talk.is_empty() && p.s.link.it.cards.len() == pages && p.s.link.it.text == "半句话"
+    assert p.w.focused() == app.compose_id("side",0)
+}
+
+test "Ctrl Tab goes round the designs from the box, and the canvas keys go on resting" {
+    let p = pane_of(talks_desk().s,1280.0,820.0)
+    press_id(mut p,app.compose_id("side",0))
+    for want in ["s-1","s-2","s-1"] {
+        input_of(mut p,.Key { key:.Tab,mods:ui.Mods { ctrl:true } })
+        assert p.s.talk == want && app.in_box(p.s) && p.w.focused() == app.compose_id("side",0)
+    }
+    input_of(mut p,.Key { key:.Tab,mods:ui.Mods { ctrl:true,shift:true } })
+    assert p.s.talk == "s-2"
+}
+
+test "Ctrl O and the list of keys leave the person in the box" {
+    let p = pane_of(talks_desk().s,1280.0,820.0)
+    press_id(mut p,app.compose_id("side",0))
+    input_of(mut p,.Key { key:.Char { ch:111 },mods:ui.Mods { ctrl:true } })
+    assert p.s.detail && app.in_box(p.s)
+    input_of(mut p,cmd_key(47,false))
+    assert p.s.shell.it.menu == "keys"
+    input_of(mut p,.Key { key:.Escape })
+    assert p.s.shell.it.menu.is_empty() && app.in_box(p.s) && p.w.focused() == app.compose_id("side",0)
+}
+
+test "the menus of models and levels open from the keys, also on the first page" {
+    for (ch,sub) in [(105u32,""),(101u32,"level")] {
+        let d = able_desk()
+        act(mut d,.Ui(.Model("codex","c-max")))
+        let p = pane_of(d.s,1280.0,820.0)
+        input_of(mut p,cmd_key(ch,true))
+        assert p.s.shell.it.menu == "models-start" && p.s.shell.it.sub == sub
+    }
+    let p = pane_of(talks_desk().s,1280.0,820.0)
+    p.s.link.it.helpers = rich_desk().s.link.it.helpers.clone()
+    tell(mut p,.Ui(.Folded(true)))
+    input_of(mut p,cmd_key(105,true))
+    assert p.s.shell.it.menu.is_empty()
+}
+
+test "a number picks a design in the open menu" {
+    let p = pane_of(talks_desk().s,1280.0,820.0)
+    tell(mut p,.Ui(.Menu("talks",0.0,0.0)))
+    input_of(mut p,.Key { key:.Char { ch:50 } })
+    assert p.s.talk == "s-2" && p.s.shell.it.menu.is_empty()
+}
+
+test "a request that broke off before any page is there with its button after a restart, not the first page" {
+    let d = blank_desk()
+    d.s.talk = "s-1"
+    let run = run_body("r-1",1,1,"failed","","").replace("\"error\":\"\"","\"error\":\"程序中途退出，画好的页都还在，可以重试\",\"session\":\"s-1\"")
+    deliver(mut d,2,"${item(1,"message",message("user","做一个订场 App").replace("\"session\":\"\"","\"session\":\"s-1\""))},${item(2,"run",run)}")
+    let kept = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(d.s))) ?? app.State.new()
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut kept,fast.Start { restored:true },mut fx)
+    assert row_keys(kept) == ["said-0","batch-b-1"]
+    assert !app.asking(kept)
+    // A blank project begins with a conversation of its own.
+    ui_do(mut kept,.Fresh)
+    assert app.asking(kept) && kept.talk.is_empty()
+}
+
+test "that something can be asked for again is said by the run, not once more below it" {
+    let d = blank_desk()
+    let why = "程序中途退出，画好的页都还在，可以重试"
+    let run = run_body("r-1",1,1,"failed","订场",two_screens("ready","waiting")).replace("\"error\":\"\"","\"error\":\"$why\"")
+    deliver(mut d,3,"${item(1,"message",message("user","做一个订场 App"))},${item(2,"run",run)},${item(3,"message",message("status",why))}")
+    assert row_keys(d.s) == ["said-0","batch-b-1"]
+    deliver(mut d,4,item(4,"run",run_body("r-1",1,1,"done","订场",two_screens("ready","ready"))))
+    assert !row_keys(d.s).contains("said-1")
+}
+
+// ---- names ----
+
+test "a long name of a project is kept, and one that is too long is cut where it can be seen and said" {
+    let s = first_launch()
+    let name = "城市夜跑报名与活动管理平台的第二版改稿，给市场部看"
+    typed(mut s,"title",name)
+    assert name.len() > 64 && s.title == name && s.note.it.is_empty()
+    let long = ""
+    for _ in 0..50 { long.push("长名") }
+    typed(mut s,"title",long)
+    assert s.title.starts_with("长名长名") && s.title.ends_with("…") && s.title.len() <= app.MOST_TITLE && !s.note.it.is_empty()
+    typed(mut s,"title","两行\n名字")
+    assert s.title == "两行 名字"
+}
+
+test "a name of a design that is too long is cut the same way" {
+    let d = talks_desk()
+    let long = ""
+    for _ in 0..50 { long.push("长名") }
+    act(mut d,.Ui(.Type("talk/s-1",long)))
+    act(mut d,.Ui(.Enter("talk/s-1")))
+    assert d.s.link.it.talks[0].title.ends_with("…") && !d.s.note.it.is_empty()
+}
+
+test "a long name of the project ends in dots beside the canvas, and the whole name is there to change it" {
+    let d = talks_desk()
+    d.s.title = "城市夜跑报名与活动管理平台的第二版改稿，给市场部看"
+    let p = pane_of(d.s,1280.0,820.0)
+    let field = ui.key("studio").child("desk").child("side").child("title").child("name").child("input")
+    assert app.title_shown(p.s,100.0).ends_with("…") && app.title_shown(p.s,900.0) == d.s.title
+    press_id(mut p,field)
+    assert app.title_shown(p.s,100.0) == d.s.title
+    input_of(mut p,.Key { key:.Enter })
+    assert p.s.title == d.s.title && app.title_shown(p.s,100.0).ends_with("…")
+}
+
+test "the dots of a cut name fit in the field too, and a name that just fits is not cut" {
+    let d = talks_desk()
+    d.s.title = "城市夜跑报名与活动管理平台的第二版改稿，给市场部看"
+    for wide in [100.0f32,150.0,176.0,183.0,260.0] {
+        let shown = app.title_shown(d.s,wide)
+        // The field keeps six points free at each side.
+        assert shown.ends_with("…") && app.wrap_lines(shown,13.0,wide-12.0).len() == 1
+    }
+    d.s.title = "夜跑报名"
+    assert app.title_shown(d.s,70.0) == "夜跑报名"
+}
+
+test "a project without a name gets one from the request once a design is taken, and undo takes it back" {
+    let d = done_run("首页","完成")
+    d.s.link.it.log[0].text = "帮我做一个订场 App，四页"
+    act(mut d,.TakeItem(2))
+    assert d.s.title == "订场 App"
+    act(mut d,.Undo)
+    assert d.s.title.is_empty()
+    act(mut d,.Redo)
+    assert d.s.title == "订场 App"
+    let e = done_run("首页","完成")
+    e.s.title = "周末"
+    act(mut e,.TakeItem(2))
+    assert e.s.title == "周末"
+    act(mut e,.Undo)
+    assert e.s.title == "周末"
+}
+
+test "the name of a project is what the request is about, not the asking" {
+    let all = [("做一个订场 App","订场 App"),("请帮我设计一个夜跑报名网站。要深色","夜跑报名网站"),("给我的开源命令行工具做一个网页：首页介绍","给我的开源命令行工具做一个网页"),("做一个","做一个"),("\n\n读书会","读书会"),("","")]
+    for (said,name) in all { assert app.name_from(said) == name }
+}
+
+// Something is asked for, drawn and taken. `n` tells one from the other.
+fn asked_and_taken(mut d:Desk,n:u64,words:str,take:bool) {
+    let at = n*10
+    let run = run_body("r-$n",1,1,"done","晨光",two_screens("ready","ready")).replace("b-1","b-$n")
+    deliver(mut d,at+3,"${item(at+1,"message",message("user",words))},${item(at+2,"run",run)},${item(at+3,"screens",run_screens("r-$n","c-$n"))}")
+    if take { act(mut d,.TakeItem(at+3)) }
+}
+
+test "a project is named after its first request, and what is added later never names it" {
+    // The first design was not taken, the second is the same project in other colours.
+    let d = blank_desk()
+    deliver(mut d,1,item(1,"message",message("user","你好")))
+    asked_and_taken(mut d,1,"做一个记账 App，三页",false)
+    asked_and_taken(mut d,2,"换成深色",true)
+    assert d.s.title == "记账 App"
+    asked_and_taken(mut d,3,"再加一页月度统计",true)
+    assert d.s.title == "记账 App"
+    // Pages were there before anybody asked for one: their name is not known.
+    let e = desk()
+    let _ = connect(mut e)
+    asked_and_taken(mut e,1,"再加一页月度统计",true)
+    assert e.s.others.len() > 0 && e.s.title.is_empty()
+    asked_and_taken(mut e,2,"做一个设置页",true)
+    assert e.s.title.is_empty()
+}

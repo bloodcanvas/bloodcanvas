@@ -1,0 +1,62 @@
+{
+  "id": "toast", "title": "轻提示", "when": "告诉用户刚才的操作结果，几秒后自动消失；能撤销就给撤销。", "avoid": "需要用户做决定时请用弹窗。", "width": 390,
+  "states": [
+    {
+      "name": "成功",
+      "node": {
+        "type": "row", "gap": 12, "padding": [0, 16], "height": 56, "width": "fill", "radius": 16, "fill": "#1B1D22",
+        "children": [
+          {"type": "icon", "icon": "circle-check", "size": 24, "color": "#7FD0B6"},
+          {"type": "text", "text": "地址已保存", "size": 16, "width": "fill"}
+        ],
+        "shadow": 2
+      }
+    },
+    {
+      "name": "可撤销",
+      "node": {
+        "type": "row", "gap": 12, "padding": [0, 16], "height": 56, "width": "fill", "radius": 16, "fill": "#1B1D22",
+        "children": [
+          {"type": "icon", "icon": "trash-2", "size": 20, "color": "#C5C9C6"},
+          {"type": "text", "text": "已移到回收站", "size": 16, "width": "fill"},
+          {"type": "text", "text": "撤销", "size": 16, "color": "#7FD0B6"}
+        ],
+        "shadow": 2
+      }
+    },
+    {
+      "name": "失败",
+      "node": {
+        "type": "row", "gap": 12, "padding": [0, 16], "height": 56, "width": "fill", "radius": 16, "fill": "#1B1D22",
+        "children": [
+          {"type": "icon", "icon": "circle-alert", "size": 24, "color": "#F08A76"},
+          {"type": "text", "text": "没有发送成功", "size": 16, "width": "fill"},
+          {"type": "text", "text": "重试", "size": 16, "color": "#7FD0B6"}
+        ],
+        "shadow": 2
+      }
+    },
+    {
+      "name": "进行中",
+      "node": {
+        "type": "row", "gap": 12, "padding": [0, 16], "height": 56, "width": "fill", "radius": 16, "fill": "#1B1D22",
+        "children": [
+          {"type": "circle", "size": 20, "fill": "#1B1D22", "stroke": "#7FD0B6", "stroke_width": 3},
+          {"type": "text", "text": "正在上传 3 / 8", "size": 16, "width": "fill"}
+        ],
+        "shadow": 2
+      }
+    },
+    {
+      "name": "成功", "theme": "dark",
+      "node": {
+        "type": "row", "gap": 12, "padding": [0, 16], "height": 56, "width": "fill", "radius": 16, "fill": "#F5F6F4",
+        "children": [
+          {"type": "icon", "icon": "circle-check", "size": 24, "color": "#23744A"},
+          {"type": "text", "text": "地址已保存", "size": 16, "color": "#14171A", "width": "fill"}
+        ],
+        "shadow": 2
+      }
+    }
+  ]
+}

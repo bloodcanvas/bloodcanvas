@@ -1,0 +1,105 @@
+namespace app
+
+// The window mixes see-through colours in linear light, a browser mixes the plain numbers. So the same
+// opacity looks lighter on the canvas than in an export. Here a see-through layer gets the colours and
+// the opacity with which the window ends up where the browser does.
+
+@derive(Copy)
+struct Tint { ink:u64,ink2:Option<u64>,edge:u64,alpha:f32 }
+
+fn part(c:u32,shift:u32) -> f32 { (c/shift%256).to_f32()/255.0 }
+
+const PARTS:[u32;3] = [65536,256,1]
+
+// `a` of `over` on top of `under`, as a browser mixes them.
+fn laid(over:u32,under:u32,a:f32) -> u32 {
+    let out:u32 = 0
+    for k in PARTS { out = out*256+((part(over,k)*a+part(under,k)*(1.0-a))*255.0).round().to_u32() }
+    out
+}
+
+fn spans(a:Layer,b:Layer) -> bool { a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h }
+
+// Whether `l` lies on the plain middle of `under`.
+fn rests_on(l:Layer,under:Layer) -> bool {
+    if under.ink2 is .Some(_) || (under.kind != "rect" && under.kind != "button") { return false }
+    let in_by = under.stroke+(std.num.min(under.radius,std.num.min(under.w,under.h)/2)*3+9)/10
+    l.x >= under.x+in_by && l.y >= under.y+in_by && l.x+l.w <= under.x+under.w-in_by && l.y+l.h <= under.y+under.h-in_by
+}
+
+// So little of these is drawn that where they cross each other hardly shows.
+fn thin(l:Layer) -> bool { l.kind == "line" || l.kind == "text" || l.kind == "icon" || (l.kind == "path" && !l.area) }
+
+// The colour behind layer `i`, and whether there is nothing else behind it.
+fn backdrop(d:Board,a:[f32],i:u64) -> (u32,bool) {
+    let l = d.layers[i]
+    let plain = true
+    let over:Vec<(u32,f32)> = []
+    let base = rgb(d.paper)
+    let j = i
+    while j > 0 {
+        j -= 1
+        let u = d.layers[j]
+        if a[j] <= 0.0 || u.kind == "group" || !spans(l,u) || (thin(l) && thin(u)) { continue }
+        if !rests_on(l,u) { plain = false; continue }
+        if a[j] >= 1.0 { base = rgb(u.ink); break }
+        over.push((rgb(u.ink),a[j]))
+    }
+    while over.len() > 0 { let (c,k) = over.pop() catch { _ => break }; base = laid(c,base,k) }
+    (base,plain)
+}
+
+// The least opacity with which linear light can reach `a` of `over` on `under`.
+fn least(over:u32,under:u32,a:f32) -> f32 {
+    let need = 0.0f32
+    for k in PARTS {
+        let back = part(under,k)
+        let want = to_light(part(over,k)*a+back*(1.0-a))
+        let from = to_light(back)
+        if want < from { need = std.num.max(need,(from-want)/from) }
+        else if want > from { need = std.num.max(need,(want-from)/(1.0-from)) }
+    }
+    need
+}
+
+// The colour that, `b` of it in linear light, looks as `a` of `over` does in a browser.
+fn turned(over:u32,under:u32,a:f32,b:f32) -> u64 {
+    let out:u64 = 0
+    for k in PARTS {
+        let back = part(under,k)
+        let want = to_light(part(over,k)*a+back*(1.0-a))
+        let ink = std.num.clamp((want-(1.0-b)*to_light(back))/b,0.0,1.0)
+        out = out*256+(from_light(ink)*255.0).round().to_u64()
+    }
+    CUSTOM+out
+}
+
+fn has_edge(l:Layer) -> bool { l.stroke > 0 || l.kind == "button" }
+
+// How layer `i` is drawn, where `a` has the opacity of every layer. On a plain ground it is simply painted
+// in the colour it ends up with, so that nothing shows where its own parts lie over each other.
+fn mixed(d:Board,a:[f32],i:u64) -> Tint {
+    let l = d.layers[i]
+    let at = a[i]
+    if at >= 1.0 || at <= 0.0 || l.kind == "image" { return Tint { ink:l.ink,ink2:l.ink2,edge:l.stroke_ink,alpha:at } }
+    let (under,plain) = backdrop(d,a,i)
+    let b = 1.0f32
+    if !plain {
+        b = least(rgb(l.ink),under,at)
+        if l.kind == "line" || (l.kind == "path" && !l.area) { b = 0.0 }
+        if l.ink2 is .Some(c) { b = std.num.max(b,least(rgb(c),under,at)) }
+        if has_edge(l) { b = std.num.max(b,least(rgb(l.stroke_ink),under,at)) }
+        // The same colour as what is behind it: any opacity will do.
+        if b < 0.004 { b = at }
+    }
+    let ink2 = if l.ink2 is .Some(c) { Option<u64>.Some(turned(rgb(c),under,at,b)) } else { Option<u64>.None }
+    Tint { ink:turned(rgb(l.ink),under,at,b),ink2,edge:turned(rgb(l.stroke_ink),under,at,b),alpha:b }
+}
+
+fn tinted(l:Layer,t:Tint) -> Layer {
+    let out = l.clone()
+    out.ink = t.ink
+    out.ink2 = t.ink2
+    out.stroke_ink = t.edge
+    out
+}

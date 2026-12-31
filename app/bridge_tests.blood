@@ -1,0 +1,556 @@
+namespace app.tests
+
+// The bridge's side, played by the test: `calls` holds what the editor asked and nobody answered yet.
+struct Desk { s:app.State,calls:Vec<fast.Call>,waits:Vec<u64>,now:u64 = 0,clip:str = "" }
+
+fn hear(mut d:Desk,move fx:fast.Fx<app.Msg>) {
+    for a in fx.asks { if a is .Http { call } { d.calls.push(call.clone()) } else if a is .Clip { text } { d.clip = text.clone() } }
+    fx.ui.drain { move e => if e is .After { delay_ns,.. } { d.waits.push(delay_ns/1000000) } }
+}
+
+fn act(mut d:Desk,move m:app.Msg) {
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut d.s,move m,mut fx)
+    hear(mut d,move fx)
+}
+
+fn desk() -> Desk {
+    let d = Desk { s:scoped_document(),calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut d.s,fast.Start { restored:true },mut fx)
+    hear(mut d,move fx)
+    d
+}
+
+fn waiting(d:Desk,path:str) -> u64 {
+    let n:u64 = 0
+    for c in d.calls { if c.url.contains(path) { n += 1 } }
+    n
+}
+
+fn take_call(mut d:Desk,path:str) -> fast.Call {
+    for i in 0..d.calls.len() {
+        if d.calls[i].url.contains(path) { return d.calls.remove(i) catch { _ => break } }
+    }
+    fast.Call.get("none","")
+}
+
+fn reply(mut d:Desk,path:str,json:str) -> fast.Call {
+    let c = take_call(mut d,path)
+    act(mut d,.Device(.Http { id:c.id.clone(),status:200,body:std.bytes.of_str(json) }))
+    c
+}
+
+fn lose(mut d:Desk,path:str) {
+    let c = take_call(mut d,path)
+    act(mut d,.Device(.No { name:c.id.clone(),why:.Offline }))
+}
+
+fn beat(mut d:Desk) { act(mut d,.BridgeTick(d.s.link.it.timer)) }
+
+const HELLO:str = "{\"api\":1,\"workspace\":\"w\",\"agent\":\"codex\",\"seq\":0,\"busy\":false}"
+const DONE:str = "{\"ok\":true}"
+const NOTHING:str = "{\"seq\":0,\"items\":[]}"
+
+@derive(std.Json)
+struct Sent { project:str,selection:str }
+
+// Connected, synced and with an empty inbox. Answers the selection that was sent.
+fn connect(mut d:Desk) -> str {
+    let _ = reply(mut d,"/v1/state",HELLO)
+    let c = reply(mut d,"/v1/sync",DONE)
+    let sent = std.json.decode<Sent>(c.body) catch { _ => return "" }
+    sent.selection.clone()
+}
+
+fn item(seq:u64,kind:str,body:str) -> str { "{\"seq\":$seq,\"kind\":\"$kind\",\"body\":${std.json.encode<str>(body)}}" }
+
+fn deliver(mut d:Desk,seq:u64,items:str) {
+    if waiting(d,"/v1/inbox") == 0 { beat(mut d) }
+    let _ = reply(mut d,"/v1/inbox","{\"seq\":$seq,\"items\":[$items]}")
+}
+
+fn result_of(mut d:Desk) -> str { reply(mut d,"/v1/result",DONE).body.clone() }
+
+fn button_to(id:u64) -> app.Layer {
+    let l = app.shape("button",10,10,200,48,2)
+    l.text = "下一步"
+    l.action = "navigate"
+    l.target = id
+    l
+}
+
+// Two pages, 7 and 3, that link to each other. The second one listed is the start.
+fn pages() -> Vec<app.Frame> {
+    let a = app.Board { paper:1,w:390,h:844,name:"首页",layers:[button_to(3)] }
+    let b = app.Board { paper:1,w:390,h:844,name:"完成",layers:[button_to(7)] }
+    [app.Frame { id:7,x:0,y:0,board:move a },app.Frame { id:3,x:0,y:0,board:move b }]
+}
+
+fn screens_body(id:str,start:u64,frames:Vec<app.Frame>) -> str {
+    "{\"id\":\"$id\",\"intent\":\"夜跑报名\",\"start\":$start,\"frames\":${std.json.encode<Vec<app.Frame>>(frames)}}"
+}
+
+fn whole(s:app.State) -> str { std.json.encode<app.Project>(app.project_data(s)) }
+
+test "bridge starts with state, then one sync, and every call carries the header" {
+    let d = desk()
+    assert d.calls.len() == 1 && d.calls[0].url == "http://127.0.0.1:47831/v1/state" && d.calls[0].method == "GET"
+    assert d.calls[0].headers[0] == "X-Canvas: 1"
+    let _ = reply(mut d,"/v1/state",HELLO)
+    assert d.s.link.it.online && d.s.link.it.agent == "Codex"
+    assert waiting(d,"/v1/sync") == 1 && waiting(d,"/v1/inbox") == 0
+    let c = reply(mut d,"/v1/sync",DONE)
+    let has = false
+    for h in c.headers { if h == "X-Canvas: 1" { has = true } }
+    let sent = std.json.decode<Sent>(c.body)?
+    assert has && c.is_safe() && sent.project == whole(d.s) && sent.selection.contains("ORBIT")
+    beat(mut d)
+    assert waiting(d,"/v1/inbox?after=0") == 1 && d.waits[d.waits.len()-1] == 1000
+}
+
+test "offline backs off to 15 seconds, stays quiet, and reconnects with a new sync" {
+    let d = desk()
+    for want in [1000u64,2000,4000,8000,15000,15000] {
+        lose(mut d,"/v1/state")
+        assert d.waits[d.waits.len()-1] == want && d.calls.is_empty() && d.s.note.it.is_empty()
+        beat(mut d)
+        assert d.calls.len() == 1
+    }
+    let old = d.s.link.it.timer-1
+    act(mut d,.BridgeTick(old))
+    assert d.calls.len() == 1
+    let _ = connect(mut d)
+    assert d.s.link.it.online
+    beat(mut d)
+    lose(mut d,"/v1/inbox")
+    assert !d.s.link.it.online
+    beat(mut d)
+    let _ = connect(mut d)
+    beat(mut d)
+    let _ = reply(mut d,"/v1/inbox","{\"seq\":1,\"items\":[${item(1,"other","{}")}]}")
+    beat(mut d)
+    lose(mut d,"/v1/inbox")
+    assert d.waits[d.waits.len()-1] == 1000
+}
+
+test "platforms without network ask once and never again" {
+    let d = desk()
+    let c = take_call(mut d,"/v1/state")
+    act(mut d,.Device(.No { name:c.id.clone(),why:.Unsupported }))
+    assert d.s.link.it.off && d.waits.is_empty()
+    act(mut d,.Reconnect)
+    assert d.calls.is_empty()
+}
+
+test "sync happens only after a change, once it is quiet, and never twice at a time" {
+    let d = desk()
+    let _ = connect(mut d)
+    for _ in 0..5 { beat(mut d); let _ = reply(mut d,"/v1/inbox",NOTHING) }
+    assert waiting(d,"/v1/sync") == 0
+    act(mut d,.Zoom(150,0.0,0.0))
+    act(mut d,.Tab("files"))
+    for _ in 0..3 { beat(mut d) }
+    assert waiting(d,"/v1/sync") == 0 && waiting(d,"/v1/inbox") == 1
+    act(mut d,.Select(3))
+    beat(mut d)
+    assert waiting(d,"/v1/sync") == 0
+    beat(mut d)
+    assert waiting(d,"/v1/sync") == 1
+    act(mut d,.Paint(6))
+    for _ in 0..8 { beat(mut d) }
+    assert waiting(d,"/v1/sync") == 1
+    let _ = reply(mut d,"/v1/sync",DONE)
+    beat(mut d)
+    beat(mut d)
+    assert waiting(d,"/v1/sync") == 1
+    // Work that never pauses is still sent now and then.
+    let _ = reply(mut d,"/v1/sync","{\"ok\":false,\"error\":\"磁盘已满\"}")
+    assert d.s.link.it.trouble.contains("磁盘已满")
+    for _ in 0..5 { act(mut d,.Nudge(1,0)); beat(mut d) }
+    assert waiting(d,"/v1/sync") == 1
+}
+
+test "polling leaves typing, notes and history alone" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Edit("A"))
+    beat(mut d)
+    let _ = reply(mut d,"/v1/inbox",NOTHING)
+    act(mut d,.Edit("AB"))
+    assert d.s.past.it.len() == 1
+    d.s.note.it = "保留"
+    beat(mut d)
+    assert d.s.note.it == "保留"
+}
+
+test "inbox items count once and in order, unknown kinds and stale answers are ignored" {
+    let d = desk()
+    let _ = connect(mut d)
+    deliver(mut d,3,"${item(3,"message",message("agent","三"))},${item(2,"hologram","{}")},${item(1,"message",message("agent","一"))},${item(1,"message",message("agent","一"))}")
+    assert d.s.link.it.messages.len() == 2 && d.s.link.it.messages[0].text == "一" && d.s.link.it.cursor == 3
+    beat(mut d)
+    let old = take_call(mut d,"/v1/inbox?after=3")
+    act(mut d,.Device(.Http { id:"canvas-inbox-1",status:200,body:std.bytes.of_str("{\"seq\":9,\"items\":[${item(9,"message",message("agent","九"))}]}") }))
+    assert d.s.link.it.cursor == 3
+    d.calls.push(move old)
+    deliver(mut d,4,item(3,"message",message("agent","三")))
+    assert d.s.link.it.messages.len() == 2 && d.s.link.it.cursor == 3
+    // More may be waiting, so the next batch is asked for at once, until one is empty.
+    deliver(mut d,4,item(4,"message",message("agent","四")))
+    assert waiting(d,"/v1/inbox?after=4") == 1
+    let _ = reply(mut d,"/v1/inbox","{\"seq\":4,\"items\":[]}")
+    assert waiting(d,"/v1/inbox") == 0
+}
+
+test "malformed or oversized bodies never reach the project and are reported when they have an id" {
+    let d = desk()
+    let _ = connect(mut d)
+    let before = whole(d.s)
+    deliver(mut d,2,"${item(1,"screens","nonsense")},${item(2,"proposal","{\"id\":\"p1\"}")}")
+    assert d.s.link.it.cards.is_empty() && d.s.link.it.online
+    let r = result_of(mut d)
+    assert r.contains("\"seq\":1,\"id\":\"\"") && r.contains("invalid")
+    let r = result_of(mut d)
+    assert r.contains("\"seq\":2,\"id\":\"p1\"") && r.contains("invalid") && waiting(d,"/v1/result") == 0
+    let big = "{\"id\":\"p2\",\"pad\":\"${"x".repeat(1048577)}\"}"
+    deliver(mut d,3,item(3,"proposal",big))
+    assert result_of(mut d).contains("1 MiB") && d.s.link.it.cards.is_empty()
+    let cut = pages()
+    let _ = cut.pop() catch { _ => app.Frame { id:0,x:0,y:0,board:app.Board { paper:1,layers:[] } } }
+    let twin = pages()
+    twin[1].id = 7
+    let wide = pages()
+    wide[0].board.layers[0].w = 9000
+    let odd = pages()
+    odd[0].board.layers[0].action = "script"
+    let many:Vec<app.Frame> = []
+    for i in 0..13 { many.push(app.Frame { id:i+1,x:0,y:0,board:app.Board { paper:1,layers:[] } }) }
+    let n:u64 = 4
+    for bad in [screens_body("s",7,cut),screens_body("s",7,twin),screens_body("s",7,wide),screens_body("s",7,odd),screens_body("s",1,many),screens_body("s",99,pages()),screens_body("s",7,[])] {
+        deliver(mut d,n,item(n,"screens",bad))
+        assert d.s.link.it.cards.is_empty() && result_of(mut d).contains("invalid")
+        n += 1
+    }
+    assert whole(d.s) == before
+    beat(mut d)
+    let _ = reply(mut d,"/v1/inbox","not json")
+    assert !d.s.link.it.online && whole(d.s) == before
+}
+
+test "a proposal for the synced selection is reviewed, accepted in one step and reported" {
+    let d = desk()
+    let scope = connect(mut d)
+    let manual = shared_scope(mut d.s)
+    let edit = scope.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"").replace("\"after\":\"1\"","\"after\":\"4\"")
+    act(mut d,.Select(3))
+    act(mut d,.Tab("files"))
+    deliver(mut d,1,item(1,"proposal",edit))
+    assert d.s.link.it.cards.len() == 1 && d.s.pending_edits.it.is_empty() && d.s.tab.it == "files"
+    act(mut d,.SeeItem(1))
+    assert d.s.pending_edits.it[0].changes.len() == 2 && d.s.doc.layers[2].text == "ORBIT"
+    act(mut d,.AcceptChanges)
+    assert d.s.doc.layers[2].text == "WAVE" && d.s.past.it.len() == 1 && d.s.link.it.cards.is_empty()
+    let r = result_of(mut d)
+    assert r.contains("accepted") && r.contains("sel-1-0-") && d.s.outbox.is_empty()
+    act(mut d,.Undo)
+    assert d.s.doc.layers[2].text == "ORBIT"
+    // The selection copied by hand is still good.
+    act(mut d,.ReviewProposal(manual.replace("\"after\":\"ORBIT\"","\"after\":\"HAND\"")))
+    assert d.s.pending_edits.it.len() == 1
+    act(mut d,.AcceptChanges)
+    assert d.s.doc.layers[2].text == "HAND" && waiting(d,"/v1/result") == 0
+}
+
+test "partial, rejected and stale proposals each report what became of them" {
+    let d = desk()
+    let scope = connect(mut d)
+    let edit = scope.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"").replace("\"after\":\"1\"","\"after\":\"4\"")
+    deliver(mut d,2,"${item(1,"proposal",edit)},${item(2,"proposal",edit)}")
+    act(mut d,.DropItem(1))
+    let first = result_of(mut d)
+    assert first.contains("\"seq\":1,") && first.contains("rejected") && d.s.past.it.is_empty()
+    act(mut d,.SeeItem(2))
+    act(mut d,.ToggleChange(0))
+    act(mut d,.AcceptChanges)
+    let second = result_of(mut d)
+    assert second.contains("\"seq\":2,") && second.contains("partial")
+    // The same words again no longer fit the layer.
+    deliver(mut d,3,item(3,"proposal",edit))
+    assert d.s.link.it.cards.is_empty() && result_of(mut d).contains("stale")
+}
+
+test "a proposal goes stale while it waits and never overwrites later work" {
+    let d = desk()
+    let scope = connect(mut d)
+    let edit = scope.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"")
+    deliver(mut d,1,item(1,"proposal",edit))
+    act(mut d,.Edit("Manual"))
+    act(mut d,.TakeItem(1))
+    assert d.s.doc.layers[2].text == "Manual" && d.s.link.it.cards.is_empty() && d.s.pending_edits.it.is_empty()
+    assert result_of(mut d).contains("stale")
+    let foreign = scope.replace("\"scope\":[3]","\"scope\":[1]").replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"")
+    deliver(mut d,2,item(2,"proposal",foreign))
+    assert result_of(mut d).contains("invalid")
+}
+
+test "a proposal for another board goes to that board" {
+    let d = desk()
+    let scope = connect(mut d)
+    let edit = scope.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"")
+    act(mut d,.NewBoard(false))
+    deliver(mut d,1,item(1,"proposal",edit))
+    assert d.s.active == 2 && d.s.link.it.cards.len() == 1
+    act(mut d,.TakeItem(1))
+    assert d.s.active == 1 && d.s.doc.layers[2].text == "WAVE" && result_of(mut d).contains("accepted")
+}
+
+test "screens wait for the person, then arrive beside later work with new ids in one undo step" {
+    let d = desk()
+    let _ = connect(mut d)
+    let before = whole(d.s)
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",3,pages())))
+    act(mut d,.SeeItem(1))
+    assert d.s.link.it.peek == 1 && whole(d.s) == before && d.s.past.it.is_empty() && nodes(d.s) > 10
+    act(mut d,.CloseItem)
+    act(mut d,.NewBoard(false))
+    act(mut d,.Edit("later"))
+    let work = whole(d.s)
+    let steps = d.s.past.it.len()
+    act(mut d,.TakeItem(1))
+    assert d.s.others.len() == 3 && d.s.past.it.len() == steps+1 && d.s.link.it.cards.is_empty()
+    // Page 7 became 3 and page 3 became 4: the links and the start followed.
+    assert d.s.active == 4 && d.s.start_id == 4 && d.s.doc.name == "完成" && d.s.doc.layers[0].target == 3
+    for f in d.s.others { if f.id == 3 { assert f.board.name == "首页" && f.board.layers[0].target == 4 && f.x > 480 } }
+    assert app.delivery_error(d.s).is_empty()
+    let r = result_of(mut d)
+    assert r.contains("scr-1") && r.contains("accepted")
+    act(mut d,.Undo)
+    assert d.s.others.len() == 1 && d.s.active == 2 && work.contains("\"active\":2")
+    deliver(mut d,2,item(2,"screens",screens_body("scr-1",3,pages())))
+    // Undone, it is offered again, out of the way, and only once.
+    assert d.s.link.it.cards.len() == 1 && app.asides(d.s) == 1
+    act(mut d,.Redo)
+    assert d.s.link.it.cards.is_empty() && d.s.others.len() == 3
+}
+
+test "rejected screens change nothing and a candidate never lands under another job" {
+    let d = desk()
+    let _ = connect(mut d)
+    let before = whole(d.s)
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    act(mut d,.Generate)
+    act(mut d,.TakeItem(1))
+    assert whole(d.s) == before && d.s.link.it.cards.len() == 1
+    act(mut d,.Device(.No { name:"local-design",why:.Offline }))
+    act(mut d,.SeeItem(1))
+    act(mut d,.DropItem(1))
+    assert whole(d.s) == before && d.s.link.it.peek == 0 && result_of(mut d).contains("rejected")
+}
+
+test "too many candidates are turned away with a reason" {
+    let d = desk()
+    let _ = connect(mut d)
+    for i in 1..14 { deliver(mut d,i,item(i,"screens",screens_body("scr-$i",7,pages()))) }
+    assert d.s.link.it.cards.len() == 12
+    let r = result_of(mut d)
+    assert r.contains("scr-13") && r.contains("rejected")
+}
+
+test "results survive a lost connection and a restart, and open candidates come back" {
+    let d = desk()
+    let _ = connect(mut d)
+    deliver(mut d,2,"${item(1,"screens",screens_body("scr-1",7,pages()))},${item(2,"screens",screens_body("scr-2",7,pages()))}")
+    act(mut d,.DropItem(2))
+    lose(mut d,"/v1/result")
+    assert !d.s.link.it.online && d.s.outbox.len() == 1
+    let saved = std.json.encode<app.State>(d.s)
+    let next = Desk { s:fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new(),calls:[],waits:[] }
+    assert next.s.link.it.cards.is_empty() && next.s.outbox.len() == 1
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut next.s,fast.Start { restored:true },mut fx)
+    hear(mut next,move fx)
+    let _ = reply(mut next,"/v1/state",HELLO.replace("\"seq\":0","\"seq\":2"))
+    assert result_of(mut next).contains("scr-2")
+    let _ = reply(mut next,"/v1/sync",DONE)
+    deliver(mut next,2,"${item(1,"screens",screens_body("scr-1",7,pages()))},${item(2,"screens",screens_body("scr-2",7,pages()))}")
+    assert next.s.link.it.cards.len() == 1 && next.s.link.it.cards[0].id == "scr-1"
+}
+
+test "another folder behind the bridge starts afresh" {
+    let d = desk()
+    let _ = connect(mut d)
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    beat(mut d)
+    lose(mut d,"/v1/inbox")
+    beat(mut d)
+    let _ = reply(mut d,"/v1/state","{\"api\":1,\"workspace\":\"other\",\"agent\":\"\",\"seq\":90,\"busy\":false}")
+    assert d.s.link.it.cards.is_empty() && d.s.link.it.cursor == 40 && d.s.link.it.agent.is_empty()
+    // An answer from the old folder arrives late.
+    beat(mut d)
+    let _ = reply(mut d,"/v1/sync",DONE)
+    for _ in 0..9 { beat(mut d) }
+    let _ = reply(mut d,"/v1/state",HELLO)
+    assert d.s.link.it.cursor == 0
+    let _ = reply(mut d,"/v1/inbox","{\"seq\":91,\"items\":[${item(91,"screens",screens_body("scr-9",7,pages()))}]}")
+    assert d.s.link.it.cards.is_empty() && d.s.link.it.cursor == 0
+    let later = desk()
+    let _ = reply(mut later,"/v1/state","{\"api\":2,\"workspace\":\"w\"}")
+    assert !later.s.link.it.online && later.s.link.it.trouble.contains("版本")
+}
+
+test "a server that can't work says why, until it can" {
+    let d = desk()
+    let _ = reply(mut d,"/v1/state","{\"api\":1,\"trouble\":\"需要 Python 3.9\"}")
+    assert !d.s.link.it.online && d.s.link.it.trouble == "需要 Python 3.9"
+    beat(mut d)
+    let _ = reply(mut d,"/v1/state",HELLO)
+    assert d.s.link.it.online && d.s.link.it.trouble.is_empty()
+}
+
+fn hello(folder:str,seq:u64) -> str { "{\"api\":1,\"workspace\":\"w\",\"folder\":\"$folder\",\"agent\":\"codex\",\"seq\":$seq,\"busy\":false}" }
+
+// The bridge went away and came back, perhaps for another folder.
+fn rejoin(mut d:Desk,folder:str,seq:u64) {
+    if waiting(d,"/v1/inbox") == 0 { beat(mut d) }
+    if waiting(d,"/v1/state") > 0 { lose(mut d,"/v1/state") }
+    lose(mut d,"/v1/inbox")
+    d.calls.clear()
+    beat(mut d)
+    let _ = reply(mut d,"/v1/state",hello(folder,seq))
+}
+
+test "two folders of the same name are two inboxes" {
+    let d = desk()
+    let _ = reply(mut d,"/v1/state",hello("aaa",0))
+    let _ = reply(mut d,"/v1/sync",DONE)
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    act(mut d,.DropItem(1))
+    assert result_of(mut d).contains("scr-1")
+    rejoin(mut d,"bbb",1)
+    assert d.s.link.it.cards.is_empty() && d.s.link.it.cursor == 0
+    deliver(mut d,1,item(1,"screens",screens_body("scr-2",7,pages())))
+    assert d.s.link.it.cards.len() == 1 && d.s.link.it.cards[0].id == "scr-2"
+}
+
+test "going to another folder and back repeats nothing and loses no verdict" {
+    let d = desk()
+    let _ = reply(mut d,"/v1/state",hello("aaa",0))
+    let c = reply(mut d,"/v1/sync",DONE)
+    let sent = std.json.decode<Sent>(c.body) catch { _ => Sent { project:"",selection:"" } }
+    let edit = item(1,"proposal",sent.selection.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\""))
+    deliver(mut d,1,edit)
+    act(mut d,.TakeItem(1))
+    assert result_of(mut d).contains("accepted")
+    deliver(mut d,3,"${item(2,"screens",screens_body("scr-2",7,pages()))},${item(3,"screens",screens_body("scr-3",7,pages()))}")
+    act(mut d,.DropItem(3))
+    // The verdict on 3 is still on its way when the bridge moves to another folder.
+    let late = take_call(mut d,"/v1/result")
+    assert late.body.contains("scr-3")
+    rejoin(mut d,"bbb",1)
+    assert d.s.outbox.is_empty() && waiting(d,"/v1/result") == 0
+    let _ = reply(mut d,"/v1/sync",DONE)
+    deliver(mut d,1,item(1,"screens",screens_body("other",7,pages())))
+    act(mut d,.DropItem(1))
+    act(mut d,.Device(.Http { id:late.id.clone(),status:200,body:std.bytes.of_str(DONE) }))
+    assert d.s.outbox.len() == 1 && d.s.outbox[0].id == "other"
+    let saved = std.json.encode<app.State>(d.s)
+    let next = Desk { s:fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new(),calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut next.s,fast.Start { restored:true },mut fx)
+    hear(mut next,move fx)
+    let _ = reply(mut next,"/v1/state",hello("aaa",3))
+    let r = result_of(mut next)
+    assert r.contains("scr-3") && r.contains("rejected") && next.s.outbox.is_empty()
+    let _ = reply(mut next,"/v1/sync",DONE)
+    deliver(mut next,3,"$edit,${item(2,"screens",screens_body("scr-2",7,pages()))},${item(3,"screens",screens_body("scr-3",7,pages()))}")
+    assert next.s.link.it.cards.len() == 1 && next.s.link.it.cards[0].id == "scr-2" && next.s.outbox.is_empty()
+    rejoin(mut next,"bbb",1)
+    assert result_of(mut next).contains("other")
+}
+
+test "only so many folders are remembered" {
+    let d = desk()
+    let _ = reply(mut d,"/v1/state",hello("f0",0))
+    for i in 1..30 { rejoin(mut d,"f$i",0) }
+    assert d.s.inbox_home == "#f29"
+    assert d.s.inbox_else.len() == 8
+    assert d.s.inbox_else[7].home == "#f28"
+}
+
+test "screens made for one project are not added to another, also after a restart" {
+    let d = desk()
+    let _ = connect(mut d)
+    let other = whole(d.s).replace("\"project\":\"${d.s.project}\"","\"project\":\"bc-other\"")
+    deliver(mut d,2,"${item(1,"screens",screens_body("scr-1",7,pages()))},${item(2,"screens",screens_body("scr-2",7,pages()))}")
+    act(mut d,.LoadProject(other))
+    assert d.s.project == "bc-other"
+    let before = whole(d.s)
+    act(mut d,.TakeItem(1))
+    assert whole(d.s) == before && d.s.link.it.cards.len() == 1 && d.s.note.it.contains("另一个项目")
+    let r = result_of(mut d)
+    assert r.contains("scr-1") && r.contains("stale") && r.contains("另一个项目")
+    let saved = std.json.encode<app.State>(d.s)
+    let next = Desk { s:fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new(),calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut next.s,fast.Start { restored:true },mut fx)
+    hear(mut next,move fx)
+    let _ = reply(mut next,"/v1/state",HELLO.replace("\"seq\":0","\"seq\":2"))
+    let _ = reply(mut next,"/v1/sync",DONE)
+    deliver(mut next,2,item(2,"screens",screens_body("scr-2",7,pages())))
+    act(mut next,.TakeItem(2))
+    assert whole(next.s) == before && result_of(mut next).contains("stale")
+}
+
+test "naming a project by exporting it does not make its candidates foreign" {
+    let d = desk()
+    d.s.project = "local"
+    let _ = connect(mut d)
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    act(mut d,.Identity(77,false))
+    assert d.s.project == "bc-77"
+    act(mut d,.TakeItem(1))
+    assert d.s.others.len() == 2 && result_of(mut d).contains("accepted")
+}
+
+test "a sync that fails says why, keeps the inbox going and is tried again only after a change or a while" {
+    for lost in [false,true] {
+        let d = desk()
+        let _ = reply(mut d,"/v1/state",HELLO)
+        if lost { lose(mut d,"/v1/sync") } else {
+            let c = take_call(mut d,"/v1/sync")
+            act(mut d,.Device(.Http { id:c.id.clone(),status:500,body:std.bytes.of_str("{\"ok\":false,\"error\":\"磁盘已满\"}") }))
+        }
+        assert d.s.link.it.online && d.s.link.it.trouble.contains(if lost { "同步" } else { "磁盘已满" })
+        for i in 0..5 {
+            beat(mut d)
+            assert waiting(d,"/v1/sync") == 0 && waiting(d,"/v1/inbox") == 1
+            let _ = reply(mut d,"/v1/inbox",NOTHING)
+        }
+        let waited:u64 = 5
+        while waiting(d,"/v1/sync") == 0 && waited < 60 {
+            beat(mut d)
+            waited += 1
+            if waiting(d,"/v1/state") > 0 { let _ = reply(mut d,"/v1/state",HELLO) }
+            let _ = reply(mut d,"/v1/inbox",NOTHING)
+        }
+        assert waited >= 10 && waited < 60
+        lose(mut d,"/v1/sync")
+        act(mut d,.Edit("改了"))
+        beat(mut d)
+        beat(mut d)
+        assert waiting(d,"/v1/sync") == 1
+        let _ = reply(mut d,"/v1/sync",DONE)
+        assert d.s.link.it.trouble.is_empty() && d.s.link.it.online
+    }
+}
+
+test "words waiting for a sync that fails are given back" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Edit("改了"))
+    act(mut d,.Say("醒目一点"))
+    act(mut d,.SendChat)
+    lose(mut d,"/v1/sync")
+    assert d.s.link.it.online && d.s.link.it.text == "醒目一点" && waiting(d,"/v1/chat") == 0 && !d.s.note.it.is_empty()
+}

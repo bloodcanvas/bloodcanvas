@@ -1,0 +1,253 @@
+namespace engine
+
+// Turns outlines and connectors into path data, so that a renderer only has to know paths.
+
+/// How far the points of a hexagon or slant come in.
+priv fn notch(w: f64, h: f64) -> f64 { std.f64.min(h / 2.0, w / 4.0) }
+
+/// Half the height of a cylinder's lid.
+priv fn cap(h: f64) -> f64 { std.f64.min(h / 6.0, 12.0) }
+
+/// A number for path data. Hundredths of a px are enough.
+priv fn num(v: f64) -> str {
+    let n = std.f64.round(v * 100.0).to_i64()
+    let whole = std.num.max(n, -n)
+    let out = if n < 0 { "-${whole / 100}" } else { "${whole / 100}" }
+    let rest = whole % 100
+    if rest > 0 { out.push(if rest < 10 { ".0$rest" } else if rest % 10 == 0 { ".${rest / 10}" } else { ".$rest" }) }
+    out
+}
+
+priv fn draw(mut out: str, points: [Point], closed: bool) {
+    for i in 0..points.len() {
+        out.push(if i == 0 { "M" } else { "L" })
+        out.push(num(points[i].x))
+        out.push(" ")
+        out.push(num(points[i].y))
+    }
+    if closed { out.push("Z") }
+}
+
+/// The path of an outline other than `Box`.
+priv fn outline_path(o: Outline, w: f64, h: f64) -> str {
+    let k = notch(w, h)
+    let out = ""
+    match o {
+        .Box => draw(mut out, [Point {}, Point { x: w }, Point { x: w, y: h }, Point { y: h }], true)
+        .Diamond => draw(mut out, [Point { x: w / 2.0 }, Point { x: w, y: h / 2.0 }, Point { x: w / 2.0, y: h }, Point { y: h / 2.0 }], true)
+        .Hexagon => draw(mut out, [Point { x: k }, Point { x: w - k }, Point { x: w, y: h / 2.0 }, Point { x: w - k, y: h }, Point { x: k, y: h }, Point { y: h / 2.0 }], true)
+        .Slant => draw(mut out, [Point { x: k }, Point { x: w }, Point { x: w - k, y: h }, Point { y: h }], true)
+        .Module => {
+            draw(mut out, [Point {}, Point { x: w }, Point { x: w, y: h }, Point { y: h }], true)
+            let in_ = std.f64.min(8.0, w / 4.0)
+            draw(mut out, [Point { x: in_ }, Point { x: in_, y: h }], false)
+            draw(mut out, [Point { x: w - in_ }, Point { x: w - in_, y: h }], false)
+        }
+        .Cylinder => {
+            // 0.5523 of the radius makes a cubic curve a quarter circle.
+            let c = cap(h)
+            let bulge = c * 0.5523
+            let half = w / 2.0
+            let reach = half * 0.5523
+            let (x0, x1, x2, x3, x4) = (num(0.0), num(half - reach), num(half), num(half + reach), num(w))
+            out.push("M$x0 ${num(c)}C$x0 ${num(c - bulge)} $x1 0 $x2 0C$x3 0 $x4 ${num(c - bulge)} $x4 ${num(c)}")
+            out.push("L$x4 ${num(h - c)}C$x4 ${num(h - c + bulge)} $x3 ${num(h)} $x2 ${num(h)}")
+            out.push("C$x1 ${num(h)} $x0 ${num(h - c + bulge)} $x0 ${num(h - c)}Z")
+            out.push("M$x0 ${num(c)}C$x0 ${num(c + bulge)} $x1 ${num(c * 2.0)} $x2 ${num(c * 2.0)}")
+            out.push("C$x3 ${num(c * 2.0)} $x4 ${num(c + bulge)} $x4 ${num(c)}")
+        }
+    }
+    out
+}
+
+/// The strokes and the filled parts of a connector.
+priv struct Ink { stroke: str, fill: str }
+
+priv fn ink(l: Line, w: Wire, width: f64) -> Ink {
+    let out = Ink { stroke: "", fill: "" }
+    let n = l.points.len()
+    let scale = 1.0 + std.f64.max(width - 1.5, 0.0) * 0.25
+    let start = mark(mut out, w.tail, l.points[0], l.points[1], scale)
+    let end = mark(mut out, w.head, l.points[n - 1], l.points[n - 2], scale)
+    let total = length(l.points)
+    let line = if w.route is .Orthogonal { soften(l.points) } else { l.points.clone() }
+    let pieces: Vec<Vec<Point>> = [line]
+    // Softened corners make the line a little shorter, so cut each end from its own side.
+    if total > start.0 + end.0 {
+        pieces = cut_start(move pieces, start.0)
+        pieces = turned(cut_start(turned(move pieces), end.0))
+    }
+    if start.1 > start.0 { pieces = hole(move pieces, l.points[0], l.points[1], start) }
+    if end.1 > end.0 { pieces = hole(move pieces, l.points[n - 1], l.points[n - 2], end) }
+    if w.label is .On && l.label.w > 0.0 { pieces = around(move pieces, Rect { x: l.label.x - 4.0, y: l.label.y - 1.0, w: l.label.w + 8.0, h: l.label.h + 2.0 }) }
+    if w.dashed { pieces = dashes(move pieces, total) }
+    for p in pieces { draw(mut out.stroke, p.view_of(), false) }
+    out
+}
+
+/// A mark's own coordinates: `far` px back along the line and `side` px beside it.
+@derive(Copy) priv struct Aim { tip: Point, back: Point, scale: f64 }
+
+priv fn Aim.at(a: Aim, far: f64, side: f64) -> Point {
+    Point { x: a.tip.x + (a.back.x * far - a.back.y * side) * a.scale, y: a.tip.y + (a.back.y * far + a.back.x * side) * a.scale }
+}
+
+/// Draws the mark at `tip`. Tells how much of the line's end to leave out: up to the first number,
+/// and if the second is greater, a gap of 8 px that ends there.
+priv fn mark(mut out: Ink, head: Head, tip: Point, before: Point, scale: f64) -> (f64, f64) {
+    let d = dist(tip, before)
+    let back = if d > 0.0 { Point { x: (before.x - tip.x) / d, y: (before.y - tip.y) / d } } else { Point { x: -1.0 } }
+    let aim = Aim { tip, back, scale }
+    match head {
+        .Nothing => (0.0, 0.0)
+        .Arrow => { draw(mut out.stroke, [aim.at(9.0, 4.5), tip, aim.at(9.0, -4.5)], false); (0.0, 0.0) }
+        .Triangle => { draw(mut out.fill, [aim.at(10.0, 4.5), tip, aim.at(10.0, -4.5)], true); (9.0 * scale, 0.0) }
+        .Cross => {
+            draw(mut out.stroke, [aim.at(3.0, 4.5), aim.at(12.0, -4.5)], false)
+            draw(mut out.stroke, [aim.at(3.0, -4.5), aim.at(12.0, 4.5)], false)
+            (0.0, 0.0)
+        }
+        .Circle => { ring(mut out.stroke, aim.at(4.0, 0.0), 4.0 * scale); (8.0 * scale, 0.0) }
+        .One => {
+            draw(mut out.stroke, [aim.at(8.0, 6.0), aim.at(8.0, -6.0)], false)
+            draw(mut out.stroke, [aim.at(13.0, 6.0), aim.at(13.0, -6.0)], false)
+            (0.0, 0.0)
+        }
+        .ZeroOne => {
+            draw(mut out.stroke, [aim.at(8.0, 6.0), aim.at(8.0, -6.0)], false)
+            ring(mut out.stroke, aim.at(17.0, 0.0), 4.0 * scale)
+            (0.0, 21.0 * scale)
+        }
+        .Many => {
+            draw(mut out.stroke, [aim.at(0.0, 6.0), aim.at(12.0, 0.0), aim.at(0.0, -6.0)], false)
+            draw(mut out.stroke, [aim.at(16.0, 6.0), aim.at(16.0, -6.0)], false)
+            (0.0, 0.0)
+        }
+        .ZeroMany => {
+            draw(mut out.stroke, [aim.at(0.0, 6.0), aim.at(12.0, 0.0), aim.at(0.0, -6.0)], false)
+            ring(mut out.stroke, aim.at(17.0, 0.0), 4.0 * scale)
+            (0.0, 21.0 * scale)
+        }
+    }
+}
+
+priv fn ring(mut out: str, c: Point, r: f64) {
+    let points: Vec<Point> = []
+    for i in 0..16 {
+        let (sin, cos) = std.f64.sin_cos(i.to_f64() * std.f64.PI / 8.0)
+        points.push(Point { x: c.x + cos * r, y: c.y + sin * r })
+    }
+    draw(mut out, points.view_of(), true)
+}
+
+/// Rounds each corner a little.
+priv fn soften(points: Vec<Point>) -> Vec<Point> {
+    let out: Vec<Point> = [points[0]]
+    for i in 1..points.len() - 1 {
+        let p = points[i]
+        let a = dist(points[i - 1], p)
+        let b = dist(p, points[i + 1])
+        let r = std.f64.min(6.0, std.f64.min(a, b) / 2.0)
+        if r <= 0.0 { continue }
+        let from = between(p, points[i - 1], r / a)
+        let to = between(p, points[i + 1], r / b)
+        for k in 0..=4u64 {
+            let t = k.to_f64() / 4.0
+            out.push(between(between(from, p, t), between(p, to, t), t))
+        }
+    }
+    out.push(points[points.len() - 1])
+    out
+}
+
+/// Drops the first `far` px of the first piece.
+priv fn cut_start(move pieces: Vec<Vec<Point>>, far: f64) -> Vec<Vec<Point>> {
+    if far <= 0.0 || pieces.is_empty() { return pieces }
+    let left = far
+    let kept: Vec<Point> = []
+    let line = std.mem.take(mut pieces[0])
+    for i in 1..line.len() {
+        let d = dist(line[i - 1], line[i])
+        if kept.is_empty() {
+            if left >= d { left -= d; continue }
+            kept.push(between(line[i - 1], line[i], left / d))
+        }
+        kept.push(line[i])
+    }
+    pieces[0] = move kept
+    pieces
+}
+
+priv fn turned(move pieces: Vec<Vec<Point>>) -> Vec<Vec<Point>> {
+    for p in mut pieces { p.reverse() }
+    pieces.reverse()
+    pieces
+}
+
+/// Leaves out what a ring near an end covers.
+priv fn hole(move pieces: Vec<Vec<Point>>, tip: Point, before: Point, gap: (f64, f64)) -> Vec<Vec<Point>> {
+    let d = dist(tip, before)
+    if d <= 0.0 { return pieces }
+    let c = between(tip, before, (gap.1 * 17.0 / 21.0) / d)
+    let r = gap.1 * 4.0 / 21.0
+    around(move pieces, Rect { x: c.x - r, y: c.y - r, w: r * 2.0, h: r * 2.0 })
+}
+
+/// The parts of the pieces outside a box.
+priv fn around(move pieces: Vec<Vec<Point>>, box: Rect) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    for line in pieces {
+        let now: Vec<Point> = []
+        for i in 1..line.len() {
+            let a = line[i - 1]
+            let b = line[i]
+            // The part of a..b inside the box runs from t0 to t1.
+            let t0: f64 = 0.0
+            let t1: f64 = 1.0
+            for axis in 0..2u64 {
+                let (p, d, lo, hi) = if axis == 0 { (a.x, b.x - a.x, box.x, box.right()) } else { (a.y, b.y - a.y, box.y, box.bottom()) }
+                if d == 0.0 {
+                    if p <= lo || p >= hi { t0 = 2.0 }
+                    continue
+                }
+                let u = (lo - p) / d
+                let v = (hi - p) / d
+                t0 = std.f64.max(t0, std.f64.min(u, v))
+                t1 = std.f64.min(t1, std.f64.max(u, v))
+            }
+            if now.is_empty() { now.push(a) }
+            if t0 >= t1 { now.push(b); continue }
+            if t0 > 0.0 { now.push(between(a, b, t0)) }
+            if now.len() > 1 { out.push(std.mem.take(mut now)) } else { now.clear() }
+            if t1 < 1.0 { now.push(between(a, b, t1)); now.push(b) }
+        }
+        if now.len() > 1 { out.push(move now) }
+    }
+    out
+}
+
+/// 6 px on and 4 px off, or longer where a very long line would need thousands.
+priv fn dashes(move pieces: Vec<Vec<Point>>, total: f64) -> Vec<Vec<Point>> {
+    let step = std.f64.max(10.0, total / 1000.0)
+    let out: Vec<Vec<Point>> = []
+    for line in pieces {
+        let on = true
+        let left = step * 0.6
+        let now: Vec<Point> = if line.is_empty() { [] } else { [line[0]] }
+        for i in 1..line.len() {
+            let at = line[i - 1]
+            let d = dist(at, line[i])
+            while d > left {
+                at = between(at, line[i], left / d)
+                d -= left
+                if on { now.push(at); out.push(std.mem.take(mut now)) } else { now = [at] }
+                on = !on
+                left = step * (if on { 0.6 } else { 0.4 })
+            }
+            left -= d
+            if on { now.push(line[i]) }
+        }
+        if on && now.len() > 1 { out.push(move now) }
+    }
+    out
+}

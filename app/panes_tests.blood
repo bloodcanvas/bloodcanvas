@@ -1,0 +1,127 @@
+namespace app.tests
+
+fn part_of(name:str) -> ui.Id { ui.key("studio").child("desk").child("stage").child(name) }
+
+fn shut(mut p:Pane) { input_of(mut p,.Key { key:.Char { ch:92 },mods:ui.Mods { cmd:true } }) }
+
+fn found_at(p:Pane,id:ui.Id) -> ui.Rect { p.w.rect_of(id) ?? ui.Rect.new(0.0,0.0,0.0,0.0) }
+
+fn panes_id() -> ui.Id { part_of("right-place").child("panes") }
+
+fn rest_all(mut p:Pane) { for n in 1..40u64 { input_of(mut p,.Tick { now_ns:n*16000000 }) } }
+
+test "layers, properties and changes are panes at the right that a button in the bar above opens and closes" {
+    let p = sample_pane()
+    let bar = part_of("top").child("card").child("bar")
+    let canvas = on_stage(mut p)
+    assert found_at(p,panes_id()).w == 0.0
+    press_id(mut p,bar.child("layers"))
+    rest_all(mut p)
+    let a = found_at(p,panes_id().child("layers"))
+    assert a.x+a.w == 1280.0 && a.y == 45.0 && a.h == 775.0 && a.w == 263.0
+    press_id(mut p,bar.child("props"))
+    rest_all(mut p)
+    let b = found_at(p,panes_id().child("place"))
+    let c = found_at(p,panes_id().child("layers"))
+    assert c.h < 775.0 && b.y == c.y+c.h && b.y+b.h == 820.0
+    press_id(mut p,bar.child("log"))
+    rest_all(mut p)
+    assert app.pane_width(p.s,1280.0) == 324.0 && found_at(p,panes_id().child("log")).h > 100.0
+    // The canvas does not move under them.
+    assert on_stage(mut p).w == canvas.w && on_stage(mut p).x == canvas.x
+    for name in ["layers","props","log"] { press_id(mut p,bar.child(name)) }
+    assert app.pane_width(p.s,1280.0) == 0.0
+}
+
+test "the command key with a backslash closes the last pane, then hides everything else" {
+    let p = sample_pane()
+    tell(mut p,.Ui(.Props(true)))
+    tell(mut p,.Log(.Open(true)))
+    tell(mut p,.Ui(.Layers(true)))
+    shut(mut p)
+    assert !p.s.shell.it.layers && p.s.shell.it.props && p.s.log_view.it.open
+    tell(mut p,.Tab("files"))
+    shut(mut p)
+    assert !p.s.shell.it.bare
+    for _ in 0..3 { if app.pane_width(p.s,1280.0) > 0.0 { shut(mut p) } }
+    assert app.pane_width(p.s,1280.0) == 0.0 && p.s.tab.it.is_empty() && !p.s.shell.it.bare
+    shut(mut p)
+    assert p.s.shell.it.bare
+    shut(mut p)
+    assert !p.s.shell.it.bare
+}
+
+test "the edges of the panes are dragged, keep room for the canvas and are remembered" {
+    let r = Rig { p:sample_pane(),t:1000000000 }
+    tell(mut r.p,.Ui(.Layers(true)))
+    tell(mut r.p,.Ui(.Props(true)))
+    let edge = found_at(r.p,part_of("pane-edge").child("grip"))
+    pull(mut r,(edge.x+3.0,500.0),(edge.x-57.0,500.0),0)
+    assert app.pane_width(r.p.s,1280.0) == 324.0
+    let cut = found_at(r.p,part_of("pane-split").child("grip"))
+    pull(mut r,(cut.x+60.0,cut.y+3.0),(cut.x+60.0,cut.y+80.6),0)
+    assert r.p.s.split > 0.54 && r.p.s.split < 0.56
+    let kept = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(r.p.s))) ?? app.State.new()
+    assert kept.right == 324.0 && kept.split == r.p.s.split
+    let wide = found_at(r.p,part_of("pane-edge").child("grip"))
+    pull(mut r,(wide.x+3.0,500.0),(200.0,500.0),0)
+    assert app.pane_width(r.p.s,1280.0) == 460.0 && 1280.0-341.0-app.pane_width(r.p.s,1280.0) >= 300.0
+    assert app.pane_width(r.p.s,900.0) == 259.0
+}
+
+test "with the conversation folded the bar above has the title, the menu and the way back" {
+    let p = sample_pane()
+    tell(mut p,.Ui(.Folded(true)))
+    let bar = part_of("top").child("card").child("bar")
+    press_id(mut p,bar.child("menu"))
+    assert p.s.shell.it.menu == "main"
+    tell(mut p,.Ui(.CloseMenu))
+    assert found_at(p,bar.child("name").child("input")).w >= 80.0
+    press_id(mut p,bar.child("open"))
+    assert !p.s.shell.it.folded && found_at(p,bar.child("name")).w == 0.0
+}
+
+test "a window of 900 has the conversation beside the canvas" {
+    let s = sample_pane().s.clone()
+    let p = Pane { s,w:ui.Scene.open<app.Msg>(4096,900.0,700.0) }
+    present(mut p)
+    tell(mut p,.Ui(.Props(true)))
+    rest_all(mut p)
+    let bar = found_at(p,part_of("top").child("card"))
+    let panes = found_at(p,panes_id())
+    assert bar.x == 341.0 && bar.w == 559.0 && panes.x+panes.w == 900.0 && panes.x-341.0 >= 299.0
+    assert small_ones(p) == ""
+}
+
+test "in a window of 900 every pane leaves the tools and the bar beside a selection whole" {
+    let p = sample_pane()
+    p.w = ui.Scene.open<app.Msg>(4096,900.0,720.0)
+    tell(mut p,.Select(layer_with(p.s,"滨江公园北门集合")))
+    for name in ["layers","log"] {
+        tell(mut p,if name == "layers" { .Ui(.Layers(true)) } else { .Log(.Open(true)) })
+        rest_all(mut p)
+        let edge = found_at(p,panes_id()).x
+        for bar in ["tools","quick"] {
+            let r = found_at(p,part_of(bar).child("bar"))
+            assert r.w > 0.0 && r.x >= 341.0 && r.x+r.w <= edge
+        }
+        for part in ["say","send","more"] { assert found_at(p,part_of("quick").child("bar").child(part)).w > 24.0 }
+        assert found_at(p,part_of("quick").child("bar").child("say")).w >= 80.0
+    }
+}
+
+test "a project keeps a long name, and one that is too long is shortened and says so" {
+    let p = sample_pane()
+    let long = "北京城市夜跑报名与线下活动管理平台第二期移动端改版设计稿"
+    tell(mut p,.Ui(.Type("title",long.clone())))
+    tell(mut p,.Ui(.Enter("title")))
+    assert p.s.title == long && p.s.note.it.is_empty()
+    tell(mut p,.Ui(.Type("title","$long$long$long".clone())))
+    tell(mut p,.Ui(.Enter("title")))
+    assert p.s.title.starts_with(long) && p.s.title.ends_with("…") && p.s.title.len() <= 203
+    assert p.s.note.it.contains("名称太长")
+    // A name from a table or a text of several lines becomes one line.
+    tell(mut p,.Ui(.Type("title","夜跑\n报名\t二期")))
+    tell(mut p,.Ui(.Enter("title")))
+    assert p.s.title == "夜跑 报名 二期"
+}

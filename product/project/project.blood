@@ -1,0 +1,74 @@
+namespace project
+
+pub const SCHEMA: u64 = 2
+
+/// A remark on a frame. `frame` or `node` may name something that is gone; the comment then keeps its place.
+@derive(Eq, Show, std.Json) @std.Json(deny_unknown_fields) pub struct Comment {
+    pub id: str
+    pub frame: engine.NodeId
+    /// The node it is about, or `.None` for the frame as a whole.
+    pub node: Option<engine.NodeId>
+    /// From the frame's top left.
+    pub x: f64
+    pub y: f64
+    pub text: str
+    pub done: bool
+}
+
+pub struct Project {
+    pub id: str
+    /// The top-level node the prototype starts at.
+    pub start: engine.NodeId
+    pub comments: Vec<Comment>
+    pub scene: engine.Scene
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields) priv struct File {
+    schema: u64
+    id: str
+    start: engine.NodeId
+    next_id: engine.NodeId
+    comments: Vec<Comment>
+    nodes: Vec<engine.Entry>
+}
+
+/// Why a file can't be opened.
+@derive(Eq, Show) pub enum Error {
+    /// Not JSON of the expected shape. `at` is the byte where reading stopped.
+    Malformed { at: u64, why: str }
+    WrongSchema { schema: u64 }
+    /// More than 16 MiB, 1000 boards or 256 layers on one board: the first editor never opened such a project.
+    TooLarge
+    /// The shape is right but the named value isn't.
+    Bad { field: str }
+    /// The nodes don't form a scene.
+    Refused(engine.Refusal)
+}
+
+priv fn malformed(b: std.json.Bad) -> Error { .Malformed { at: b.at, why: b.format() } }
+
+/// The project as JSON, schema 2. Equal projects give equal text.
+pub fn Project.encode(p: Project) -> str {
+    std.json.encode<File>(File {
+        schema: SCHEMA, id: p.id.clone(), start: p.start, next_id: p.scene.next_id()
+        comments: p.comments.clone(), nodes: p.scene.entries()
+    })
+}
+
+/// Opens a schema 2 file. `migrate` opens schema 1.
+pub fn Project.decode(text: str) -> Project fails { Error } {
+    check_schema(text, SCHEMA)?
+    let f = std.json.decode<File>(text) catch { b => fail malformed(b) }
+    let File { schema: _, id, start, next_id, comments, nodes } = move f
+    if id.is_empty() { fail .Bad { field: "id" } }
+    let scene = engine.Scene.from_entries(move nodes) catch { r => fail .Refused(r) }
+    scene.skip_ids(next_id) catch { _ => fail .Bad { field: "next_id" } }
+    if scene.parent(start) != .Some(engine.NodeId.canvas()) { fail .Bad { field: "start" } }
+    Project { id: move id, start, comments: move comments, scene: move scene }
+}
+
+/// Reads only the version, so that a file of another one is called that and not malformed.
+priv fn check_schema(text: str, want: u64) fails { Error } {
+    let head = std.json.decode<Head>(text) catch { b => fail malformed(b) }
+    if head.schema != want { fail .WrongSchema { schema: head.schema } }
+}

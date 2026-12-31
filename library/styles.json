@@ -1,0 +1,13 @@
+{
+  "title": "风格", "note": "用户在输入框里能选的风格。颜色全部取自 from 指明的官方样式或模板；app/looks.blood 里有同一张表，由 check.py 核对。",
+  "styles": [
+    {"id": "plain", "name": "素净", "say": "白底墨字，一个深绿主色", "from": "style.json", "colors": {"background": "#FFFFFF", "card": "#F3F4F1", "text": "#1B1D22", "muted": "#5D636B", "line": "#E5E7E2", "main": "#17614F", "accent": "#FBEBC2"}},
+    {"id": "night", "name": "夜色", "say": "近黑底，薄荷绿点亮重点", "from": "style.json", "colors": {"background": "#14171A", "card": "#21272A", "text": "#F5F6F4", "muted": "#A6AFB2", "line": "#4A5257", "main": "#7FD0B6", "accent": "#F0C96B"}},
+    {"id": "court", "name": "球场绿", "say": "深绿配亮绿，运动感", "from": "mobile-booking", "colors": {"background": "#FFFFFF", "card": "#EFF3F0", "text": "#13221C", "muted": "#586860", "line": "#DFE6E1", "main": "#0F5B47", "accent": "#D6EE76"}},
+    {"id": "amber", "name": "暖夜", "say": "深蓝黑底，琥珀色主按钮", "from": "mobile-settings", "colors": {"background": "#12141D", "card": "#1E2230", "text": "#F6F3EC", "muted": "#A7ADC0", "line": "#454B60", "main": "#F0B770", "accent": "#8FD6A8"}},
+    {"id": "clay", "name": "陶土", "say": "米白、陶土和灰绿", "from": "mobile-shop", "colors": {"background": "#FFFDF8", "card": "#F4ECE2", "text": "#2B211B", "muted": "#75665A", "line": "#E9DED1", "main": "#B24C2C", "accent": "#48685F"}},
+    {"id": "book", "name": "书卷", "say": "纸张底色，一个酒红主色", "from": "mobile-sign-in", "colors": {"background": "#FBF6EE", "card": "#FFFFFF", "text": "#261B1C", "muted": "#71625A", "line": "#E6DACB", "main": "#7B2D3B", "accent": "#D9A441"}},
+    {"id": "desk", "name": "清晰蓝", "say": "浅灰底，适合表格和后台", "from": "web-admin", "colors": {"background": "#F4F6FA", "card": "#FFFFFF", "text": "#14213A", "muted": "#52607A", "line": "#E3E8F0", "main": "#2459C4", "accent": "#1E7552"}},
+    {"id": "wheat", "name": "麦色", "say": "麦色底，焦糖橙重点", "from": "web-dashboard", "colors": {"background": "#FDF9F2", "card": "#FFFFFF", "text": "#2E2017", "muted": "#6C5B50", "line": "#EDE2D3", "main": "#B55812", "accent": "#55703C"}}
+  ]
+}

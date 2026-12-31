@@ -1,0 +1,22 @@
+namespace canvascli
+
+fn run() -> u8 needs { std.sys.Stdio } {
+    let robot = app.Robot.new()
+    let rest = ""
+    let buf = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut buf) catch { _ => return 1 }) > 0 {
+        // A letter may arrive in two parts.
+        if buf.len() == 0 || buf.byte(buf.len()-1) != 10 { continue }
+        rest = buf.to_str() catch { _ => return 1 }
+        buf = std.bytes.Bytes.new()
+        for line in rest.split("\n") {
+            if line.is_empty() { continue }
+            std.sys.Stdio.write_out("${app.robot_line(mut robot,line)}\n") catch { _ => return 1 }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } { run() }
+}

@@ -1,0 +1,402 @@
+namespace app
+
+// The right panel. It opens when somebody asks for it.
+
+fn panel_open(s:State) -> bool {
+    if s.shell.it.bare { return false }
+    s.tab.it == "files" || s.tab.it == "ai" || s.tab.it == "add" || s.sticky.it != 0 || (s.shell.it.props && !asking(s))
+}
+
+fn section(mut v:ui.View<Msg>,key:str,body:|mut ui.View<Msg>| -> ()) {
+    v.col(key,ui.Box { pad:ui.Insets { left:16.0,top:0.0,right:8.0,bottom:12.0 },gap:8.0 }) { mut v => body(mut v) }
+    rule(mut v,"$key-line")
+}
+
+fn section_head(mut v:ui.View<Msg>,title:str,tail:|mut ui.View<Msg>| -> ()) {
+    v.row("head",ui.Box { h:.Fixed(32.0),align:.Center }) { mut v =>
+        words_fill(mut v,"name",title,11.0,ui.FACE_SEMIBOLD,INK)
+        tail(mut v)
+    }
+}
+
+fn pair(mut v:ui.View<Msg>,key:str,body:|mut ui.View<Msg>| -> ()) { v.row(key,ui.Box { gap:8.0,align:.Center }) { mut v => body(mut v) } }
+
+struct Pick { name:str,tip:str,on:bool,msg:Msg }
+
+fn pick_icon(name:str,tip:str,on:bool,move msg:Msg) -> Pick { Pick { name:name.clone(),tip:tip.clone(),on,msg:move msg } }
+
+fn icon_strip(mut v:ui.View<Msg>,key:str,move picks:Vec<Pick>) {
+    let soft = v.style(ui.Style { bg:tint(SOFT),radius:5.0 })
+    v.row(key,ui.Box { h:.Fixed(HIT),style:soft }) { mut v =>
+        for p in move picks {
+            let st = v.style(ui.Style { radius:5.0,bg:if p.on { tint(0xffffff) } else { .None },hover_bg:tint(0xffffff),border_w:1.0,border:tint(if p.on { LINES } else { SOFT }) })
+            let tip = p.tip.clone()
+            v.row(p.name,ui.Box { h:.Fixed(HIT),align:.Center,justify:.Center,style:st }) { mut v =>
+                icon(mut v,"icon",p.name,18.0,INK)
+                hint(mut v,tip,20.0,HIT,.Left)
+            }
+            v.describe_label(p.tip)
+            v.on_click(p.msg)
+        }
+    }
+}
+
+fn swatch(mut v:ui.View<Msg>,s:State,key:str,ink:Option<u64>,y:f32) {
+    v.row("$key-color",ui.Box { h:.Fixed(HIT),align:.Center,gap:4.0 }) { mut v =>
+        let soft = v.style(ui.Style { bg:tint(SOFT),radius:5.0,border_w:1.0,border:tint(SOFT),hover_border:tint(LINES) })
+        v.row(key,ui.Box { w:.Fixed(42.0),h:.Fixed(HIT),align:.Center,gap:3.0,pad:ui.Insets { left:5.0,top:0.0,right:3.0,bottom:0.0 },style:soft }) { mut v =>
+            v.on_click(.Ui(.Menu("ink-$key",0.0,y)))
+            let st = v.style(ui.Style { radius:3.0,border_w:1.0,border:tint(0xd0d0d0),bg:tint(if ink is .Some(i) { rgb(i) } else { 0xffffff }) })
+            v.rect("chip",ui.Box { w:.Fixed(14.0),h:.Fixed(14.0),style:st })
+            v.decorative()
+            icon(mut v,"more","down",16.0,MUTED)
+        }
+        v.describe_label("选择颜色")
+        value_box(mut v,s,"$key-hex","","颜色值，如 #1A2B3C",if ink is .Some(i) { "#${hex(i).upper()}" } else { "混合" })
+    }
+}
+
+// The words of a text, or of a paragraph made of one text for each line.
+fn type_rows(mut v:ui.View<Msg>,s:State,d:Board,ids:Vec<u64>) {
+    let lines:Vec<u64> = []
+    for i in ids {
+        if d.layers[i].kind == "text" { lines.push(i) }
+        else { for j in 0..d.layers.len() { if d.layers[j].parent == d.layers[i].id { lines.push(j) } } }
+    }
+    let weight = shared_value(d,lines,"weight") ?? 0
+    let align = shared_value(d,lines,"align") ?? 3
+    v.row("weight",ui.Box { gap:4.0 }) { mut v =>
+        push_fill(mut v,"w400","常规",weight == 400,.Ui(.Put("weight",400)))
+        push_fill(mut v,"w500","中等",weight == 500,.Ui(.Put("weight",500)))
+        push_fill(mut v,"w600","半粗",weight == 600,.Ui(.Put("weight",600)))
+        push_fill(mut v,"w700","粗体",weight == 700,.Ui(.Put("weight",700)))
+    }
+    pair(mut v,"text-place") { mut v =>
+        icon_strip(mut v,"text-align",[pick_icon("text-left","文字靠左",align == 0,.Ui(.Put("align",0))),pick_icon("text-center","文字居中",align == 1,.Ui(.Put("align",1))),pick_icon("text-right","文字靠右",align == 2,.Ui(.Put("align",2)))])
+        if ids.len() == 1 && paragraph_of(d,ids[0]) != 256 { value_box(mut v,s,"lines","line-height","行高","${shown(d,lines,"lines")}%") } else { v.space() }
+    }
+}
+
+fn all_type(d:Board,ids:Vec<u64>) -> bool {
+    for i in ids { if d.layers[i].kind != "text" && !(d.layers[i].kind == "group" && is_paragraph(d,i)) { return false } }
+    true
+}
+
+fn shared_ink(d:Board,ids:Vec<u64>,key:str) -> Option<u64> {
+    if ids.is_empty() { return .None }
+    let n = ink_at(d.layers[ids[0]],key)
+    for i in ids { if ink_at(d.layers[i],key) != n { return .None } }
+    n
+}
+
+fn ink_at(l:Layer,key:str) -> Option<u64> { if key == "fill2" { l.ink2 } else { .Some(if key == "stroke" { l.stroke_ink } else { l.ink }) } }
+
+fn shown(d:Board,ids:Vec<u64>,key:str) -> str { if shared_value(d,ids,key) is .Some(n) { "$n" } else { "混合" } }
+
+fn all_of(d:Board,ids:Vec<u64>,kinds:[str]) -> bool {
+    for i in ids {
+        let found = false
+        for k in kinds { if d.layers[i].kind == k { found = true; break } }
+        if !found { return false }
+    }
+    true
+}
+
+fn right_panel(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let st = v.style(ui.Style { bg:tint(0xffffff) })
+    let extra = s.tab.it == "files" || s.tab.it == "ai" || s.tab.it == "add"
+    v.col("right",ui.Box { h:.Fill,style:st }) { mut v =>
+        v.row("tabs",ui.Box { h:.Fixed(40.0),align:.Center,gap:2.0,pad:ui.Insets { left:8.0,top:0.0,right:8.0,bottom:0.0 } }) { mut v =>
+            if extra {
+                edge_icon(mut v,"back","x","关闭",.Tab(""))
+                words_fill(mut v,"name",if s.tab.it == "files" { "导出与批注" } else if s.tab.it == "ai" { "本机模型" } else { "插入" },11.0,ui.FACE_SEMIBOLD,INK)
+            } else {
+                panel_tab(mut v,"design","设计",s.tab.it != "prototype",.Tab(""))
+                panel_tab(mut v,"prototype","原型",s.tab.it == "prototype",.Tab("prototype"))
+                v.space()
+                if s.sticky.it == 0 { edge_icon(mut v,"close","x","关闭属性",.Ui(.Props(false))) }
+            }
+        }
+        rule(mut v,"line-2")
+        v.scroll("body",ui.Box { h:.Fill }) { mut v =>
+            if extra {
+                v.col("extra",ui.Box { gap:10.0,pad:ui.Insets.all(12.0) }) { mut v =>
+                    if s.tab.it == "files" { files_panel(mut v,s,e) } else if s.tab.it == "ai" { ai_panel(mut v,s,e) } else { insert_panel(mut v,s,e) }
+                }
+            } else if s.sticky.it != 0 { note_panel(mut v,s) }
+            else if s.tab.it == "prototype" { flow_panel(mut v,s) }
+            else if count(s) > 0 { design_panel(mut v,s) }
+            else { board_panel(mut v,s) }
+        }
+    }
+}
+
+fn panel_tab(mut v:ui.View<Msg>,key:str,t:str,on:bool,move m:Msg) {
+    let st = v.style(ui.Style { radius:5.0,bg:if on { tint(SOFT) } else { .None },hover_bg:tint(SOFT) })
+    v.row(key,ui.Box { w:.Hug,h:.Fixed(HIT),align:.Center,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+        v.on_click(move m)
+        words(mut v,"text",t,11.0,ui.FACE_SEMIBOLD,if on { INK } else { MUTED })
+        v.decorative()
+    }
+    v.describe_label(t)
+}
+
+fn note_panel(mut v:ui.View<Msg>,s:State) {
+    let n = s.notes[s.sticky.it-1]
+    section(mut v,"note") { mut v =>
+        section_head(mut v,"便签") { mut v => edge_icon(mut v,"drop","minus","删除便签",.Delete) }
+        value_box(mut v,s,"note-text","","写下意见",n.text)
+        v.row("colors",ui.Box { gap:6.0 }) { mut v =>
+            for i in 0..4 {
+                let c:u32 = if i == 0 { 0xffed91 } else if i == 1 { 0xffc7d9 } else if i == 2 { 0xa9e2ff } else { 0xd3f39b }
+                let st = v.style(ui.Style { radius:5.0,bg:tint(c),border_w:if n.color == i { 2.0 } else { 1.0 },border:tint(if n.color == i { BLUE } else { 0xd0d0d0 }) })
+                v.row_ix(i,ui.Box { w:.Fixed(HIT),h:.Fixed(HIT),style:st }) { mut v => v.on_click(Msg.NoteColor(i)) }
+            }
+        }
+        words(mut v,"who","只在画布上看得到，不会导出",11.0,ui.FACE_REGULAR,MUTED)
+    }
+}
+
+fn board_panel(mut v:ui.View<Msg>,s:State) {
+    section(mut v,"board") { mut v =>
+        section_head(mut v,"画板") { mut v => edge_icon(mut v,"more","more","更多",.Ui(.Menu("context",v.width()-220.0,130.0))) }
+        value_box(mut v,s,"board-name","","画板名称",frame_name(s.doc,s.active))
+        pair(mut v,"at") { mut v =>
+            value_box(mut v,s,"board-x","X","X 位置","${s.bx}")
+            value_box(mut v,s,"board-y","Y","Y 位置","${s.by}")
+        }
+        pair(mut v,"size") { mut v =>
+            value_box(mut v,s,"board-w","W","宽","${s.doc.w}")
+            value_box(mut v,s,"board-h","H","高","${s.doc.h}")
+        }
+    }
+    if !s.doc.source.is_empty() { section(mut v,"drawn") { mut v =>
+        section_head(mut v,"流程图") { mut _ => }
+        push_fill(mut v,"again","重新排版",false,.Ui(.Redraw))
+        words(mut v,"note","按原来的图重排，改过的颜色和文字不变",11.0,ui.FACE_REGULAR,MUTED)
+    } }
+    section(mut v,"paper") { mut v =>
+        section_head(mut v,"填充") { mut _ => }
+        swatch(mut v,s,"paper",.Some(s.doc.paper),250.0)
+    }
+}
+
+fn design_panel(mut v:ui.View<Msg>,s:State) {
+    let d = s.doc
+    let ids = chosen(s)
+    let one = ids.len() == 1
+    let l = d.layers[ids[0]].clone()
+    let parent = parent_index(d,ids[0])
+    let placed = parent != 256 && !d.layers[parent].flow.is_empty()
+    let flow = one && l.kind == "group" && !l.flow.is_empty()
+    let title = if one { plain_kind(l) } else { "${ids.len()} 个图层" }
+    v.row("what",ui.Box { h:.Fixed(44.0),align:.Center,pad:ui.Insets { left:16.0,top:0.0,right:8.0,bottom:0.0 } }) { mut v =>
+        words_fill(mut v,"name",title,13.0,ui.FACE_SEMIBOLD,INK)
+        edge_icon(mut v,"lock",if l.locked { "lock" } else { "unlock" },if l.locked { "解锁" } else { "锁定" },.Style("locked",0))
+        edge_icon(mut v,"more","more","更多",.Ui(.Menu("context",v.width()-220.0,130.0)))
+    }
+    rule(mut v,"what-line")
+    if one && (l.kind == "text" || l.kind == "button") {
+        section(mut v,"words") { mut v =>
+            section_head(mut v,"文字") { mut _ => }
+            value_box(mut v,s,"content","","文字内容",l.text)
+            if l.kind == "text" { pair(mut v,"font") { mut v => value_box(mut v,s,"h","text","字号","${l.h}"); v.space() } }
+        }
+    }
+    if all_type(d,ids) { section(mut v,"type") { mut v =>
+        section_head(mut v,"字体样式") { mut _ => }
+        type_rows(mut v,s,d,ids)
+    } }
+    if all_of(d,ids,["image"]) { section(mut v,"picture") { mut v =>
+        section_head(mut v,"图片") { mut _ => }
+        let fit = shared_value(d,ids,"fit") ?? 2
+        pair(mut v,"fit") { mut v =>
+            push_fill(mut v,"whole","显示整张",fit == 0,.Ui(.Put("fit",0)))
+            push_fill(mut v,"cover","裁剪填满",fit == 1,.Ui(.Put("fit",1)))
+        }
+    } }
+    section(mut v,"place") { mut v =>
+        section_head(mut v,"位置") { mut v =>
+        if ids.len() > 2 {
+            edge_icon(mut v,"dx","gap-x","水平均分",.Layout("distribute-x",0))
+            edge_icon(mut v,"dy","gap-y","垂直均分",.Layout("distribute-y",0))
+        }
+    }
+        pair(mut v,"align") { mut v =>
+            icon_strip(mut v,"x",[pick_icon("left","左对齐",false,.Layout("left",0)),pick_icon("center","水平居中",false,.Layout("center",0)),pick_icon("right-edge","右对齐",false,.Layout("right",0))])
+            icon_strip(mut v,"y",[pick_icon("top","顶对齐",false,.Layout("top",0)),pick_icon("middle","垂直居中",false,.Layout("middle",0)),pick_icon("bottom","底对齐",false,.Layout("bottom",0))])
+        }
+        if one && placed { words(mut v,"auto","位置由自动布局决定",11.0,ui.FACE_REGULAR,MUTED) } else {
+            pair(mut v,"at") { mut v =>
+                value_box(mut v,s,"x","X","X 位置",shown(d,ids,"x"))
+                value_box(mut v,s,"y","Y","Y 位置",shown(d,ids,"y"))
+            }
+        }
+    }
+    section(mut v,"layout") { mut v =>
+        section_head(mut v,if flow { "自动布局" } else { "布局" }) { mut v =>
+        if flow { edge_icon(mut v,"none","minus","移除自动布局",.Ui(.DropFlow)) } else { edge_icon(mut v,"auto","plus","添加自动布局",.Layout(flow_guess(s),0)) }
+    }
+        if flow {
+            icon_strip(mut v,"flow",[pick_icon("column","纵向",l.flow == "column",.Layout("column",0)),pick_icon("row","横向",l.flow == "row",.Layout("row",0))])
+            pair(mut v,"space") { mut v =>
+                value_box(mut v,s,"gap",if l.flow == "row" { "gap-x" } else { "gap-y" },"间距","${l.gap}")
+                value_box(mut v,s,"padding","padding","内边距","${l.padding}")
+            }
+            words(mut v,"hug","大小随内容变化：${l.w} × ${l.h}",11.0,ui.FACE_REGULAR,MUTED)
+        } else {
+            pair(mut v,"size") { mut v =>
+                value_box(mut v,s,"w","W","宽",shown(d,ids,"w"))
+                if one && l.kind == "text" { v.space() } else { value_box(mut v,s,"h","H","高",shown(d,ids,"h")) }
+            }
+        }
+        if one && parent != 256 && l.kind != "circle" && l.kind != "group" {
+            pair(mut v,"mode") { mut v =>
+                push_fill(mut v,"fixed","固定宽度",l.width_mode == "fixed",.Layout("fixed",0))
+                push_fill(mut v,"fill","填满容器",l.width_mode == "fill",.Layout("fill",0))
+            }
+        }
+    }
+    section(mut v,"look") { mut v =>
+        section_head(mut v,"外观") { mut v => edge_icon(mut v,"eye",if l.hidden { "eyex" } else { "eye" },if l.hidden { "显示" } else { "隐藏" },.Style("hidden",0)) }
+        pair(mut v,"row") { mut v =>
+            value_box(mut v,s,"opacity","opacity","不透明度","${shown(d,ids,"opacity")}${if shared_value(d,ids,"opacity") is .Some(_) { "%" } else { "" }}")
+            if all_of(d,ids,["rect","button"]) { value_box(mut v,s,"radius","radius","圆角",shown(d,ids,"radius")) } else { v.space() }
+        }
+    }
+    if all_of(d,ids,["icon","button"]) {
+        let name = l.icon.clone()
+        for i in ids { if d.layers[i].icon != name { name = "混合" } }
+        section(mut v,"icon") { mut v =>
+            section_head(mut v,"图标") { mut v => if !name.is_empty() && all_of(d,ids,["button"]) { edge_icon(mut v,"none","minus","移除图标",.Ui(.Icon(""))) } }
+            icon_choice(mut v,name)
+        }
+    }
+    if all_of(d,ids,["path"]) { path_rows(mut v,s,d,ids) }
+    let depth = all_of(d,ids,["rect","button","circle"])
+    if all_of(d,ids,["rect","button","circle","ellipse","text","icon"]) {
+        let two = false
+        for i in ids { if d.layers[i].ink2 is .Some(_) { two = true } }
+        section(mut v,"fill") { mut v =>
+            section_head(mut v,if one && l.kind == "text" { "文字颜色" } else if one && l.kind == "icon" { "图标颜色" } else if two { "渐变，从上到下" } else { "填充" }) { mut v =>
+                if two { edge_icon(mut v,"one","minus","改回一种颜色",.Ui(.Put("ink2",0))) }
+                else if depth { edge_icon(mut v,"two","plus","再加一种颜色，成为渐变",.Ui(.Put("ink2",1))) }
+            }
+            swatch(mut v,s,"fill",shared_ink(d,ids,"fill"),480.0)
+            if two { swatch(mut v,s,"fill2",shared_ink(d,ids,"fill2"),510.0) }
+        }
+    }
+    if depth {
+        let level = shared_value(d,ids,"shadow") ?? 4
+        section(mut v,"shadow") { mut v =>
+            section_head(mut v,"阴影") { mut _ => }
+            v.row("level",ui.Box { gap:4.0 }) { mut v =>
+                push_fill(mut v,"s0","无",level == 0,.Ui(.Put("shadow",0)))
+                push_fill(mut v,"s1","轻",level == 1,.Ui(.Put("shadow",1)))
+                push_fill(mut v,"s2","中",level == 2,.Ui(.Put("shadow",2)))
+                push_fill(mut v,"s3","重",level == 3,.Ui(.Put("shadow",3)))
+            }
+        }
+    }
+    if all_of(d,ids,["rect","button","circle","ellipse"]) {
+        let some = !(shared_value(d,ids,"stroke") is .Some(0))
+        section(mut v,"stroke") { mut v =>
+            section_head(mut v,if all_of(d,ids,["button"]) { "描边和文字颜色" } else { "描边" }) { mut v =>
+            if some { edge_icon(mut v,"none","minus","移除描边",.Ui(.Put("stroke",0))) } else { edge_icon(mut v,"add","plus","添加描边",.Ui(.Put("stroke",1))) }
+        }
+            if some || all_of(d,ids,["button"]) {
+                pair(mut v,"row") { mut v =>
+                    swatch(mut v,s,"stroke",shared_ink(d,ids,"stroke"),540.0)
+                    value_box(mut v,s,"stroke","stroke","粗细",shown(d,ids,"stroke"))
+                }
+            }
+        }
+    }
+}
+
+fn path_rows(mut v:ui.View<Msg>,s:State,d:Board,ids:Vec<u64>) {
+    let smooth = shared_value(d,ids,"smooth") ?? 2
+    let dots = shared_value(d,ids,"dots") ?? 4
+    let area = !(shared_value(d,ids,"area") is .Some(0))
+    let fits = true
+    for i in ids { if !rises(d.layers[i]) { fits = false } }
+    section(mut v,"path") { mut v =>
+        section_head(mut v,"线条") { mut _ => }
+        pair(mut v,"row") { mut v =>
+            swatch(mut v,s,"stroke",shared_ink(d,ids,"stroke"),420.0)
+            value_box(mut v,s,"stroke","stroke","粗细",shown(d,ids,"stroke"))
+        }
+        pair(mut v,"form") { mut v =>
+            push_fill(mut v,"straight","折线",smooth == 0,.Ui(.Put("smooth",0)))
+            push_fill(mut v,"soft","平滑",smooth == 1,.Ui(.Put("smooth",1)))
+        }
+        v.row("dots",ui.Box { gap:4.0 }) { mut v =>
+            push_fill(mut v,"d0","无端点",dots == 0,.Ui(.Put("dots",0)))
+            push_fill(mut v,"d1","终点",dots == 1,.Ui(.Put("dots",1)))
+            push_fill(mut v,"d3","两端",dots == 3,.Ui(.Put("dots",3)))
+        }
+    }
+    if !area && !fits { return }
+    section(mut v,"area") { mut v =>
+        section_head(mut v,"线下填充") { mut v =>
+            if area { small_icon(mut v,"none","minus","移除填充",.Ui(.Put("area",0))) } else { small_icon(mut v,"add","plus","填充线的下方",.Ui(.Put("area",1))) }
+        }
+        if area { swatch(mut v,s,"fill",shared_ink(d,ids,"fill"),510.0) }
+    }
+}
+
+fn plain_kind(l:Layer) -> str {
+    let t = match l.kind {
+        "text" => "文字"
+        "group" => if l.flow.is_empty() { "编组" } else { "自动布局" }
+        "circle" => "圆形"
+        "ellipse" => "椭圆"
+        "button" => "按钮"
+        "image" => "图片"
+        "icon" => "图标"
+        "line" => "线条"
+        "path" => "曲线"
+        _ => "矩形"
+    }
+    t.clone()
+}
+
+// Layers that lie beside each other make a row.
+fn flow_guess(s:State) -> str {
+    let a = bounds(s.doc,bits(s))
+    let ids = layout_roots(s)
+    if ids.len() == 1 && s.doc.layers[ids[0]].kind == "group" { ids = children_of(s.doc,s.doc.layers[ids[0]].id) }
+    if ids.len() > 1 && lies_in_row(s.doc,ids,a) { "row" } else { "column" }
+}
+
+fn push_fill(mut v:ui.View<Msg>,key:str,t:str,on:bool,move m:Msg) {
+    let st = v.style(ui.Style { radius:5.0,bg:tint(if on { SELECTED } else { 0xffffff }),hover_bg:tint(if on { SELECTED } else { SOFT }),border_w:1.0,border:tint(if on { SELECTED } else { LINES }),color:tint(if on { 0x007be5 } else { INK }),font:ui.Font.aligned(11.0,ui.FACE_MEDIUM,.Center) })
+    v.button_box(key,t,.Fill,.Fixed(HIT),st,move m)
+}
+
+fn flow_panel(mut v:ui.View<Msg>,s:State) {
+    section(mut v,"start") { mut v =>
+        section_head(mut v,"流程起点") { mut _ => }
+        if s.start_id == s.active { words(mut v,"is","演示从「${short(frame_name(s.doc,s.active),30)}」开始",11.0,ui.FACE_REGULAR,INK) }
+        else { push_fill(mut v,"set","把「${short(frame_name(s.doc,s.active),24)}」设为起点",false,.StartHere) }
+        push_fill(mut v,"play","从这一页播放",false,.Play(s.active))
+    }
+    if count(s) != 1 || s.pick >= s.doc.layers.len() {
+        section(mut v,"tap") { mut v =>
+            section_head(mut v,"点击后") { mut _ => }
+            words(mut v,"hint","选中一个图层来设置跳转",11.0,ui.FACE_REGULAR,MUTED)
+        }
+        return
+    }
+    let l = s.doc.layers[s.pick]
+    section(mut v,"tap") { mut v =>
+        section_head(mut v,"点击后") { mut v => if !l.action.is_empty() { edge_icon(mut v,"none","minus","移除跳转",.Link("",0)) } }
+        for f in s.others { push_fill(mut v,"to-${f.id}","跳转到  ${short(frame_name(f.board,f.id),30)}",l.action == "navigate" && f.id == l.target,.Link("navigate",f.id)) }
+        push_fill(mut v,"back","返回上一页",l.action == "back",.Link("back",0))
+        push_fill(mut v,"reset","回到起点",l.action == "reset",.Link("reset",0))
+        words(mut v,"hint","也可以拖图层右侧的圆点到目标画板",11.0,ui.FACE_REGULAR,MUTED)
+    }
+    let plan = delivery_plan(s)
+    let why = if plan.error.is_empty() { all_dead(plan) } else { plan.error.clone() }
+    if !why.is_empty() { v.col("warn",ui.Box { pad:ui.Insets.all(12.0) }) { mut v => paragraph(mut v,"text",why,0xc0260a) } }
+}

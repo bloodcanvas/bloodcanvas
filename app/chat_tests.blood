@@ -1,0 +1,163 @@
+namespace app.tests
+
+fn message(role:str,text:str) -> str { std.json.encode<app.ChatMessage>(app.ChatMessage { role:role.clone(),text:text.clone() }) }
+
+test "chat sends the selection first, then the words, and shows them once" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Select(3))
+    act(mut d,.Say("把选中的改醒目一点"))
+    act(mut d,.SendChat)
+    assert d.s.link.it.text.is_empty() && d.s.link.it.messages.is_empty()
+    assert waiting(d,"/v1/sync") == 1 && waiting(d,"/v1/chat") == 0
+    let sync = reply(mut d,"/v1/sync",DONE)
+    let sent = std.json.decode<Sent>(sync.body)?
+    assert sent.selection.contains("\"scope\":[4]")
+    let said = reply(mut d,"/v1/chat",DONE)
+    assert said.body == "{\"text\":\"把选中的改醒目一点\",\"directions\":1}" && d.s.link.it.busy
+    deliver(mut d,2,"${item(1,"message",message("user","把选中的改醒目一点"))},${item(2,"message",message("agent","好的\n改成亮色"))}")
+    assert d.s.link.it.messages.len() == 2
+    // One line of the person's and two of the assistant's, and nobody's name.
+    let log = d.s.link.it.log
+    assert log.len() == 2 && log[0].role == "user" && log[0].lines == ["把选中的改醒目一点"] && log[1].lines == ["好的","改成亮色"] && log[1].foot.is_empty()
+}
+
+test "an older sync on its way is followed by a fresh one before the words go out" {
+    let d = desk()
+    let _ = reply(mut d,"/v1/state",HELLO)
+    act(mut d,.Select(3))
+    act(mut d,.Say("改这个"))
+    act(mut d,.SendChat)
+    let _ = reply(mut d,"/v1/sync",DONE)
+    assert waiting(d,"/v1/chat") == 0 && waiting(d,"/v1/sync") == 1
+    assert reply(mut d,"/v1/sync",DONE).body.contains("[4]")
+    assert waiting(d,"/v1/chat") == 1
+}
+
+test "what is said while the assistant is busy goes out in turn, and the state answer ends busy" {
+    let d = desk()
+    let _ = connect(mut d)
+    for _ in 0..10 { beat(mut d) }
+    assert waiting(d,"/v1/state") == 1
+    act(mut d,.Say("第一句"))
+    act(mut d,.SendChat)
+    act(mut d,.Say("第二句"))
+    act(mut d,.SendChat)
+    act(mut d,.Say("第三句"))
+    act(mut d,.SendChat)
+    assert waiting(d,"/v1/chat") == 1 && d.s.link.it.text.is_empty() && app.link_status(d.s) == "排队 2 条"
+    assert reply(mut d,"/v1/chat",DONE).body.contains("第一句")
+    assert reply(mut d,"/v1/chat",DONE).body.contains("第二句")
+    assert reply(mut d,"/v1/chat",DONE).body.contains("第三句") && waiting(d,"/v1/chat") == 0
+    // This state was asked for before the chat, so it doesn't know.
+    let _ = reply(mut d,"/v1/state",HELLO)
+    assert d.s.link.it.busy
+    beat(mut d)
+    beat(mut d)
+    let _ = reply(mut d,"/v1/state",HELLO)
+    assert !d.s.link.it.busy
+}
+
+test "a refused or lost message gives the words back" {
+    let d = desk()
+    act(mut d,.Say("你好"))
+    act(mut d,.SendChat)
+    assert d.s.link.it.text == "你好" && waiting(d,"/v1/chat") == 0
+    let _ = connect(mut d)
+    act(mut d,.SendChat)
+    let _ = reply(mut d,"/v1/chat","{\"ok\":false,\"error\":\"没有可用的助手\"}")
+    assert d.s.note.it == "没有可用的助手" && d.s.link.it.text == "你好" && d.s.link.it.messages.is_empty() && !d.s.link.it.busy
+    act(mut d,.SendChat)
+    lose(mut d,"/v1/chat")
+    assert d.s.link.it.text == "你好" && d.s.link.it.messages.is_empty()
+    act(mut d,.Select(5))
+    act(mut d,.SendChat)
+    lose(mut d,"/v1/sync")
+    assert d.s.link.it.text == "你好" && d.s.link.it.messages.is_empty()
+    act(mut d,.SendChat)
+    act(mut d,.Say("然后呢"))
+    act(mut d,.SendChat)
+    act(mut d,.Say("还有"))
+    lose(mut d,"/v1/chat")
+    assert d.s.link.it.text == "你好\n然后呢\n还有" && d.s.link.it.queue.is_empty()
+}
+
+test "replies show their words without Markdown, and no line starts with a full stop" {
+    assert app.plain_words("## 三个方向\n- **球场线**：用 `平面图`\n#标签 **\n```\n- a\n```") == "三个方向\n· 球场线：用 平面图\n#标签 \n- a"
+    let t = "做好了三屏，都在画布上。"
+    for w in 30..170 {
+        let whole = ""
+        for line in app.wrap_lines(t,13.0,w.to_f32()) { assert !line.starts_with("。") && !line.starts_with("，"); whole.push(line) }
+        assert whole == t
+    }
+    let path = "把 tools/mcp/server.py 添加为 MCP 工具。"
+    for w in 150..260 {
+        let found = false
+        for line in app.wrap_lines(path,12.0,w.to_f32()) { if line.contains("tools/mcp/server.py") { found = true } }
+        assert found
+    }
+}
+
+test "messages are bounded, and unknown roles are ignored" {
+    let d = desk()
+    let _ = connect(mut d)
+    deliver(mut d,2,"${item(1,"message",message("system","x"))},${item(2,"message",message("agent","长".repeat(3000)))}")
+    assert d.s.link.it.messages.len() == 1 && d.s.link.it.messages[0].text.len() < 4010
+    for i in 3..110 { deliver(mut d,i,item(i,"message",message("agent","第 $i 条"))) }
+    assert d.s.link.it.messages.len() == 100
+    act(mut d,.Say("草稿"))
+    let saved = std.json.encode<app.State>(d.s)
+    // The draft too: what was typed is there again after a restart, see need.blood.
+    assert saved.contains("草稿") && saved.contains("第 109 条") && !saved.contains("第 5 条")
+}
+
+test "chat panel draws every state in the wide and the narrow layout" {
+    for wide in [true,false] {
+        let d = desk()
+        act(mut d,.Tab("chat"))
+        act(mut d,.Panel("chat"))
+        let v = ui.View.new<app.Msg>(1024,if wide { 1280.0 } else { 390.0 },820.0)
+        v.begin()
+        app.draw(d.s,fast.Env {},mut v)
+        let offline = v.node_count()
+        let scope = connect(mut d)
+        deliver(mut d,3,"${item(1,"message",message("agent","完成"))},${item(2,"proposal",scope.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\""))},${item(3,"screens",screens_body("scr-1",7,pages()))}")
+        v.begin()
+        app.draw(d.s,fast.Env {},mut v)
+        assert offline > 20 && v.node_count() != offline
+        act(mut d,.SeeItem(2))
+        v.begin()
+        app.draw(d.s,fast.Env {},mut v)
+        act(mut d,.SeeItem(3))
+        v.begin()
+        app.draw(d.s,fast.Env {},mut v)
+        assert v.node_count() > 10
+    }
+}
+
+test "the panel names the selection the assistant will change" {
+    let s = scoped_document()
+    assert app.chat_context(s) == "已选中 ORBIT"
+    send(mut s,.All)
+    assert app.chat_context(s).contains("个图层")
+    send(mut s,.Select(999))
+    assert app.chat_context(s) == "未选中图层"
+}
+
+test "the conversation is still there after a restart, each message once" {
+    let d = desk()
+    let _ = connect(mut d)
+    deliver(mut d,3,"${item(1,"message",message("user","做一个报名页"))},${item(2,"screens",run_screens("r-9","scr-9"))},${item(3,"message",message("agent","画好了"))}")
+    let file = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(d.s))) ?? app.State.new()
+    let later = Desk { s:move file,calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut later.s,fast.Start { restored:true },mut fx)
+    hear(mut later,move fx)
+    // Before anybody answers, and without an assistant.
+    assert later.s.link.it.messages.len() == 2 && later.s.link.it.messages[0].text == "做一个报名页" && !later.s.link.it.log.is_empty()
+    let _ = reply(mut later,"/v1/state",HELLO.replace("\"seq\":0","\"seq\":3"))
+    let _ = reply(mut later,"/v1/sync",DONE)
+    // The candidate is still open, so the inbox is read again from there.
+    deliver(mut later,4,"${item(2,"screens",run_screens("r-9","scr-9"))},${item(3,"message",message("agent","画好了"))},${item(4,"message",message("user","换个颜色"))}")
+    assert later.s.link.it.messages.len() == 3 && later.s.link.it.messages[2].text == "换个颜色"
+}

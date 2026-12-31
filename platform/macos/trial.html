@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood Canvas 使用说明</title>
+<style>
+:root { color-scheme: light dark }
+body { max-width: 40em; margin: 0 auto; padding: 48px 24px 80px; font: 16px/1.75 -apple-system, sans-serif }
+h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px }
+h2 { font-size: 19px; margin: 40px 0 8px }
+ol, ul { padding-left: 1.4em }
+li { margin: 6px 0 }
+code { font: 14px ui-monospace, monospace; overflow-wrap: anywhere }
+</style>
+<h1>Blood Canvas 使用说明</h1>
+<p>说一句话，画出一套能改的界面。这是试用版。</p>
+
+<h2>需要什么</h2>
+<ul>
+<li>Apple 芯片的 Mac（M1 或更新），macOS 15 或更新。左上角苹果菜单 →「关于本机」里能看到。</li>
+<li>装好并登录过 Codex 或反重力（agy）中的一个。画图用的是你自己的账号和额度。</li>
+</ul>
+<p>不需要安装 Python 或其他开发工具。</p>
+
+<h2>安装</h2>
+<ol>
+<li>打开下载的 dmg 文件，把 BloodCanvas 拖到旁边的 Applications（应用程序）。</li>
+<li>从「应用程序」里打开它，不要直接在 dmg 窗口里打开。</li>
+</ol>
+
+<h2>第一次打开</h2>
+<p>试用版还没有经过苹果公证，系统会先拦一次。只需放行这一个应用：</p>
+<ol>
+<li>双击 BloodCanvas，看到无法验证的提示后点「完成」。</li>
+<li>打开「系统设置 → 隐私与安全性」，向下找到 BloodCanvas，点「仍要打开」，再确认一次。</li>
+</ol>
+<p>以后直接双击就行。不需要关闭系统的任何保护。如果提示文件「已损坏」，请不要绕过，重新下载一次；还是这样就告诉我们。</p>
+
+<h2>开始画</h2>
+<p>写下你要做的界面，例如「记账 App 的首页和记一笔」，然后发送。如果提示没找到助手，先在终端里运行一次 <code>codex</code> 或 <code>agy</code>，确认能正常对话，再回到应用。</p>
+
+<h2>文件在哪里</h2>
+<p>画的内容自动保存在这台 Mac 上。在访达里按 ⌘⇧G，粘贴下面这行：</p>
+<p><code>~/Library/Application Support/com.fastagi.bloodcanvas</code></p>
+<p>你写的需求和相关的设计内容会发给你选用的助手（Codex 或反重力），由它们的服务处理。</p>
+
+<h2>更新和删除</h2>
+<ul>
+<li>更新：退出应用，用新的替换「应用程序」里旧的，画过的内容会保留。</li>
+<li>删除：退出应用，把它移到废纸篓。想连画过的内容一起删，再删掉上面那个文件夹，删后找不回来。</li>
+</ul>
+
+<h2>出问题时发给我们</h2>
+<p>先不要重新打开应用，否则日志会从头写起。把这些发给邀请你试用的人：</p>
+<ul>
+<li>一张截图，加一句话：当时在做什么，本来想看到什么。</li>
+<li>dmg 的文件名，以及「关于本机」里的芯片和 macOS 版本。</li>
+<li>上面那个文件夹里的 <code>server.log</code>。里面可能有你设计里的文字，发之前请看一眼。</li>
+<li>如果应用自己退出了：在访达里按 ⌘⇧G，粘贴 <code>~/Library/Logs/DiagnosticReports</code>，把文件名以 app 开头、时间最近的那个发来。</li>
+</ul>
+<p>不要发密码、密钥，也不要发 Codex 或反重力文件夹里的东西。</p>
+</html>

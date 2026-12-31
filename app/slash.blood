@@ -1,0 +1,115 @@
+namespace app
+
+// Commands in the box for words: "/" as the first letter lists what can be done from here.
+// Each of them is something a button does as well.
+
+pub struct Command { pub name:str,pub say:str,pub key:str,pub why:str = "" }
+
+/// Everything there is, and why some of it can't be done now.
+fn commands(s:State) -> Vec<Command> {
+    let some = count(s) > 0 || !picked_pages(s).is_empty() || (s.shell.it.board && !untouched(s))
+    [
+        Command { name:"新页面",say:"画新的，不改已选中的",key:"xinyemian new page" }
+        Command { name:"改选中",say:"只改画布上选中的地方",key:"gaixuanzhong edit",why:if some { "" } else { "先在画布上选中" } }
+        Command { name:"换风格",say:"用于接下来新画的页面",key:"huanfengge fengge style",why:if s.link.it.online { "" } else { "还没有连接助手" } }
+        Command { name:"参考图",say:"照着一张图来画",key:"cankaotu image",why:if !s.link.it.online { "还没有连接助手" } else if s.link.it.sees == 0 { BLIND } else { "" } }
+        Command { name:"检查",say:if s.checks { "关闭画完自动检查" } else { "打开画完自动检查" },key:"jiancha check",why:check_why(s) }
+        Command { name:"交给编程",say:"复制一段话，粘贴给 Codex 等",key:"jiaogei biancheng code",why:if asking(s) || (untouched(s) && s.others.is_empty()) { "还没有页面" } else { "" } }
+        Command { name:"导出",say:"演示网页、项目文件和图片",key:"daochu export",why:if asking(s) || (untouched(s) && s.others.is_empty()) { "还没有页面" } else { "" } }
+    ]
+}
+
+/// What fits the letters after the slash.
+pub fn slashes(s:State) -> Vec<Command> {
+    let out:Vec<Command> = []
+    let t = s.link.it.text
+    if !t.starts_with("/") || t.contains("\n") { return out }
+    let q = t[1..t.len()].trim().lower()
+    for c in move commands(s) {
+        let fits = c.name.contains(q)
+        for k in c.key.split(" ") { if k.starts_with(q) { fits = true } }
+        if fits { out.push(move c) }
+    }
+    out
+}
+
+pub fn slash_open(s:State) -> bool { !s.shell.it.slash_shut && !slashes(s).is_empty() }
+
+fn next_slash(all:Vec<Command>,from:u64,by:i32) -> u64 {
+    let i = from
+    for _ in 0..all.len() {
+        i = if by > 0 { (i+1)%all.len() } else { (i+all.len()-1)%all.len() }
+        if all[i].why.is_empty() { return i }
+    }
+    from
+}
+
+// The words changed: the first thing that can be done is ready for Enter.
+fn slash_typed(mut s:State) {
+    if !s.link.it.text.starts_with("/") { s.shell.it.slash_shut = false }
+    let all = slashes(s)
+    s.shell.it.slash = if all.is_empty() || all[0].why.is_empty() { 0 } else { next_slash(all,0,1) }
+}
+
+fn slash_do(mut s:State,place:str,name:str,mut fx:fast.Fx<Msg>) {
+    for c in commands(s) { if c.name == name && !c.why.is_empty() { s.note.it = "$name：${c.why}"; return } }
+    s.link.it.text = ""
+    s.shell.it.slash = 0
+    match name {
+        "新页面" => {
+            ui_action(mut s,.Deselect,mut fx)
+            if !asking(s) && !first_words(s) { s.link.it.text = "再加一页：" }
+            to_line(mut s,place,0,mut fx)
+        }
+        "改选中" => if place == "side" { ask_about(mut s,"beside",mut fx) } else { to_line(mut s,place,0,mut fx) }
+        "换风格" => ui_action(mut s,.Menu("styles-$place",0.0,0.0),mut fx)
+        "参考图" => ui_action(mut s,.Menu("picture-$place",0.0,0.0),mut fx)
+        "检查" => {
+            s.checks = !s.checks
+            s.note.it = if s.checks { "画完自动检查已打开" } else { "画完自动检查已关闭" }
+            to_line(mut s,place,0,mut fx)
+        }
+        "交给编程" => { to_code(mut s,mut fx); to_line(mut s,place,0,mut fx) }
+        _ => next_step(mut s,"export",mut fx)
+    }
+}
+
+// ---- what is seen ----
+
+const SLASH_ROW:f32 = MENU_ROW
+
+fn slash_keys(mut v:ui.View<Msg>,s:State,place:str) {
+    let all = slashes(s)
+    let at = std.num.min(s.shell.it.slash,all.len()-1)
+    v.on_key(.Down,ui.Mods {},Msg.Ui(.SlashRow(next_slash(all,at,1))))
+    v.on_key(.Up,ui.Mods {},Msg.Ui(.SlashRow(next_slash(all,at,-1))))
+    v.on_key(.Escape,ui.Mods {},Msg.Ui(.SlashShut))
+    v.on_key(.Enter,ui.Mods {},Msg.Ui(.Slash(place.clone(),all[at].name.clone())))
+}
+
+fn slash_height(s:State) -> f32 { SLASH_ROW*slashes(s).len().to_f32()+12.0 }
+
+/// On the first page, where the box stands in the middle, the list hangs from it. Call it last inside the box.
+fn slash_below(mut v:ui.View<Msg>,s:State,place:str,width:f32) {
+    let over = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("slash",ui.Box { w:.Fixed(1.0),h:.Fixed(1.0),pad:offset(0.0,HOME_PAD),style:over }) { mut v => slash_card(mut v,s,place,width) }
+}
+
+fn slash_card(mut v:ui.View<Msg>,s:State,place:str,width:f32) {
+    let all = slashes(s)
+    let wide = std.num.min(320.0f32,width)
+    v.col("card",ui.Box { w:.Fixed(wide),h:.Fixed(slash_height(s)),pad:ui.Insets.all(6.0),style:floating(mut v,10.0) }) { mut v =>
+        for i in 0..all.len() {
+            let c = all[i]
+            let can = c.why.is_empty()
+            let st = v.style(row_look(i == s.shell.it.slash,can))
+            v.row("row-$i",ui.Box { h:.Fixed(SLASH_ROW),align:.Center,gap:8.0,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+                if can { v.on_click(.Ui(.Slash(place.clone(),c.name.clone()))) }
+                v.row("at",ui.Box { w:.Fixed(46.0) }) { mut v => words(mut v,"name",c.name,12.0,ui.FACE_MEDIUM,if can { INK } else { 0xa0a0a0 }) }
+                v.decorative()
+                words_fill(mut v,"say",cut_to(if can { c.say } else { c.why },11.0,wide-90.0),11.0,ui.FACE_REGULAR,if can { MUTED } else { 0xa0a0a0 }); v.decorative()
+            }
+            v.describe_label("${c.name}，${if can { c.say.clone() } else { c.why.clone() }}")
+        }
+    }
+}

@@ -1,0 +1,436 @@
+namespace app
+
+// The conversation as one list: what the person said stands right on a pale ground, answers stand left
+// without one, and everything drawn for some words is one quiet line and a card for each design.
+
+const TALK_TEXT:f32 = 14.0
+const TALK_LINE:f32 = 22.0
+const TALK_GAP:f32 = 16.0
+const CARD_GAP:f32 = 8.0
+// What can be done with some words lies over their lower edge by this much.
+const ACTS_OVER:f32 = 8.0
+// So the last words of all have room for it.
+const TALK_END:f32 = HIT-ACTS_OVER
+const BUBBLE_ROUND:f32 = 12.0
+const BUBBLE_X:f32 = 14.0
+const BUBBLE_Y:f32 = 10.0
+const BUBBLE_MOST:f32 = 0.85
+const NOTE_LINE:f32 = 18.0
+const THUMB:f32 = 72.0
+const CARD_PAD:f32 = 10.0
+// Farther from the end than this, a button leads back to it.
+const FAR_OFF:f64 = 40.0
+// A notch of a mouse wheel is this much further than the system says, as in the other lists.
+const WHEEL:f64 = 3.5
+
+/// Something said, wrapped once and ready to draw.
+pub struct Bubble { pub role:str,pub text:str,pub lines:Vec<str>,pub foot:str = "",pub seq:u64 = 0,pub run:str = "" }
+
+@derive(Copy, Eq)
+pub enum TalkKind { Said, Batch, Alone, Sent, Held, Soon, Next, Others }
+
+pub struct TalkRow { pub kind:TalkKind,pub i:u64 = 0,pub key:str,pub tall:f32 }
+
+fn my_lines(t:str,w:f32) -> Vec<str> {
+    let out:Vec<str> = []
+    for part in t.split("\n") { for line in wrap_lines(part,TALK_TEXT,w*BUBBLE_MOST-2.0*BUBBLE_X) { out.push(line.clone()) } }
+    out
+}
+
+// Wraps what was said once, here, so that drawing only shows it.
+fn compose_log(mut s:State) {
+    while s.link.it.messages.len() > MOST_MESSAGES { let _ = s.link.it.messages.remove(0) catch { _ => break } }
+    s.said = s.link.it.messages.clone()
+    let out:Vec<Bubble> = []
+    let silent = silent_from(s)
+    let width = side_width(s)-32.0
+    for at in 0..s.link.it.messages.len() {
+        let m = s.link.it.messages[at]
+        if !talk_here(s,m.session) || (m.role == "agent" && only_done(m.text)) { continue }
+        let text = if m.role == "agent" { undecided(plain_words(m.text)) } else { m.text.replace("\r","").replace("\t"," ") }
+        let lines:Vec<str> = []
+        if m.role == "user" { lines = my_lines(text,width) }
+        else { for part in text.split("\n") { for line in wrap_lines(part,if m.role == "status" { 12.0 } else { TALK_TEXT },width) { lines.push(line.clone()) } } }
+        let foot = if m.role != "agent" || !by_known(m.by) || at >= silent { "" } else if m.by.seconds > 0 { "${by_words(m.by,false)} · ${m.by.seconds} 秒" } else { by_words(m.by,false) }
+        // What the editor says itself has no number and stays where it was said.
+        let before = if out.is_empty() { 0 } else { out[out.len()-1].seq }
+        out.push(Bubble { role:m.role.clone(),text:move text,lines:move lines,foot:move foot,seq:std.num.max(m.seq,before),run:m.run.clone() })
+    }
+    s.link.it.log = move out
+}
+
+/// An answer without "等你采用" at its end. The card asks for that, and the words would outlive the decision.
+fn undecided(t:str) -> str {
+    let rest = t.trim().clone()
+    for mark in ["。","！"] { if rest.ends_with(mark) { rest = rest[0..rest.len()-mark.len()].clone() } }
+    if !rest.ends_with("等你采用") { return t.clone() }
+    rest = rest[0..rest.len()-"等你采用".len()].trim().clone()
+    if rest.ends_with("，") { rest = "${rest[0..rest.len()-"，".len()]}。" }
+    rest
+}
+
+/// The place of the run that gave an answer about one of several directions.
+fn way_of(s:State,b:Bubble) -> Option<u64> {
+    if b.run.is_empty() || b.role != "agent" { return .None }
+    let i = run_index(s,b.run)
+    if i < s.link.it.runs.len() && s.link.it.runs[i].of > 1 && !s.link.it.runs[i].screens.is_empty() { .Some(i) } else { .None }
+}
+
+// Directions are done in any order. Their answers stand as A, B and C.
+fn in_order(s:State,mut out:Vec<TalkRow>,way:u64) {
+    let r = s.link.it.runs[way]
+    let i = out.len()-1
+    while i > 0 && out[i-1].kind == .Said {
+        let k = way_of(s,s.link.it.log[out[i-1].i]) ?? return
+        if s.link.it.runs[k].batch != r.batch || s.link.it.runs[k].direction <= r.direction { return }
+        out.swap(i-1,i)
+        i -= 1
+    }
+}
+
+/// Whether an answer says no more than the line of the run above it already does: "画好了 3 页。"
+fn only_done(t:str) -> bool {
+    let rest = t.trim()
+    if rest.starts_with("「") { let at = rest.find("」") ?? return false; rest = rest[at+"」".len()..rest.len()].clone() }
+    if !rest.starts_with("画好了") { return false }
+    rest = rest["画好了".len()..rest.len()].trim()
+    let n:u64 = 0
+    while n < rest.len() && rest.byte(n) >= 48 && rest.byte(n) <= 57 { n += 1 }
+    if n == 0 { return false }
+    let tail = rest[n..rest.len()].trim()
+    tail == "页" || tail == "页。"
+}
+
+// Runs that ended badly are kept for the next start, so that they can still be asked for again.
+// So are those of a choice that was made, with what was taken: the bridge does not send them twice.
+fn keep_ended(mut s:State) {
+    let landed:Vec<Landed> = []
+    let batches:Vec<str> = []
+    for t in s.link.it.taken {
+        if t.cards.is_empty() { continue }
+        let l = Landed { key:t.key.clone(),first:t.first,pages:t.pages,beside:t.beside }
+        for c in t.cards { if !c.run.is_empty() { l.runs.push(c.run.clone()); batches.push(batch_of(s,c.run)); l.corrects = c.corrects.clone() } }
+        landed.push(move l)
+    }
+    s.landed = move landed
+    let bad:u64 = 0
+    for r in s.link.it.runs { if r.state == "failed" || r.state == "stopped" { bad += 1 } }
+    let out:Vec<Run> = []
+    for r in s.link.it.runs {
+        let chosen = false
+        for b in batches { if b == r.batch { chosen = true; break } }
+        if r.state == "failed" || r.state == "stopped" { bad -= 1; if bad < MOST_ENDED || chosen { out.push(r.clone()) } }
+        else if r.state == "done" && chosen { out.push(r.clone()) }
+    }
+    s.ended = move out
+}
+
+fn bubble_height(s:State,b:Bubble) -> f32 {
+    let n = b.lines.len().to_f32()
+    if b.role == "status" { return n*NOTE_LINE }
+    n*TALK_LINE+(if b.role == "user" { 2.0*BUBBLE_Y } else if s.detail && !b.foot.is_empty() { NOTE_LINE } else { 0.0 })
+}
+
+fn mine_height(t:str,w:f32,waits:bool) -> f32 { my_lines(t,w).len().to_f32()*TALK_LINE+2.0*BUBBLE_Y+(if waits { HIT } else { 0.0 }) }
+
+fn batch_at(s:State,batch:str) -> u64 {
+    let at:u64 = 0
+    for i in runs_of(s,batch) { let n = s.link.it.runs[i].at; if at == 0 || (n > 0 && n < at) { at = n } }
+    at
+}
+
+/// Everything in the conversation from top to bottom.
+pub fn talk_rows(s:State,w:f32) -> Vec<TalkRow> {
+    let out:Vec<TalkRow> = []
+    let k = s.link.it
+    let all = batches(s)
+    let shown:Vec<(u64,u64)> = []
+    for i in 0..all.len() { if batch_shown(s,all[i],i+1 == all.len()) { shown.push((batch_at(s,all[i]),i)) } }
+    let put:u64 = 0
+    for m in 0..k.log.len() {
+        while put < shown.len() && shown[put].0 > 0 && k.log[m].seq > shown[put].0 { batch_row(s,mut out,all,shown[put].1,w); put += 1 }
+        if said_by_run(s,k.log[m]) { continue }
+        let way = way_of(s,k.log[m])
+        if way is .Some(i) && !run_shown(s,k.runs[i]) { continue }
+        out.push(TalkRow { kind:.Said,i:m,key:"said-$m",tall:bubble_height(s,k.log[m]) })
+        if way is .Some(i) { in_order(s,mut out,i) }
+    }
+    while put < shown.len() { batch_row(s,mut out,all,shown[put].1,w); put += 1 }
+    for i in 0..k.cards.len() { if alone(s,k.cards[i]) { out.push(TalkRow { kind:.Alone,i,key:"item-${k.cards[i].seq}",tall:card_height(k.cards[i],w) }) } }
+    // Shown at once, before anybody has answered.
+    for i in 0..k.sent.len() { if talk_here(s,k.sent[i].talk) { out.push(TalkRow { kind:.Sent,i,key:"sent-$i",tall:mine_height(k.sent[i].text,w,false) }) } }
+    if any_wait(s) { out.push(TalkRow { kind:.Soon,key:"soon",tall:HIT }) }
+    for i in 0..k.queue.len() { if talk_here(s,k.queue[i].talk) { out.push(TalkRow { kind:.Held,i,key:"held-$i",tall:mine_height(k.queue[i].text,w,true) }) } }
+    if asides(s) > 0 { out.push(TalkRow { kind:.Others,key:"others",tall:others_height(s) }) }
+    if !s.shell.it.next.is_empty() { out.push(TalkRow { kind:.Next,key:"next",tall:HIT }) }
+    out
+}
+
+// The line of a run says that it broke off and has the button, or it went on since then.
+fn said_by_run(s:State,b:Bubble) -> bool {
+    if b.role != "status" || !b.text.ends_with("可以重试") { return false }
+    for r in s.link.it.runs { if talk_here(s,r.session) { return true } }
+    false
+}
+
+fn batch_row(s:State,mut out:Vec<TalkRow>,all:Vec<str>,i:u64,w:f32) { out.push(TalkRow { kind:.Batch,i,key:"batch-${all[i]}",tall:batch_height(s,all[i],w) }) }
+
+fn talk_height(rows:Vec<TalkRow>) -> f32 {
+    let h = 0.0f32
+    for i in 0..rows.len() { h += rows[i].tall+(if i > 0 { TALK_GAP } else { 0.0 }) }
+    h
+}
+
+/// The conversation in a room of `w` by `h`. Only what is in sight is drawn.
+fn talk_list(mut v:ui.View<Msg>,s:State,e:fast.Env,place:str,w:f32,h:f32,look:ui.Size) {
+    let k = s.link.it
+    let rows = talk_rows(s,w)
+    let all = talk_height(rows)+TALK_END
+    let far = std.num.max(0.0,all.to_f64()-h.to_f64())
+    let at = fast.Scroll { y:if k.away { std.num.min(k.at,far) } else { far } }
+    let y = 0.0f64
+    let top = 0.0f64
+    let first = rows.len()
+    let end:u64 = 0
+    for i in 0..rows.len() {
+        let below = y+rows[i].tall.to_f64()
+        if below > at.y && y < at.y+h.to_f64() {
+            if first == rows.len() { first = i; top = y }
+            end = i+1
+        }
+        y = below+TALK_GAP.to_f64()
+    }
+    let seen = 0.0f32
+    for i in first..end { seen += rows[i].tall+(if i > first { TALK_GAP } else { 0.0 }) }
+    let cut = v.style(ui.Style { clip_children:true })
+    v.stack("talk",ui.Box { h:.Fixed(h),style:cut }) { mut v =>
+        // Padding below nothing counts as nothing, so only a list can begin above the edge.
+        v.list("at",ui.Box { h:.Fill },ui.ListAt { first:0,end:1,anchor:0,top:(top-at.y).to_f32(),sticky:.None,count:1 }) { mut v =>
+            v.col("rows",ui.Box { h:.Fixed(seen),gap:TALK_GAP }) { mut v => for i in first..end { one_row(mut v,s,rows[i],place,w,look) } }
+        }
+        if k.away && far-at.y > FAR_OFF {
+            let round = floating(mut v,ICON*0.5)
+            v.stack("low",ui.Box { h:.Fill,pad:offset((w-ICON)*0.5,h-ICON-4.0) }) { mut v =>
+                v.stack("back",ui.Box { w:.Fixed(ICON),h:.Fixed(ICON),style:round }) { mut v => icon_at(mut v,"end","arrow-down","回到底部",ICON,18.0,false,.Above,.ScrollChat(0.0,false)) }
+            }
+        }
+    }
+    let desktop = e.platform is .Desktop
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dy,precise,.. } => {
+                let to = at.by(if precise || !desktop { dy.to_f64() } else { dy.to_f64()*WHEEL },1,all,h)
+                if to == at { .Take } else { .Send(Msg.ScrollChat(to.y,to.y < far)) }
+            }
+            _ => .Pass
+        }
+    }
+}
+
+fn one_row(mut v:ui.View<Msg>,s:State,r:TalkRow,place:str,w:f32,look:ui.Size) {
+    let k = s.link.it
+    match r.kind {
+        .Said => bubble(mut v,s,r,k.log[r.i],place,w)
+        .Batch => batch_card(mut v,s,batches(s)[r.i],w,look)
+        .Alone => item_card(mut v,k.cards[r.i],w,look)
+        .Sent => my_words(mut v,r,k.sent[r.i].text,false,w)
+        .Held => my_words(mut v,r,k.queue[r.i].text,true,w)
+        .Soon => v.row("soon",ui.Box { h:.Fixed(HIT),align:.Center }) { mut v => words_fill(mut v,"title",soon_words(s),13.0,ui.FACE_REGULAR,MUTED) }
+        .Others => others_list(mut v,s,w,look)
+        .Next => next_row(mut v,s)
+    }
+}
+
+fn next_row(mut v:ui.View<Msg>,s:State) {
+    v.row("next",ui.Box { h:.Fixed(HIT),gap:6.0 }) { mut v =>
+        for i in 0..std.num.min(s.shell.it.next.len(),3) {
+            let what = s.shell.it.next[i].clone()
+            let t = next_name(what)
+            push_button(mut v,what,t,0,fast.width(t,11.0)+24.0,.Ui(.Next(what.clone())))
+        }
+    }
+}
+
+fn said_lines(mut v:ui.View<Msg>,lines:Vec<str>,ink:u32) {
+    let st = v.style(ui.Style { font:ui.Font.sized(TALK_TEXT,ui.FACE_REGULAR),color:tint(ink) })
+    for i in 0..lines.len() { v.text_box("line-$i",lines[i],.Fill,.Fixed(TALK_LINE),st) }
+}
+
+// The person's words. While they wait in line they have an edge and no ground.
+fn my_bubble(mut v:ui.View<Msg>,lines:Vec<str>,waits:bool,w:f32) {
+    let wide = 0.0f32
+    for l in lines { wide = std.num.max(wide,fast.width(l,TALK_TEXT)) }
+    let ground = if waits { ui.Style { radius:BUBBLE_ROUND,border_w:1.0,border:tint(LINES) } } else { ui.Style { radius:BUBBLE_ROUND,bg:tint(QUIET) } }
+    v.col("words",ui.Box { w:.Fixed(std.num.min(wide+2.0*BUBBLE_X+2.0,w*BUBBLE_MOST)),h:.Fixed(lines.len().to_f32()*TALK_LINE+2.0*BUBBLE_Y),pad:ui.Insets.xy(BUBBLE_X,BUBBLE_Y),style:v.style(ground) }) { mut v => said_lines(mut v,lines,if waits { MUTED } else { INK }) }
+}
+
+fn my_words(mut v:ui.View<Msg>,r:TalkRow,t:str,waits:bool,w:f32) {
+    v.col(r.key,ui.Box { h:.Fixed(r.tall),align:.End }) { mut v =>
+        my_bubble(mut v,my_lines(t,w),waits,w)
+        if !waits { return }
+        v.row("acts",ui.Box { w:.Hug,h:.Fixed(HIT),align:.Center,gap:2.0 }) { mut v =>
+            words(mut v,"wait","排队中",12.0,ui.FACE_REGULAR,MUTED)
+            pale_act(mut v,"drop","取消排队",true,r.key,.Ui(.Unqueue(r.i)))
+        }
+    }
+}
+
+fn bubble(mut v:ui.View<Msg>,s:State,r:TalkRow,b:Bubble,place:str,w:f32) {
+    if b.role == "status" {
+        let st = v.style(ui.Style { font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(MUTED) })
+        v.col(r.key,ui.Box { h:.Fixed(r.tall) }) { mut v => for i in 0..b.lines.len() { v.text_box("line-$i",b.lines[i],.Fill,.Fixed(NOTE_LINE),st) } }
+        return
+    }
+    let mine = b.role == "user"
+    v.stack(r.key,ui.Box { h:.Fixed(r.tall) }) { mut v =>
+        // A finger can't lie over something, so there it always shows.
+        let near = place == "sheet" || v.hover_within(v.scope_id()) || s.shell.it.near == r.key
+        if mine { v.col("right",ui.Box { align:.End }) { mut v => my_bubble(mut v,b.lines,false,w) } } else {
+            v.col("words",ui.Box { h:.Fixed(b.lines.len().to_f32()*TALK_LINE) }) { mut v => said_lines(mut v,b.lines,INK) }
+            if s.detail && !b.foot.is_empty() { v.row("by",ui.Box { h:.Fixed(r.tall),pad:offset(0.0,r.tall-NOTE_LINE) }) { mut v => words(mut v,"who",b.foot,11.0,ui.FACE_REGULAR,MUTED) } }
+        }
+        acts_over(mut v,near,if mine { w-ACTS_MINE } else { 0.0 },r.tall-ACTS_OVER) { mut v =>
+            pale_act(mut v,"copy","复制",near,r.key,.Ui(.CopyWords(b.text.clone())))
+            if mine { pale_act(mut v,"edit","改一改再发",near,r.key,.Ui(.Example(b.text.clone(),place.clone()))) }
+        }
+    }
+}
+
+// "复制" and "改一改再发" side by side, from the right edge.
+const ACTS_MINE:f32 = 46.0+82.0+2.0+4.0
+
+/// Actions over the edge of what they belong to. They take no room, and show with the pointer or the keyboard.
+fn acts_over(mut v:ui.View<Msg>,near:bool,x:f32,y:f32,body:|mut ui.View<Msg>| -> ()) {
+    let over = v.style(ui.Style { overlay:true,blocks_input:false })
+    let look = v.style(if near { card_look(ROUND) } else { ui.Style { blocks_input:false } })
+    v.stack("over",ui.Box { w:.Fixed(1.0),h:.Fixed(1.0),pad:offset(x,y),style:over }) { mut v => v.row("acts",ui.Box { w:.Hug,h:.Fixed(HIT),gap:2.0,style:look }) { mut v => body(mut v) } }
+}
+
+/// Something to do that shows once the pointer or the keyboard is near `row`. It is always there for a screen reader.
+fn pale_act(mut v:ui.View<Msg>,key:str,t:str,near:bool,row:str,move m:Msg) {
+    let st = v.style(ui.Style { radius:ROUND,hover_bg:tint(QUIET),pad:ui.Insets.xy(8.0,0.0) })
+    v.row(key,ui.Box { w:.Fixed(fast.width(t,12.0)+22.0),h:.Fixed(HIT),align:.Center,style:st }) { mut v =>
+        v.on_click(move m)
+        if near { words(mut v,"text",t,12.0,ui.FACE_REGULAR,MUTED); v.decorative() }
+    }
+    v.on_input_masked(ui.InputMask.of(.Focus)) { move _ => .Send(Msg.Ui(.Near(row.clone()))) }
+    v.describe_label(t)
+}
+
+/// Takes words out of the line. They go back into the box when it is empty, so nothing typed is lost.
+fn unqueue(mut s:State,i:u64) {
+    if i >= s.link.it.queue.len() { return }
+    let w = s.link.it.queue.remove(i) catch { _ => return }
+    if s.link.it.text.is_empty() { s.link.it.text = w.text.clone() }
+    forget_asked(mut s,"")
+}
+
+/// The words came back through the inbox, so they are no longer only here.
+fn heard(mut s:State,text:str) {
+    for i in 0..s.link.it.sent.len() { if s.link.it.sent[i].text.trim() == text.trim() { let _ = s.link.it.sent.remove(i) catch { _ => return }; return } }
+}
+
+// ---- a design ----
+
+/// The first page of a run: of the candidate, or of what became of it.
+fn first_page(s:State,run:str) -> Option<Board> {
+    let k = card_of(s,run)
+    if k < s.link.it.cards.len() && !s.link.it.cards[k].pages.is_empty() { return .Some(s.link.it.cards[k].pages[0].clone()) }
+    for t in s.link.it.taken { for c in t.cards { if c.run == run && !c.pages.is_empty() { return .Some(c.pages[0].clone()) } } }
+    // Taken before the last start: as it is on the canvas now.
+    for t in s.link.it.taken { for c in t.cards { if c.run == run { for id in t.first..t.first+t.pages { if board_of(s,id) is .Some(d) { return .Some(d) } } } } }
+    .None
+}
+
+fn thumb(mut v:ui.View<Msg>,d:Board) {
+    let wide:f32 = if d.w > d.h { 96.0 } else { 54.0 }
+    v.stack("thumb",ui.Box { w:.Fixed(wide),h:.Fixed(THUMB),style:v.style(ui.Style { radius:6.0,bg:tint(WHITE),border_w:1.0,border:tint(LINES),clip_children:true }) }) { mut v => proof(mut v,d,wide,THUMB*8.0,true) }
+}
+
+// Pages, and in the detailed view by whom and how long.
+fn design_facts(s:State,r:Run) -> str { if s.detail { run_facts(r,9999.0) } else { pages_text(r) } }
+
+/// A design with a small picture. Pressing it goes there on the canvas.
+fn design_card(mut v:ui.View<Msg>,s:State,r:Run,w:f32,look:ui.Size) {
+    let d = first_page(s,r.run) ?? return
+    let k = open_card(s,r.run)
+    let offered = k < s.link.it.cards.len()
+    let several = r.of > 1
+    let go = if !offered { Msg.Ui(.ShowTaken(r.run.clone(),look.w,look.h)) } else if look.w == 0.0 { Msg.SeeItem(s.link.it.cards[k].seq) } else { Msg.Ui(.Look(s.link.it.cards[k].seq,look.w,look.h)) }
+    let key = "design-${r.run}"
+    v.stack("design",ui.Box { h:.Fixed(design_height(s,r)),pad:offset(0.0,CARD_GAP) }) { mut v =>
+        let near = look.w == 0.0 || v.hover_within(v.scope_id()) || s.shell.it.near == key
+        let st = v.style(ui.Style { radius:BUBBLE_ROUND,border_w:1.0,border:tint(LINES),bg:tint(WHITE) })
+        v.col("card",ui.Box { h:.Fixed(design_height(s,r)-CARD_GAP),pad:ui.Insets.all(CARD_PAD),gap:8.0,style:st }) { mut v =>
+            v.row("open",ui.Box { h:.Fixed(THUMB),gap:12.0,align:.Center,style:v.style(ui.Style { radius:6.0,hover_bg:tint(SOFT) }) }) { mut v =>
+                v.on_click(move go)
+                thumb(mut v,d)
+                v.col("about",ui.Box { gap:4.0 }) { mut v =>
+                    words_fill(mut v,"way",cut_to(way_name(r),13.0,w-2.0*CARD_PAD-124.0),13.0,ui.FACE_MEDIUM,INK)
+                    words_fill(mut v,"facts",design_facts(s,r),12.0,ui.FACE_REGULAR,MUTED)
+                    let looked = check_says(s,r)
+                    if !looked.is_empty() { words_fill(mut v,"check",looked,12.0,ui.FACE_REGULAR,MUTED) }
+                }
+                v.decorative()
+            }
+            v.describe_label("${way_name(r)}，${design_facts(s,r)}，在画布上看")
+            if offered { v.row("act",ui.Box { h:.Fixed(HIT),gap:6.0 }) { mut v =>
+                if several { push_button(mut v,"take","用这个方向",if near || run_in_sight(s,r.run) { 1 } else { 0 },88.0,.TakeItem(s.link.it.cards[k].seq)) } else { card_buttons(mut v,s.link.it.cards[k]) }
+            } }
+        }
+        // One thing to decide at a time. The rest is here once somebody looks at the card.
+        let wide = 2.0*48.0+(if offered && several { 48.0 } else { 0.0 })
+        acts_over(mut v,near,w-CARD_PAD-wide,design_height(s,r)-CARD_GAP-CARD_PAD-HIT) { mut v =>
+            if offered && several { pale_act(mut v,"drop","不要",near,key,.DropItem(s.link.it.cards[k].seq)) }
+            pale_act(mut v,"copy","复制",near,key,.Ui(.CopyWords(design_text(r))))
+            pale_act(mut v,"redo","重画",near,key,.Ui(.DrawAgain(r.run.clone())))
+        }
+    }
+}
+
+fn design_height(s:State,r:Run) -> f32 { THUMB+2.0*CARD_PAD+(if open_card(s,r.run) < s.link.it.cards.len() { HIT+8.0 } else { 0.0 })+CARD_GAP }
+
+/// Whether the canvas was last led to this design, and is still there.
+fn run_in_sight(s:State,run:str) -> bool { s.link.it.sight == run && s.link.it.camera == camera_of(s) }
+
+fn has_design(s:State,r:Run) -> bool { r.state == "done" && run_shown(s,r) && first_page(s,r.run) is .Some(_) }
+
+fn design_text(r:Run) -> str {
+    let t = way_name(r)
+    for i in 0..r.screens.len() { t.push(if i == 0 { "：" } else { "、" }); t.push(r.screens[i].name) }
+    t
+}
+
+/// Shows the pages of a design that was taken, where they lie now.
+fn show_taken(mut s:State,run:str,w:f32,h:f32) {
+    if w > 0.0 { s.link.it.room_w = w; s.link.it.room_h = h }
+    for i in 0..s.link.it.taken.len() {
+        let here = false
+        for c in s.link.it.taken[i].cards { if c.run == run { here = true } }
+        let from = s.link.it.taken[i].first
+        let end = from+s.link.it.taken[i].pages
+        if here { frame_pages(mut s,from,end); return }
+    }
+}
+
+/// The last words of the person before the number `at` in the inbox. 0 is the end.
+fn said_before(s:State,at:u64) -> str {
+    let said = ""
+    for b in s.link.it.log { if b.role == "user" && (at == 0 || b.seq < at) { said = b.text.clone() } }
+    said
+}
+
+/// Sends the words a design was made from once more. What is there stays.
+fn draw_again(mut s:State,run:str,mut fx:fast.Fx<Msg>) {
+    let i = run_index(s,run)
+    if i >= s.link.it.runs.len() { return }
+    let at = s.link.it.runs[i].at
+    let said = said_before(s,at)
+    // The last request is known with everything that went with it. It may stand in only for the newest run.
+    let last = s.link.it.last.clone()
+    let newest = s.link.it.runs[i].batch == s.link.it.runs[s.link.it.runs.len()-1].batch
+    let w = if !last.text.is_empty() && ((said.is_empty() && newest) || said.trim() == last.text.trim()) { last } else { Wish { text:move said,ways:1,with:with_sent(s) } }
+    if w.text.is_empty() { s.note.it = "找不到当时的话，请重新说一次"; return }
+    w.hold = talk_live(s)
+    wish(mut s,move w,mut fx)
+}

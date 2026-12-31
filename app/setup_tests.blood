@@ -1,0 +1,106 @@
+namespace app.tests
+
+const LOADING:str = "\"have\":\"\",\"doing\":\"install\",\"phase\":\"download\",\"got\":52428800,\"size\":177929905,\"say\":\"正在下载 Codex。\""
+
+fn setting(need:str,codex:str,fields:str) -> str {
+    let agy = "{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":false,\"state\":\"${if need == "out" { "out" } else { "missing" }}\",\"why\":\"${if need == "out" { "还没有登录" } else { "没有安装" }}\",\"models\":[]}"
+    let its = "{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":false,\"state\":\"$codex\",\"why\":\"${if codex == "out" { "还没有登录" } else { "没有安装" }}\",\"models\":[]}"
+    let (say,command) = if need == "out" { ("反重力和 Codex 都还没有登录。","agy login") } else if codex == "out" { ("Codex 还没有登录。","codex login") } else { ("这台 Mac 上没有找到反重力或 Codex，画图要用其中一个。","curl x") }
+    "{\"api\":1,\"workspace\":\"w\",\"seq\":0,\"busy\":false,\"agents\":[$agy,$its],\"sessions\":[],\"need\":{\"state\":\"${if codex == "out" { "out" } else { need }}\",\"say\":\"$say\",\"step\":\"在终端运行下面这行。\",\"command\":\"$command\"},\"setup\":{$fields,\"source\":\"releases.openai.com\",\"mb\":178}}"
+}
+
+fn setting_desk(need:str,codex:str,fields:str) -> Desk {
+    let d = started(["--canvas-server"])
+    let _ = reply(mut d,"/v1/state",setting(need,codex,fields))
+    d
+}
+
+fn setup_id(place:str) -> ui.Id { app.compose_box(place).child("need").child("setup") }
+
+test "without Codex one press installs it, with where it comes from and its size" {
+    let d = setting_desk("missing","missing","\"have\":\"\"")
+    act(mut d,.Say("做一个报名页"))
+    let p = app.setup_now(d.s)
+    assert p.button == "安装 Codex" && p.act == "install"
+    assert p.step.contains("releases.openai.com") && p.step.contains("178 MB")
+    // No line for the terminal beside it.
+    assert app.need_seen(d.s).command.is_empty()
+    act(mut d,.Ui(.Setup("install")))
+    // At once, and only once.
+    assert app.setup_now(d.s).act == "cancel" && waiting(d,"/v1/setup") == 1
+    act(mut d,.Ui(.Setup("install")))
+    assert waiting(d,"/v1/setup") == 1
+    assert reply(mut d,"/v1/setup",DONE).body.contains("\"do\":\"install\"")
+    let _ = reply(mut d,"/v1/state",setting("missing","missing",LOADING))
+    let p = app.setup_now(d.s)
+    assert p.say == "正在下载 Codex。" && p.step == "52 / 178 MB" && p.part > 0.29 && p.part < 0.30 && p.button == "取消"
+    // It is asked about every second.
+    beat(mut d)
+    assert waiting(d,"/v1/state") == 1
+    act(mut d,.Ui(.Setup("cancel")))
+    assert reply(mut d,"/v1/setup",DONE).body.contains("cancel")
+    // The answer to the question from before the press comes late and changes nothing.
+    let _ = reply(mut d,"/v1/state",setting("missing","missing","\"have\":\"\""))
+    assert app.setup_now(d.s).act == "cancel"
+    let _ = reply(mut d,"/v1/state",setting("missing","out","\"have\":\"ours\""))
+    let p = app.setup_now(d.s)
+    assert p.button == "登录 Codex" && p.act == "login" && d.s.link.it.text == "做一个报名页"
+    act(mut d,.Ui(.Setup("login")))
+    let _ = reply(mut d,"/v1/setup",DONE)
+    let _ = reply(mut d,"/v1/state",setting("missing","out","\"have\":\"ours\",\"doing\":\"login\",\"phase\":\"browser\",\"say\":\"在浏览器里登录后会自动继续。\""))
+    assert app.setup_now(d.s).say == "在浏览器里登录后会自动继续。" && app.setup_now(d.s).act == "cancel"
+    // Signed in: nothing is in the way, and the words go out.
+    beat(mut d)
+    let _ = reply(mut d,"/v1/state",HELLO)
+    assert app.need_now(d.s).say.is_empty()
+    let _ = reply(mut d,"/v1/sync",DONE)
+    act(mut d,.SendChat)
+    assert waiting(d,"/v1/chat")+waiting(d,"/v1/sync") == 1
+}
+
+test "a failure says why and offers the same again" {
+    let bad = "\"failed\":\"offline\",\"say\":\"连不上 OpenAI 的服务。\",\"step\":\"检查网络或代理，然后再点一次。\""
+    let d = setting_desk("missing","missing","\"have\":\"\",$bad")
+    let p = app.setup_now(d.s)
+    assert p.say == "连不上 OpenAI 的服务。" && p.step.contains("检查网络") && p.act == "install"
+    let d = setting_desk("missing","out","\"have\":\"own\",$bad")
+    assert app.setup_now(d.s).act == "login"
+    // What the server refuses is said too.
+    act(mut d,.Ui(.Setup("login")))
+    let _ = reply(mut d,"/v1/setup","{\"ok\":false,\"error\":\"还没有安装 Codex。\"}")
+    assert d.s.note.it == "还没有安装 Codex。" && app.setup_now(d.s).act == "login"
+    // Nothing but the known words is sent.
+    act(mut d,.Ui(.Setup("rm")))
+    assert waiting(d,"/v1/setup") == 0
+}
+
+test "signed out of both, either one is enough, and an older server still shows its command" {
+    let d = setting_desk("out","out","\"have\":\"own\"")
+    assert app.setup_now(d.s).act == "login" && app.need_seen(d.s).command == "agy login"
+    let d = started(["--canvas-server"])
+    let _ = reply(mut d,"/v1/state",needing("out","Codex 还没有登录。","在终端运行下面这行。","codex login"))
+    assert app.setup_now(d.s).act.is_empty() && app.need_seen(d.s).command == "codex login"
+}
+
+test "the card is as tall as it was reckoned in every state, on the start page and in the menu" {
+    for (need,codex,fields) in [("missing","missing","\"have\":\"\""),("missing","missing",LOADING.clone()),("missing","missing","\"have\":\"\",\"failed\":\"space\",\"say\":\"磁盘空间不够，安装 Codex 需要约 1 GB。\",\"step\":\"腾出空间后再点一次。\""),("missing","out","\"have\":\"ours\""),("out","out","\"have\":\"own\"")] {
+        for (place,w,h) in [("start",1280.0f32,820.0f32),("start",900.0,700.0),("first",390.0,820.0)] {
+            let d = setting_desk(need,codex,fields)
+            let p = pane_of(d.s,w,h)
+            let all = place_of(p,app.compose_box(place).child("need"))
+            let own = place_of(p,setup_id(place))
+            let button = place_of(p,setup_id(place).child("acts").child("act"))
+            assert button.w > 40.0 && button.x >= 0.0 && button.x+button.w <= w && own.h > 0.0
+            assert button.y+button.h <= all.y+all.h+0.5 && all.y+all.h <= h
+        }
+        let d = setting_desk(need,codex,fields)
+        act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+        act(mut d,.Ui(.Who("codex",false)))
+        let p = pane_of(d.s,1280.0,820.0)
+        let card = place_of(p,card_id("side"))
+        let button = place_of(p,right_id("side").child("why").child("setup").child("acts").child("act"))
+        assert button.w > 40.0 && button.y+button.h <= card.y+card.h && button.x+button.w <= card.x+card.w
+        press_id(mut p,right_id("side").child("why").child("setup").child("acts").child("act"))
+        assert p.s.shell.it.menu == "models-side"
+    }
+}

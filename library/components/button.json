@@ -1,0 +1,64 @@
+{
+  "id": "button", "title": "按钮", "when": "让用户做一件明确的事；一屏只放一个主按钮，文字写清结果，例如“支付 ¥80”。", "avoid": "不要用“确定”“提交”这类看不出结果的词。",
+  "note": "次要按钮用浅底不描边；要描边时，边框和文字同色。图标写 icon，停用时加 opacity 40，并去掉 link。", "width": 390,
+  "states": [
+    {
+      "name": "主要",
+      "node": {
+        "type": "button", "text": "保存修改", "width": "fill", "height": 48, "fill": "#17614F", "color": "#FFFFFF", "radius": 10
+      }
+    },
+    {
+      "name": "次要",
+      "node": {
+        "type": "button", "text": "先不保存", "width": "fill", "height": 48, "fill": "#F3F4F1", "radius": 10, "color": "#1B1D22"
+      }
+    },
+    {
+      "name": "危险",
+      "node": {
+        "type": "button", "text": "删除这份合同", "width": "fill", "height": 48, "fill": "#C43D2B", "color": "#FFFFFF", "radius": 10,
+        "icon": "trash-2"
+      }
+    },
+    {
+      "name": "停用",
+      "node": {
+        "type": "button", "text": "保存修改", "width": "fill", "height": 48, "fill": "#17614F", "color": "#FFFFFF", "radius": 10,
+        "opacity": 40
+      }
+    },
+    {
+      "name": "进行中",
+      "node": {
+        "type": "button", "text": "正在保存…", "width": "fill", "height": 48, "fill": "#E4F0EB", "color": "#17614F", "radius": 10,
+        "icon": "refresh-cw"
+      }
+    },
+    {
+      "name": "并排：次要在左",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill",
+        "children": [
+          {"type": "button", "text": "取消", "width": 112, "height": 48, "fill": "#F3F4F1", "radius": 10, "color": "#1B1D22"},
+          {
+            "type": "button", "text": "发送邀请", "width": "fill", "height": 48, "fill": "#17614F", "color": "#FFFFFF", "radius": 10,
+            "icon": "send"
+          }
+        ]
+      }
+    },
+    {
+      "name": "主要", "theme": "dark",
+      "node": {
+        "type": "button", "text": "保存修改", "width": "fill", "height": 48, "fill": "#7FD0B6", "color": "#14171A", "radius": 10
+      }
+    },
+    {
+      "name": "次要", "theme": "dark",
+      "node": {
+        "type": "button", "text": "先不保存", "width": "fill", "height": 48, "fill": "#14171A", "stroke": "#F5F6F4", "radius": 10
+      }
+    }
+  ]
+}

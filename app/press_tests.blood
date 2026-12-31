@@ -1,0 +1,121 @@
+namespace app.tests
+
+// Everything to press in the conversation is at least 28 by 28, however small it looks.
+
+fn small_in(s:app.State,w:f32) -> str {
+    let p = pane_of(s,w,820.0)
+    p.w.prefer(.Instant)
+    present(mut p)
+    small_ones(p)
+}
+
+fn shown_menu(s:app.State,menu:str,who:str) -> app.State {
+    let d = able_desk()
+    d.s = s.clone()
+    act(mut d,.Ui(.Menu(menu.clone(),0.0,0.0)))
+    if !who.is_empty() { act(mut d,.Ui(.Who(who.clone(),false))) }
+    d.s.clone()
+}
+
+test "the box for words and its menus have room to press" {
+    for w in [1280.0f32,800.0] {
+        let place = if w < app.WIDE { "first" } else { "start" }
+        let d = able_desk()
+        attach(mut d)
+        assert small_in(d.s,w) == ""
+        d.s.versus = true
+        for menu in ["models-$place","styles-$place","picture-$place"] { assert small_in(shown_menu(d.s,menu,""),w) == "" }
+        for who in ["agy","claude"] { assert small_in(shown_menu(d.s,"models-$place",who),w) == "" }
+    }
+}
+
+test "the cards of what is drawn have room to press, also a page that failed" {
+    let d = looked_at()
+    act(mut d,.Select(0))
+    deliver(mut d,4,item(4,"screens",corrected("scr-2","scr-1",corrected_pages())))
+    assert small_in(d.s,1280.0) == ""
+    let e = checking_desk()
+    let half = run_body("r-1",1,1,"done","方向名",two_screens("ready","failed")).replace("\"error\":\"\"","\"error\":\"一页没有画成\"")
+    deliver(mut e,2,"${item(1,"run",half)},${item(2,"screens",run_screens("r-1","scr-1"))}")
+    assert small_in(e.s,1280.0) == "" && small_in(shown_menu(e.s,"talks",""),1280.0) == ""
+}
+
+test "in a narrow window a menu stands at the box for words, not in the middle of nowhere" {
+    let d = able_desk()
+    for w in [800.0f32,900.0,1280.0] {
+        let place = if w < 860.0 { "first" } else { "start" }
+        let p = pane_of(shown_menu(d.s,"styles-$place",""),w,1000.0)
+        let row = p.w.rect_of(under_of(place)) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        let card = p.w.rect_of(app.styles_id(place).child("at").child("card")) ?? ui.Rect.new(-1.0,0.0,0.0,0.0)
+        assert (card.y-row.y-row.h-2.0).abs() < 1.0
+        assert (card.x-row.x).abs() < 1.0
+    }
+}
+
+// Which buttons a click without the pointer misses in this window. An open menu lies over all else, so only the menu counts.
+fn deaf(s:app.State,w:f32,left:f32) -> str {
+    let p = pane_of(s,w,820.0)
+    p.w.prefer(.Instant)
+    present(mut p)
+    covered_from(p,left)
+}
+
+test "a screen reader opens the model, the level and all else around the box for words" {
+    let d = able_desk()
+    act(mut d,.Ui(.Model("agy","neon")))
+    assert deaf(d.s,1280.0,0.0) == ""
+    assert deaf(d.s,800.0,0.0) == ""
+    // Beside the canvas too, with a talk, its title, and a design that waits.
+    assert deaf(talks_desk().s,1280.0,0.0) == ""
+    let e = looked_at()
+    e.s.link.it.helpers = rich_desk().s.link.it.helpers.clone()
+    e.s.link.it.rich = true
+    act(mut e,.Ui(.Model("agy","neon")))
+    assert deaf(e.s,1280.0,0.0) == ""
+    act(mut e,.Ui(.Shelf(true)))
+    assert deaf(e.s,1280.0,0.0) == ""
+    // In a menu too. The ground that closes it lies below its card on purpose.
+    for menu in ["talks","main","add-side","styles-side","ways-side","picture-side"] {
+        let f = desk()
+        f.s = e.s.clone()
+        act(mut f,.Ui(.Menu(menu.clone(),0.0,0.0)))
+        assert deaf(f.s,1280.0,0.0) == "关闭菜单 "
+    }
+}
+
+test "a screen reader's press on the words of the model button opens the card" {
+    for (key,sub) in [("model",""),("level","level")] {
+        let d = rich_desk()
+        act(mut d,.Ui(.Model("agy","neon")))
+        let p = pane_of(d.s,1280.0,820.0)
+        assert covered_from(p,0.0) == ""
+        input_of(mut p,.Activate { id:foot_id().child(key) })
+        assert p.s.shell.it.menu == "models-side" && p.s.shell.it.sub == sub
+    }
+}
+
+// Only what lies in the card: the rest is behind it on purpose.
+fn deaf_in(s:app.State,id:ui.Id) -> str {
+    let p = pane_of(s,1280.0,820.0)
+    p.w.prefer(.Instant)
+    present(mut p)
+    let r = p.w.rect_of(id) ?? no_rect()
+    assert r.w > 0.0
+    covered_in(p,r)
+}
+
+test "a screen reader reaches every row and button of the card of models" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Model("agy","neon")))
+    for who in ["agy","claude"] { assert deaf_in(shown_menu_of(d,"models-side",who),card_id("side")) == "" }
+    act(mut d,.Ui(.Levels("side")))
+    assert deaf_in(d.s,card_id("side")) == ""
+}
+
+fn shown_menu_of(d:Desk,menu:str,who:str) -> app.State {
+    let e = desk()
+    e.s = d.s.clone()
+    act(mut e,.Ui(.Menu(menu.clone(),0.0,0.0)))
+    act(mut e,.Ui(.Who(who.clone(),false)))
+    e.s.clone()
+}

@@ -1,0 +1,347 @@
+namespace engine
+
+/// A side of a node, before its rotation. `Auto` takes the one that faces the other end.
+@derive(Copy, Eq, Show, std.Json) pub enum Side { Auto, Top, Right, Bottom, Left }
+
+/// Where a connector ends.
+@derive(Copy, Eq, Show, std.Json) pub enum End {
+    /// A point in the coordinates of the connector's parent.
+    Point { x: f64, y: f64 }
+    /// A place on the border of a node, `at` from 0 to 1 along the side: left to right or top to bottom.
+    /// It may name a node that is gone. Then the connector is kept but neither drawn nor hit, so that
+    /// undoing the removal brings it back. See `removal`.
+    Node { id: NodeId, side: Side, at: f64 }
+}
+
+@derive(Copy, Eq, Show, std.Json) pub enum Route { Straight, Orthogonal }
+
+/// The mark at an end. The last four are the crow's feet of an entity diagram.
+@derive(Copy, Eq, Show, std.Json) pub enum Head { Nothing, Arrow, Triangle, Cross, Circle, One, ZeroOne, Many, ZeroMany }
+
+/// The label sits on the line, which leaves room for it, or above or to the right of its point on the line.
+@derive(Copy, Eq, Show, std.Json) pub enum LabelPlace { On, Above, Right }
+
+/// What makes a node of kind `Connector` a line. Its label is the node's `text`, in the node's `fill` color.
+/// The node's own position, size and rotation don't count: the line follows its ends.
+@derive(Eq, Show, std.Json) @std.Json(deny_unknown_fields) pub struct Wire {
+    pub from: End
+    pub to: End
+    pub route: Route = .Orthogonal
+    /// The mark at `from`.
+    pub tail: Head = .Nothing
+    /// The mark at `to`.
+    pub head: Head = .Triangle
+    pub dashed: bool = false
+    /// Points on the way, in the coordinates of the connector's parent. They stay where they are when an end moves.
+    pub bends: Vec<Point> = []
+    pub label: LabelPlace = .On
+    /// How far along the line the label is, from 0 to 1.
+    pub label_at: f64 = 0.5
+}
+
+/// The most bends in one connector.
+pub const MAX_BENDS: u64 = 256
+
+pub fn End.node(e: End) -> Option<NodeId> { if e is .Node { id, .. } { .Some(id) } else { .None } }
+
+/// The connectors with an end on one of `ids` or on anything inside them.
+pub fn wires_on(s: Scene, ids: Vec<NodeId>) -> Vec<NodeId> {
+    let inside: Set<NodeId> = Set.new()
+    for id in ids { if slot_of(s, id) is .Some(at) { for g in walk(s, at) { inside.insert(s.slots[g].node.id) } } }
+    let out: Vec<NodeId> = []
+    for at in walk(s, 0) {
+        let n = s.slots[at].node
+        let .Some(w) = n.wire else { continue }
+        for e in [w.from, w.to] {
+            if e.node() is .Some(id) { if inside.contains(id) { out.push(n.id); break } }
+        }
+    }
+    out
+}
+
+/// Steps that remove a node together with every connector that ends on it or inside it.
+pub fn removal(s: Scene, id: NodeId) -> Vec<Op> {
+    let gone: Set<NodeId> = Set.new()
+    if slot_of(s, id) is .Some(at) { for g in walk(s, at) { gone.insert(s.slots[g].node.id) } }
+    let out: Vec<Op> = [.Remove { id: w } for w in wires_on(s, [id]) if !gone.contains(w)]
+    out.push(.Remove { id })
+    out
+}
+
+/// A connector as laid out, in its own box's coordinates.
+priv struct Line { points: Vec<Point>, label: Rect }
+
+/// One end: where it is, the direction that leads away from the node, and the node's upright box.
+@derive(Copy) priv struct Stop { p: Point, out: Point, box: Rect }
+
+/// Where node `at` is as seen from the parent of a connector.
+@derive(Copy) priv struct Seen { slot: u64, to: Transform, w: f64, h: f64, box: Rect }
+
+priv fn seen(l: LayoutResult, s: Scene, back: Transform, e: End) -> Option<Seen> {
+    let .Some(id) = e.node() else { return .None }
+    let .Some(slot) = slot_of(s, id) else { return .None }
+    if l.at[slot] == NOWHERE { return .None }
+    let p = l.items[l.at[slot]]
+    if p.line { return .None }
+    let to = back.times(p.world)
+    .Some(Seen { slot, to, w: p.rect.w, h: p.rect.h, box: to.bounds(p.rect.w, p.rect.h) })
+}
+
+priv fn Rect.middle(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
+
+/// The axis that best leads from one box to another.
+priv fn facing(a: Rect, b: Rect) -> Point {
+    let across = std.f64.max(b.x - a.right(), a.x - b.right())
+    let down = std.f64.max(b.y - a.bottom(), a.y - b.bottom())
+    if down >= across { Point { y: if b.middle().y >= a.middle().y { 1.0 } else { -1.0 } } }
+    else { Point { x: if b.middle().x >= a.middle().x { 1.0 } else { -1.0 } } }
+}
+
+priv fn normal(side: Side) -> Point {
+    match side { .Top => Point { y: -1.0 }, .Right => Point { x: 1.0 }, .Auto | .Bottom => Point { y: 1.0 }, .Left => Point { x: -1.0 } }
+}
+
+/// The transform without its shift.
+priv fn Transform.turn(t: Transform, p: Point) -> Point { Point { x: t.a * p.x + t.c * p.y, y: t.b * p.x + t.d * p.y } }
+
+priv fn stop(s: Scene, e: End, own: Option<Seen>, other: Option<Seen>, there: End, first: bool) -> Stop {
+    let far = if other is .Some(o) { o.box } else if there is .Point { x, y } { Rect { x, y } } else { Rect {} }
+    match e {
+        .Point { x, y } => Stop { p: Point { x, y }, out: facing(Rect { x, y }, far), box: Rect { x, y } }
+        .Node { id, side, at } => {
+            let .Some(o) = own else { return Stop { p: Point {}, out: Point {}, box: Rect {} } }
+            let wanted = if there.node() == .Some(id) { normal(if first { .Right } else { .Bottom }) } else { facing(o.box, far) }
+            let best = side
+            if side is .Auto {
+                let most = -2.0
+                for k in [Side.Bottom, .Right, .Top, .Left] {
+                    let n = o.to.turn(normal(k))
+                    let fit = n.x * wanted.x + n.y * wanted.y
+                    if fit > most + EDGE { most = fit; best = k }
+                }
+            }
+            let n = o.to.turn(normal(best))
+            // Lines leave along an axis even when the node is turned.
+            let out = if std.f64.abs(n.x) > std.f64.abs(n.y) + EDGE { Point { x: if n.x > 0.0 { 1.0 } else { -1.0 } } }
+                else { Point { y: if n.y > 0.0 { 1.0 } else { -1.0 } } }
+            Stop { p: o.to.apply(border(s.slots[o.slot].node, o.w, o.h, best, at)), out, box: o.box }
+        }
+    }
+}
+
+/// How far a quarter circle of radius `r` lies inside its square, `d` from the corner.
+priv fn sagitta(d: f64, r: f64) -> f64 {
+    if d >= r || r <= 0.0 { return 0.0 }
+    r - std.f64.sqrt(std.f64.max(r * r - (r - d) * (r - d), 0.0))
+}
+
+/// A place on the outline of a node, in its own coordinates.
+priv fn border(n: Node, w: f64, h: f64, side: Side, at: f64) -> Point {
+    let x = w * at
+    let y = h * at
+    let upright = side is .Left | .Right
+    // How far the outline is inside the box here.
+    let ends = std.f64.min(at, 1.0 - at)
+    let inset = if n.kind is .Ellipse {
+        let half = if upright { w / 2.0 } else { h / 2.0 }
+        half * sagitta(ends * 2.0, 1.0)
+    } else {
+        match n.outline {
+            .Box | .Module => {
+                let r = std.f64.min(n.radius, std.f64.min(w, h) / 2.0)
+                sagitta(ends * (if upright { h } else { w }), r)
+            }
+            .Diamond => (0.5 - ends) * (if upright { w } else { h })
+            .Hexagon => {
+                let k = notch(w, h)
+                if upright { k * (1.0 - 2.0 * ends) } else if k > 0.0 { h / 2.0 * std.f64.max(1.0 - ends * w / k, 0.0) } else { 0.0 }
+            }
+            .Slant => {
+                let k = notch(w, h)
+                match side {
+                    .Left => return Point { x: k * (1.0 - at), y }
+                    .Right => return Point { x: w - k * at, y }
+                    // Where the box is wider than the outline, the nearest corner.
+                    .Top => return Point { x: std.f64.max(x, k) }
+                    .Bottom | .Auto => return Point { x: std.f64.min(x, w - k), y: h }
+                }
+            }
+            .Cylinder => if upright { 0.0 } else { cap(h) * sagitta(ends * 2.0, 1.0) }
+        }
+    }
+    match side {
+        .Top => Point { x, y: inset }
+        .Right => Point { x: w - inset, y }
+        .Bottom | .Auto => Point { x, y: h - inset }
+        .Left => Point { x: inset, y }
+    }
+}
+
+/// The room an orthogonal line keeps to the node it leaves.
+priv const STUB: f64 = 20.0
+
+/// An orthogonal way between two ends without bends.
+priv fn elbow(a: Stop, b: Stop) -> Vec<Point> {
+    // Work with the line leaving downwards or to the right; `flip` swaps the axes.
+    let flip = a.out.x != 0.0
+    let p = a.p.swapped(flip)
+    let q = b.p.swapped(flip)
+    let out = a.out.swapped(flip).y
+    let into = b.out.swapped(flip)
+    let leave = p.y + STUB * out
+    let mid: Vec<Point> = if into.x != 0.0 {
+        let ok = (q.y - p.y) * out > 0.0 && (p.x - q.x) * into.x > 0.0
+        let side = q.x + STUB * into.x
+        if ok { [Point { x: p.x, y: q.y }] } else { [Point { x: p.x, y: leave }, Point { x: side, y: leave }, Point { x: side, y: q.y }] }
+    } else if into.y == out {
+        let far = if out > 0.0 { std.f64.max(leave, q.y + STUB) } else { std.f64.min(leave, q.y - STUB) }
+        [Point { x: p.x, y: far }, Point { x: q.x, y: far }]
+    } else if (q.y - p.y) * out >= 0.0 {
+        let half = (p.y + q.y) / 2.0
+        [Point { x: p.x, y: half }, Point { x: q.x, y: half }]
+    } else {
+        // The other end lies behind: go round, between the two nodes or past both.
+        let ab = if flip { Rect { x: a.box.y, w: a.box.h } } else { a.box }
+        let bb = if flip { Rect { x: b.box.y, w: b.box.h } } else { b.box }
+        let lane = if ab.right() + 2.0 < bb.x { (ab.right() + bb.x) / 2.0 } else if bb.right() + 2.0 < ab.x { (bb.right() + ab.x) / 2.0 }
+            else { std.f64.max(ab.right(), bb.right()) + STUB }
+        let arrive = q.y - STUB * out
+        [Point { x: p.x, y: leave }, Point { x: lane, y: leave }, Point { x: lane, y: arrive }, Point { x: q.x, y: arrive }]
+    }
+    let points: Vec<Point> = [a.p]
+    for m in mid { points.push(m.swapped(flip)) }
+    points.push(b.p)
+    points
+}
+
+priv fn Point.swapped(p: Point, flip: bool) -> Point { if flip { Point { x: p.y, y: p.x } } else { p } }
+
+/// Every corner of the line from `a` to `b`.
+priv fn trace(w: Wire, a: Stop, b: Stop) -> Vec<Point> {
+    let right_angles = w.route is .Orthogonal
+    let all = if right_angles && w.bends.is_empty() { elbow(a, b) } else {
+        let points: Vec<Point> = [a.p]
+        for k in 0..=w.bends.len() {
+            let last = k == w.bends.len()
+            let q = if last { b.p } else { w.bends[k] }
+            let p = points[points.len() - 1]
+            if right_angles && p.x != q.x && p.y != q.y {
+                let down_first = if last { b.out.y == 0.0 } else { k == 0 && a.out.y != 0.0 }
+                points.push(if down_first { Point { x: p.x, y: q.y } } else { Point { x: q.x, y: p.y } })
+            }
+            points.push(q)
+        }
+        points
+    }
+    let out: Vec<Point> = []
+    for p in all {
+        while out.len() > 0 {
+            let n = out.len()
+            let last = out[n - 1]
+            if same(last.x, p.x) && same(last.y, p.y) { out.truncate(n - 1); continue }
+            if right_angles && n > 1 {
+                let before = out[n - 2]
+                if same(before.x, last.x) && same(last.x, p.x) || same(before.y, last.y) && same(last.y, p.y) { out.truncate(n - 1); continue }
+            }
+            break
+        }
+        out.push(p)
+    }
+    if out.len() == 1 { out.push(out[0]) }
+    out
+}
+
+priv fn same(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= EDGE }
+
+priv fn dist(a: Point, b: Point) -> f64 { std.f64.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) }
+
+priv fn between(a: Point, b: Point, t: f64) -> Point { Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+priv fn length(points: Vec<Point>) -> f64 {
+    let sum = 0.0
+    for i in 1..points.len() { sum += dist(points[i - 1], points[i]) }
+    sum
+}
+
+/// The point `far` px along the line.
+priv fn along(points: Vec<Point>, far: f64) -> Point {
+    let left = far
+    for i in 1..points.len() {
+        let d = dist(points[i - 1], points[i])
+        if left <= d && d > 0.0 { return between(points[i - 1], points[i], left / d) }
+        left -= d
+    }
+    points[points.len() - 1]
+}
+
+/// Places connector `i`. Without both ends it stays unplaced.
+priv fn connect(s: Scene, mut l: LayoutResult, i: u64, label: Size) {
+    let slot = l.items[i].slot
+    l.at[slot] = NOWHERE
+    let .Some(w) = s.slots[slot].node.wire else { return }
+    let parent = if l.items[i].parent == NOWHERE { Transform {} } else { l.items[l.items[i].parent].world }
+    let .Some(back) = parent.inverse() else { return }
+    let a = seen(l, s, back, w.from)
+    let b = seen(l, s, back, w.to)
+    if w.from.node().is_some() && a.is_none() || w.to.node().is_some() && b.is_none() { return }
+    let points = trace(w, stop(s, w.from, a, b, w.to, true), stop(s, w.to, b, a, w.from, false))
+    let tag = Rect {}
+    let has_label = !s.slots[slot].node.text.is_empty()
+    if has_label {
+        let p = along(points, length(points) * w.label_at)
+        tag = match w.label {
+            .On => Rect { x: p.x - label.w / 2.0, y: p.y - label.h / 2.0, w: label.w, h: label.h }
+            .Above => Rect { x: p.x - label.w / 2.0, y: p.y - label.h - 4.0, w: label.w, h: label.h }
+            .Right => Rect { x: p.x + 6.0, y: p.y - label.h / 2.0, w: label.w, h: label.h }
+        }
+    }
+    let x = points[0].x
+    let y = points[0].y
+    let right = x
+    let bottom = y
+    let corners = points.clone()
+    if has_label { corners.push(Point { x: tag.x, y: tag.y }); corners.push(Point { x: tag.right(), y: tag.bottom() }) }
+    for p in corners {
+        x = std.f64.min(x, p.x)
+        y = std.f64.min(y, p.y)
+        right = std.f64.max(right, p.x)
+        bottom = std.f64.max(bottom, p.y)
+    }
+    l.at[slot] = i
+    l.items[i].rect = Rect { x, y, w: right - x, h: bottom - y }
+    l.items[i].world = parent.times(Transform.translate(x, y))
+    l.items[i].bounds = l.items[i].world.bounds(right - x, bottom - y)
+    l.items[i].wire = l.lines.len()
+    l.lines.push(Line {
+        points: [Point { x: p.x - x, y: p.y - y } for p in points]
+        label: if has_label { Rect { x: tag.x - x, y: tag.y - y, ..tag } } else { Rect {} }
+    })
+}
+
+/// The corners of a connector on the canvas, from its start to its end. Empty when it isn't drawn.
+pub fn LayoutResult.line(l: LayoutResult, s: Scene, id: NodeId) -> Vec<Point> requires l.fits(s) {
+    let .Some(p) = l.find(s, id) else { return [] }
+    if !p.line { return [] }
+    [p.world.apply(q) for q in l.lines[p.wire].points]
+}
+
+/// The box of a connector's label on the canvas, or `.None` without one.
+pub fn LayoutResult.label(l: LayoutResult, s: Scene, id: NodeId) -> Option<Rect> requires l.fits(s) {
+    let .Some(p) = l.find(s, id) else { return .None }
+    if !p.line || l.lines[p.wire].label.w == 0.0 { return .None }
+    let r = l.lines[p.wire].label
+    .Some(p.world.times(Transform.translate(r.x, r.y)).bounds(r.w, r.h))
+}
+
+/// Whether a point in the connector's own coordinates is within `slop` of the line, or on its label.
+priv fn near_line(l: Line, p: Point, slop: f64) -> bool {
+    if l.label.w > 0.0 && l.label.contains(p) { return true }
+    for i in 1..l.points.len() {
+        let a = l.points[i - 1]
+        let b = l.points[i]
+        let d = dist(a, b)
+        let t = if d > 0.0 { std.f64.clamp(((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (d * d), 0.0, 1.0) } else { 0.0 }
+        if dist(between(a, b, t), p) <= slop { return true }
+    }
+    false
+}

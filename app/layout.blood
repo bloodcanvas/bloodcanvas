@@ -1,0 +1,364 @@
+namespace app
+
+fn layout_roots(s:State) -> Vec<u64> {
+    let ids:Vec<u64> = []
+    let m = bits(s)
+    for i in 0..s.doc.layers.len() {
+        if !contains_layer(m,i) { continue }
+        if !layer_editable(s.doc,i) { return [] }
+        let j = parent_index(s.doc,i)
+        let nested = false
+        for depth in 0..s.doc.layers.len() {
+            if j == 256 { break }
+            if contains_layer(m,j) { nested = true; break }
+            j = parent_index(s.doc,j)
+        }
+        if !nested { ids.push(i) }
+    }
+    ids
+}
+
+fn sort_axis(d:Board,mut ids:Vec<u64>,horizontal:bool) {
+    for k in 1..ids.len() {
+        let i = k
+        while i > 0 {
+            let a = d.layers[ids[i-1]]
+            let b = d.layers[ids[i]]
+            if (horizontal && a.x <= b.x) || (!horizontal && a.y <= b.y) { break }
+            let t = ids[i]
+            ids[i] = ids[i-1]
+            ids[i-1] = t
+            i -= 1
+        }
+    }
+}
+
+fn shift_tree(mut d:Board,i:u64,x:i32,y:i32) {
+    let dx = x-d.layers[i].x
+    let dy = y-d.layers[i].y
+    if dx == 0 && dy == 0 { return }
+    if d.layers[i].kind != "group" {
+        d.layers[i].x = x
+        d.layers[i].y = y
+        return
+    }
+    let one = Selection {}
+    include_layer(mut one,i)
+    let tree = descendants(d,one)
+    for j in 0..d.layers.len() {
+        if contains_layer(tree,j) { d.layers[j].x += dx; d.layers[j].y += dy }
+    }
+}
+
+pub fn nudge(mut s:State,x:i32,y:i32) {
+    if count(s) == 0 { nudge_boards(mut s,x,y); return }
+    if layout_roots(s).is_empty() { return }
+    let m = descendants(s.doc,bits(s))
+    let a = bounds(s.doc,m)
+    let dx = bound(x,-a.x,s.doc.w-a.r)
+    let dy = bound(y,-a.y,s.doc.h-a.b)
+    if dx == 0 && dy == 0 { return }
+    let before = s.doc.clone()
+    for i in 0..s.doc.layers.len() {
+        if contains_layer(m,i) { s.doc.layers[i].x += dx; s.doc.layers[i].y += dy }
+    }
+    follow(mut s.doc,before)
+    let w = bits(s).words
+    // The same places on another page are other layers. Boards moved by arrows start with 0, see `nudge_boards`.
+    let same:Vec<u64> = [1,s.active,w[0],w[1],w[2],w[3]]
+    if s.touch.it.nudged == s.revision && s.touch.it.nudged_pick == same { s.revision += 1 } else { remember(mut s,move before) }
+    s.touch.it.nudged = s.revision
+    s.touch.it.nudged_pick = move same
+}
+
+fn stack_children(mut d:Board,group:u64) -> bool {
+    let g = d.layers[group].clone()
+    let row = g.flow == "row"
+    let children:Vec<u64> = []
+    let fills:i32 = 0
+    let w = 0i32
+    let h = 0i32
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        if l.parent != g.id { continue }
+        if l.width_mode == "fill" { fills += 1 }
+        if row {
+            if !children.is_empty() { w += g.gap }
+            if l.width_mode != "fill" { w += l.w }
+            h = std.num.max(h,l.h)
+        } else {
+            if !children.is_empty() { h += g.gap }
+            h += l.h
+            if l.width_mode != "fill" { w = std.num.max(w,l.w) }
+        }
+        children.push(i)
+    }
+    if children.is_empty() { return false }
+    w += 2*g.padding
+    h += 2*g.padding
+    if fills > 0 {
+        if !row { g.w = std.num.max(g.w,w) }
+        let residual = if row { g.w-w } else { g.w-2*g.padding }
+        if (row && residual < fills) || residual <= 0 || g.w < w { return false }
+        w = g.w
+        for i in children {
+            if d.layers[i].width_mode != "fill" { continue }
+            let width = if row { residual/fills } else { residual }
+            d.layers[i].w = width
+            if row { residual -= width; fills -= 1 }
+        }
+    }
+    if w > d.w || h > d.h { return false }
+    g.w = w
+    g.h = h
+    g.x = bound(g.x,0,d.w-w)
+    g.y = bound(g.y,0,d.h-h)
+    let x = g.x+g.padding
+    let y = g.y+g.padding
+    for i in children {
+        shift_tree(mut d,i,x,y)
+        if row { x += d.layers[i].w+g.gap } else { y += d.layers[i].h+g.gap }
+    }
+    d.layers[group] = move g
+    true
+}
+
+fn children_of(d:Board,id:u64) -> Vec<u64> {
+    let ids:Vec<u64> = []
+    for i in 0..d.layers.len() { if d.layers[i].parent == id { ids.push(i) } }
+    ids
+}
+
+// The room between each layer and the next one on the way, below 0 where they overlap.
+fn rooms(d:Board,ids:Vec<u64>,row:bool) -> Vec<i32> {
+    let all = ids.clone()
+    sort_axis(d,mut all,row)
+    let out:Vec<i32> = []
+    for k in 1..all.len() {
+        let a = d.layers[all[k-1]]
+        let b = d.layers[all[k]]
+        out.push(if row { b.x-a.x-a.w } else { b.y-a.y-a.h })
+    }
+    out
+}
+
+fn middle_room(all:Vec<i32>) -> i32 {
+    if all.is_empty() { return 8 }
+    let v = all.clone()
+    for k in 1..v.len() {
+        let i = k
+        while i > 0 && v[i-1] > v[i] { let t = v[i]; v[i] = v[i-1]; v[i-1] = t; i -= 1 }
+    }
+    let n = v.len()
+    if n%2 == 1 { v[n/2] } else { (v[n/2-1]+v[n/2])/2 }
+}
+
+/// The way the layers already lie: beside each other or under each other. When both or neither fit, the longer side.
+fn lies_in_row(d:Board,ids:Vec<u64>,a:Bounds) -> bool {
+    let across = true
+    let down = true
+    for n in rooms(d,ids,true) { if n < 0 { across = false } }
+    for n in rooms(d,ids,false) { if n < 0 { down = false } }
+    if across != down { across } else { a.r-a.x > a.b-a.y }
+}
+
+// A stack goes through its layers in the order of the board, so that becomes the order in which they are seen.
+fn put_in_order(mut d:Board,ids:Vec<u64>,row:bool) {
+    let seen = ids.clone()
+    sort_axis(d,mut seen,row)
+    let layers:Vec<Layer> = []
+    for i in seen { layers.push(d.layers[i].clone()) }
+    for k in 0..ids.len() { d.layers[ids[k]] = layers[k].clone() }
+}
+
+// A group without a layout gets one that fits where its layers are.
+fn begin_flow(mut d:Board,i:u64,row:bool) {
+    let ids = children_of(d,d.layers[i].id)
+    if ids.is_empty() { return }
+    let m = Selection {}
+    for j in ids { include_layer(mut m,j) }
+    let a = bounds(d,m)
+    let g = d.layers[i]
+    let room = std.num.min(std.num.min(a.x-g.x,a.y-g.y),std.num.min(g.x+g.w-a.r,g.y+g.h-a.b))
+    d.layers[i].gap = bound(middle_room(rooms(d,ids,row)),0,4096)
+    d.layers[i].padding = bound(room,0,4096)
+    d.layers[i].x = a.x-d.layers[i].padding
+    d.layers[i].y = a.y-d.layers[i].padding
+    put_in_order(mut d,ids,row)
+}
+
+fn wrap_stack(mut d:Board,ids:Vec<u64>,op:str,delta:i32) -> u64 {
+    let i = ids[0]
+    if ids.len() == 1 && d.layers[i].kind == "group" {
+        if op == "gap" { d.layers[i].gap = bound(d.layers[i].gap+delta,0,4096) }
+        else if op == "padding" { d.layers[i].padding = bound(d.layers[i].padding+delta,0,4096) }
+        else {
+            if d.layers[i].flow.is_empty() { begin_flow(mut d,i,op == "row") }
+            d.layers[i].flow = op.clone()
+        }
+        return i
+    }
+    if op == "gap" || op == "padding" || d.layers.len() >= 256 { return 256 }
+    let parent = d.layers[i].parent
+    let m = Selection {}
+    for j in ids {
+        if d.layers[j].parent != parent { return 256 }
+        include_layer(mut m,j)
+    }
+    let a = bounds(d,m)
+    let g = shape("group",a.x,a.y,a.r-a.x,a.b-a.y,0)
+    g.flow = op.clone()
+    g.parent = parent
+    g.id = d.next_id
+    d.next_id += 1
+    for j in ids { d.layers[j].parent = g.id }
+    let at = d.layers.len()
+    d.layers.push(move g)
+    // One layer alone has no room to go by: it gets a card with the usual padding.
+    if ids.len() > 1 { begin_flow(mut d,at,op == "row") }
+    at
+}
+
+fn unwrap_stack(mut d:Board,i:u64) -> Selection {
+    let m = Selection {}
+    let layers:Vec<Layer> = []
+    let g = d.layers[i]
+    for j in 0..d.layers.len() {
+        if j == i { continue }
+        let l = d.layers[j].clone()
+        if l.parent == g.id {
+            l.parent = g.parent
+            l.width_mode = "fixed"
+            l.fixed_w = 0
+            l.fixed_offset = 0
+            include_layer(mut m,layers.len())
+        }
+        layers.push(move l)
+    }
+    d.layers = move layers
+    m
+}
+
+fn distribute(mut d:Board,mut ids:Vec<u64>,horizontal:bool) -> bool {
+    if ids.len() < 3 { return false }
+    sort_axis(d,mut ids,horizontal)
+    let first = d.layers[ids[0]]
+    let last = d.layers[ids[ids.len()-1]]
+    let start = if horizontal { first.x } else { first.y }
+    let end = if horizontal { last.x+last.w } else { last.y+last.h }
+    let free = end-start
+    for i in ids { free -= if horizontal { d.layers[i].w } else { d.layers[i].h } }
+    let pos = start
+    for k in 0..ids.len() {
+        let i = ids[k]
+        let x = d.layers[i].x
+        let y = d.layers[i].y
+        let to = pos+nearest(free.to_f32()*k.to_f32()/(ids.len()-1).to_f32())
+        if horizontal { shift_tree(mut d,i,to,y); pos += d.layers[i].w }
+        else { shift_tree(mut d,i,x,to); pos += d.layers[i].h }
+    }
+    true
+}
+
+// Retain the original width and parent-relative offset, including across saves and moves.
+fn change_width_mode(mut d:Board,ids:Vec<u64>,op:str) -> bool {
+    let groups = Selection {}
+    for i in ids {
+        let parent = parent_index(d,i)
+        if parent == 256 || d.layers[i].kind == "group" || d.layers[i].kind == "circle" { return false }
+        if d.layers[i].width_mode == op { continue }
+        let base = d.layers[parent].x
+        if op == "fill" {
+            d.layers[i].fixed_w = d.layers[i].w
+            d.layers[i].fixed_offset = d.layers[i].x-base
+        } else {
+            if d.layers[i].fixed_w <= 0 { return false }
+            d.layers[i].w = d.layers[i].fixed_w
+            d.layers[i].x = base+d.layers[i].fixed_offset
+            d.layers[i].fixed_w = 0
+            d.layers[i].fixed_offset = 0
+        }
+        d.layers[i].width_mode = op.clone()
+        include_layer(mut groups,parent)
+    }
+    let changed = false
+    for i in 0..d.layers.len() {
+        if contains_layer(groups,i) {
+            if !reflow(mut d,i) { return false }
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn reflow(mut d:Board,i:u64) -> bool {
+    if i >= d.layers.len() || d.layers[i].kind != "group" { return false }
+    if d.layers[i].flow == "row" || d.layers[i].flow == "column" { return stack_children(mut d,i) }
+    let id = d.layers[i].id
+    let x = d.layers[i].x+d.layers[i].padding
+    let width = d.layers[i].w-2*d.layers[i].padding
+    for j in 0..d.layers.len() {
+        if d.layers[j].parent == id && d.layers[j].width_mode == "fill" {
+            if width < 1 { return false }
+            d.layers[j].x = x
+            d.layers[j].w = width
+        }
+    }
+    true
+}
+
+pub fn arrange(mut s:State,op:str,delta:i32) {
+    let ids = layout_roots(s)
+    if ids.is_empty() { return }
+    let d = s.doc.clone()
+    identify(mut d)
+    let next = bits(s)
+    let a = bounds(d,next)
+    if op == "fixed" || op == "fill" {
+        if !change_width_mode(mut d,ids,op) {
+            s.note.it = "请选择容器内的可调整子项，并检查可用宽度"
+            return
+        }
+    } else if op == "row" || op == "column" || op == "gap" || op == "padding" {
+        let g = wrap_stack(mut d,ids,op,delta)
+        if g == 256 || !reflow(mut d,g) {
+            s.note.it = "请检查可用空间和分组层级"
+            return
+        }
+        next = Selection {}
+        include_layer(mut next,g)
+    } else if op == "ungroup" {
+        if ids.len() != 1 || d.layers[ids[0]].kind != "group" { return }
+        next = unwrap_stack(mut d,ids[0])
+    } else if op == "tidy" {
+        if !tidy_up(mut d,ids) { s.note.it = "请至少选择两个图层"; return }
+    } else if op == "forward" || op == "backward" {
+        next = step_order(mut d,ids,op == "forward")
+    } else if op == "distribute-x" || op == "distribute-y" {
+        if !distribute(mut d,mut ids,op == "distribute-x") { s.note.it = "请至少选择三个图层"; return }
+    } else {
+        let edge = if ids.len() == 1 { Bounds { x:0,y:0,r:d.w,b:d.h } } else { a }
+        for i in ids {
+            let x = d.layers[i].x
+            let y = d.layers[i].y
+            let w = d.layers[i].w
+            let h = d.layers[i].h
+            match op {
+                "left" => x = edge.x
+                "center" => x = (edge.x+edge.r-w)/2
+                "right" => x = edge.r-w
+                "top" => y = edge.y
+                "middle" => y = (edge.y+edge.b-h)/2
+                "bottom" => y = edge.b-h
+                _ => return
+            }
+            shift_tree(mut d,i,x,y)
+        }
+    }
+    follow(mut d,s.doc)
+    if !valid(d) { s.note.it = "排列超出画板范围"; return }
+    let before = s.doc.clone()
+    s.doc = move d
+    set_bits(mut s,next)
+    remember(mut s,move before)
+}

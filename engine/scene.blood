@@ -1,0 +1,212 @@
+namespace engine
+
+/// Unique in a project and never reused. It is not a position: it survives reordering, reparenting and saving.
+@derive(Copy, Eq, Hash, Show, std.Json) pub struct NodeId { pub value: u64 = 0 }
+
+/// The canvas itself: the parent of every top-level frame. It can't be edited.
+pub fn NodeId.canvas() -> NodeId { NodeId {} }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Kind { Frame, Group, Rect, Ellipse, Text, Image, Path, Connector }
+
+@derive(Copy, Eq, Show, std.Json) pub struct Rgba { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0, pub a: u8 = 0 }
+
+@derive(Copy, Eq, Show, std.Json) pub enum TextAlign { Left, Center, Right }
+
+/// `line_height` is in px; 0 leaves it to the font. `align` places each line in the node's width.
+@derive(Copy, Eq, Show, std.Json) pub struct Font {
+    pub size: f64 = 16.0
+    pub weight: u32 = 400
+    pub line_height: f64 = 0.0
+    pub align: TextAlign = .Left
+}
+
+/// What a click does while the prototype plays.
+@derive(Copy, Eq, Show, std.Json) pub enum Link {
+    Nothing
+    /// Opens a top-level frame. It may name one that is gone: that is for a lint to report.
+    Open(NodeId)
+    /// Goes back to the frame before.
+    Back
+    /// Starts over at the first frame.
+    Reset
+}
+
+/// The form of a frame or rect. `radius` only rounds a `Box`. The content still gets the whole box.
+@derive(Copy, Eq, Show, std.Json) pub enum Outline { Box, Diamond, Hexagon, Slant, Cylinder, Module }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Flow { Free, Row, Column }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Main { Start, Center, End, SpaceBetween }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Cross { Start, Center, End }
+
+/// `Fill` only means something inside a row or column; elsewhere it acts like `Fixed`.
+@derive(Copy, Eq, Show, std.Json) pub enum Sizing { Fixed, Hug, Fill }
+
+/// How a frame or group places its children.
+@derive(Copy, Eq, Show, std.Json) pub struct AutoLayout {
+    pub flow: Flow = .Free
+    pub gap: f64 = 0.0
+    pub top: f64 = 0.0
+    pub right: f64 = 0.0
+    pub bottom: f64 = 0.0
+    pub left: f64 = 0.0
+    pub main: Main = .Start
+    pub cross: Cross = .Start
+}
+
+/// x and y are relative to the parent. Rotation is clockwise in degrees around the node's centre.
+@derive(Eq, Show, std.Json) @std.Json(deny_unknown_fields) pub struct Node {
+    pub id: NodeId
+    pub kind: Kind = .Rect
+    pub name: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub width: Sizing = .Fixed
+    pub height: Sizing = .Fixed
+    pub rotation: f64 = 0.0
+    pub opacity: f64 = 1.0
+    pub radius: f64 = 0.0
+    pub fill: Rgba = .{}
+    pub stroke: Rgba = .{}
+    pub stroke_width: f64 = 0.0
+    pub clip: bool = false
+    pub hidden: bool = false
+    pub locked: bool = false
+    pub text: str = ""
+    pub font: Font = .{}
+    /// An image's asset key, or a path's SVG path data in the node's own coordinates. On a frame, a note for
+    /// whoever made it, such as the text of a diagram. The engine doesn't read that.
+    pub source: str = ""
+    pub layout: AutoLayout = .{}
+    pub link: Link = .Nothing
+    pub outline: Outline = .Box
+    /// Set on a `Connector` only.
+    @std.Json(omit_empty) pub wire: Option<Wire> = .None
+}
+
+/// Whether nodes of this kind may have children.
+pub fn Kind.holds(k: Kind) -> bool { k is .Frame | .Group }
+
+/// A node and its parent. A list of them, parents first, is a subtree or a whole scene.
+@derive(Eq, Show, std.Json) @std.Json(deny_unknown_fields) pub struct Entry { pub parent: NodeId, pub node: Node }
+
+priv struct Slot { node: Node, parent: u64 = 0, children: Vec<u64> = [] }
+
+/// The document. Only `commit` changes it.
+///
+/// Slot 0 is the canvas. A node keeps its slot until it is removed, and undoing a removal gives it back
+/// (`free` is a stack), so a refused transaction leaves every slot where it was.
+pub struct Scene {
+    priv slots: Vec<Slot>
+    priv free: Vec<u64>
+    priv index: Map<NodeId, u64>
+    priv last: u64
+    priv revision: u64
+}
+
+pub fn Scene.new() -> Scene {
+    let index: Map<NodeId, u64> = Map.new()
+    index.insert(NodeId.canvas(), 0)
+    Scene { slots: [Slot { node: Node { id: NodeId.canvas(), kind: .Frame } }], free: [], index, last: 0, revision: 0 }
+}
+
+priv fn slot_of(s: Scene, id: NodeId) -> Option<u64> {
+    let .Some(at) = s.index.get_view(id) else { return .None }
+    .Some(at)
+}
+
+/// How many nodes there are, without the canvas.
+pub fn Scene.len(s: Scene) -> u64 { s.index.len() - 1 }
+
+/// Goes up with every commit, undo included. A `LayoutResult` is good for one revision.
+pub fn Scene.revision(s: Scene) -> u64 { s.revision }
+
+/// An ID no node here has ever had. For several new nodes, count up from it.
+/// Save it with the project, as `encode` keeps the nodes only, and give it to `skip_ids` after loading.
+pub fn Scene.next_id(s: Scene) -> NodeId { NodeId { value: s.last + 1 } }
+
+/// Makes `next_id` at least `next`, so that IDs of nodes removed before a save stay unused. No node changes.
+pub fn Scene.skip_ids(mut s: Scene, next: NodeId) fails { Refusal } {
+    if next.value == 0 || next.value > MAX_ID + 1 { fail .BadId { id: next } }
+    s.last = std.num.max(s.last, next.value - 1)
+}
+
+pub fn Scene.contains(s: Scene, id: NodeId) -> bool { s.index.contains(id) }
+
+pub fn Scene.node(s: Scene, id: NodeId) -> Option<view Node> {
+    let .Some(at) = slot_of(s, id) else { return .None }
+    .Some(s.slots[at].node)
+}
+
+pub fn Scene.parent(s: Scene, id: NodeId) -> Option<NodeId> {
+    let .Some(at) = slot_of(s, id) else { return .None }
+    if at == 0 { return .None }
+    .Some(s.slots[s.slots[at].parent].node.id)
+}
+
+/// Back to front. Empty when there is no such node.
+pub fn Scene.children(s: Scene, id: NodeId) -> Vec<NodeId> {
+    let .Some(at) = slot_of(s, id) else { return [] }
+    [s.slots[c].node.id for c in s.slots[at].children]
+}
+
+pub fn Scene.child_count(s: Scene, id: NodeId) -> u64 {
+    let .Some(at) = slot_of(s, id) else { return 0 }
+    s.slots[at].children.len()
+}
+
+/// The top-level node that holds `id`, or `id` itself.
+pub fn Scene.frame_of(s: Scene, id: NodeId) -> Option<NodeId> {
+    let .Some(at) = slot_of(s, id) else { return .None }
+    if at == 0 { return .None }
+    while s.slots[at].parent != 0 { at = s.slots[at].parent }
+    .Some(s.slots[at].node.id)
+}
+
+/// The slots under `top`, itself included, parents first and back to front.
+priv fn walk(s: Scene, top: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let todo: Vec<u64> = [top]
+    while todo.try_pop() is .Some(at) {
+        out.push(at)
+        let children = s.slots[at].children
+        for i in 0..children.len() { todo.push(children[children.len() - 1 - i]) }
+    }
+    out
+}
+
+priv fn Scene.entry(s: Scene, at: u64) -> Entry {
+    Entry { parent: s.slots[s.slots[at].parent].node.id, node: s.slots[at].node.clone() }
+}
+
+/// Every node in tree order.
+pub fn Scene.entries(s: Scene) -> Vec<Entry> {
+    [s.entry(at) for at in walk(s, 0) if at != 0]
+}
+
+/// The nodes as JSON. Equal scenes give equal text, whatever edits led to them.
+pub fn Scene.encode(s: Scene) -> str { std.json.encode<Vec<Entry>>(s.entries()) }
+
+pub fn Scene.decode(text: str) -> Scene fails { std.json.Bad, Refusal } {
+    Scene.from_entries(std.json.decode<Vec<Entry>>(text)?)?
+}
+
+/// Builds the scene that `entries` came from.
+pub fn Scene.from_entries(move entries: Vec<Entry>) -> Scene fails { Refusal } {
+    let s = Scene.new()
+    // Each top-level node starts a new subtree.
+    let trees: Vec<Vec<Entry>> = []
+    for e in move entries {
+        if e.parent == NodeId.canvas() { trees.push([]) }
+        let n = trees.len()
+        if n == 0 { fail Refusal.Outside { id: e.node.id } }
+        trees[n - 1].push(move e)
+    }
+    let txn: Vec<Op> = []
+    for nodes in move trees { txn.push(.Insert { index: txn.len(), nodes: move nodes }) }
+    commit(mut s, move txn)?
+    s
+}

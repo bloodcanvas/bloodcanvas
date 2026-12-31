@@ -1,0 +1,674 @@
+namespace app.tests
+
+fn screen(key:str,name:str,state:str) -> str { "{\"key\":\"$key\",\"name\":\"$name\",\"w\":390,\"h\":844,\"state\":\"$state\"}" }
+
+fn run_body(run:str,way:u64,of:u64,state:str,title:str,screens:str) -> str {
+    "{\"run\":\"$run\",\"batch\":\"b-1\",\"direction\":$way,\"of\":$of,\"state\":\"$state\",\"title\":\"$title\",\"step\":\"正在画 首页\",\"screens\":[$screens],\"error\":\"\"}"
+}
+
+fn two_screens(a:str,b:str) -> str { "${screen("home","首页",a)},${screen("done","完成",b)}" }
+
+fn sketch_body(run:str,key:str) -> str { "{\"run\":\"$run\",\"key\":\"$key\",\"frame\":${std.json.encode<app.Frame>(pages()[0])}}" }
+
+fn run_screens(run:str,id:str) -> str { screens_body(id,7,pages()).replace("\"intent\"","\"run\":\"$run\",\"intent\"") }
+
+// A new project with an assistant.
+fn blank_desk() -> Desk {
+    let d = desk()
+    d.s = first_launch()
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut d.s,fast.Start { restored:true },mut fx)
+    hear(mut d,move fx)
+    let _ = connect(mut d)
+    d
+}
+
+fn three_runs(mut d:Desk) {
+    for n in 1..4u64 { deliver(mut d,n,item(n,"run",run_body("r-$n",n,3,"working","方向名$n",two_screens("drawing","waiting")))) }
+}
+
+test "three directions show their room at once" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Ways(3)))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    assert !app.asking(d.s) && app.ghost_rows(d.s).len() == 3 && app.makes_way(d.s,app.ghost_rows(d.s))
+    assert d.s.zoom >= 47 && d.s.zoom < 100
+    assert reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\",\"r-2\",\"r-3\"]}").body.contains("\"directions\":3")
+    assert app.ghost_rows(d.s).len() == 3
+    act(mut d,.Say("再加一屏"))
+    act(mut d,.SendChat)
+    assert reply(mut d,"/v1/chat",DONE).body.contains("\"directions\":1")
+    act(mut d,.Ui(.Ways(2)))
+    act(mut d,.Say("换个样子"))
+    act(mut d,.SendChat)
+    assert reply(mut d,"/v1/chat",DONE).body.contains("\"directions\":2") && app.ways_of(d.s) == 1
+}
+
+test "runs, sketches and the candidate take the same row, one after the other" {
+    let d = blank_desk()
+    three_runs(mut d)
+    let rows = app.ghost_rows(d.s)
+    assert rows.len() == 3 && rows[1].y > rows[0].b && d.s.link.it.runs.len() == 3
+    deliver(mut d,5,"${item(4,"sketch",sketch_body("r-2","home"))},${item(5,"sketch",sketch_body("nobody","home"))}")
+    assert d.s.link.it.sketches.len() == 1 && app.sketch_index(d.s,"r-2","home") == 0
+    deliver(mut d,6,item(6,"screens",run_screens("r-2","scr-2")))
+    deliver(mut d,7,item(7,"run",run_body("r-2",2,3,"done","方向名2",two_screens("ready","ready"))))
+    let after = app.ghost_rows(d.s)
+    assert after.len() == 3 && after[1].card == 0 && after[1].key == "r-2" && after[1].y == rows[1].y && d.s.link.it.sketches.is_empty()
+    assert d.s.outbox.is_empty()
+}
+
+test "taking one direction puts the others aside, and they can be found again" {
+    let d = blank_desk()
+    three_runs(mut d)
+    deliver(mut d,5,"${item(4,"screens",run_screens("r-1","scr-1"))},${item(5,"screens",run_screens("r-2","scr-2"))}")
+    act(mut d,.TakeItem(5))
+    assert d.s.others.len() == 1 && app.asides(d.s) == 1 && app.ghost_rows(d.s).is_empty()
+    assert result_of(mut d).contains("accepted") && waiting(d,"/v1/result") == 0
+    // Finished after the choice was made: it goes straight to the others.
+    deliver(mut d,6,item(6,"screens",run_screens("r-3","scr-3")))
+    assert app.asides(d.s) == 2 && app.ghost_rows(d.s).is_empty()
+    let saved = std.json.encode<app.State>(d.s)
+    assert (fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new()).inbox_from[0].aside
+    act(mut d,.Ui(.Look(4,900.0,800.0)))
+    assert app.asides(d.s) == 1 && app.ghost_rows(d.s).len() == 1
+    act(mut d,.TakeItem(4))
+    assert d.s.others.len() == 3 && app.asides(d.s) == 1
+    act(mut d,.Undo)
+    assert d.s.others.len() == 1
+}
+
+test "stop reaches every direction still at work, and what stopped leaves the canvas" {
+    let d = blank_desk()
+    three_runs(mut d)
+    deliver(mut d,4,item(4,"run",run_body("r-1",1,3,"done","一",two_screens("ready","ready"))))
+    act(mut d,.Ui(.Stop("b-1")))
+    assert waiting(d,"/v1/stop") == 2 && take_call(mut d,"/v1/stop").body == "{\"run\":\"r-2\"}"
+    deliver(mut d,6,"${item(5,"run",run_body("r-2",2,3,"stopped","二",""))},${item(6,"run",run_body("r-3",3,3,"stopped","三",""))}")
+    assert app.ghost_rows(d.s).is_empty() && app.batch_shown(d.s,"b-1",true)
+    act(mut d,.Ui(.CloseBatch("b-1")))
+    assert d.s.link.it.runs.is_empty()
+}
+
+test "a run nobody knows any more ends, and broken ones are ignored" {
+    let d = blank_desk()
+    deliver(mut d,4,"${item(1,"run","{}")},${item(2,"run",run_body("r-9",1,1,"dancing","x",""))},${item(3,"run",run_body("r-1",7,9,"working","一",two_screens("drawing","waiting")))},${item(4,"sketch","{}")}")
+    assert d.s.link.it.runs.len() == 1 && d.s.link.it.runs[0].direction == 3
+    for _ in 0..10 { beat(mut d) }
+    let _ = reply(mut d,"/v1/state","{\"api\":1,\"workspace\":\"w\",\"agent\":\"codex\",\"seq\":4,\"busy\":true,\"runs\":[\"r-1\"]}")
+    assert app.any_run(d.s)
+    for _ in 0..2 { beat(mut d) }
+    let _ = reply(mut d,"/v1/state","{\"api\":1,\"workspace\":\"w\",\"agent\":\"codex\",\"seq\":4,\"busy\":false,\"runs\":[]}")
+    assert !app.any_run(d.s) && d.s.link.it.runs[0].state == "stopped"
+}
+
+test "a camera moved by hand stays where it is while the plan grows" {
+    let d = blank_desk()
+    act(mut d,.Say("做"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    let _ = reply(mut d,"/v1/chat",DONE)
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"working","一",two_screens("drawing","waiting"))))
+    let (x,z) = (d.s.cx,d.s.zoom)
+    deliver(mut d,2,item(2,"run",run_body("r-1",1,1,"working","一","${two_screens("ready","drawing")},${screen("c","三","waiting")}")))
+    assert d.s.cx != x
+    act(mut d,.Pan(300.0,0.0))
+    let moved = d.s.cx
+    deliver(mut d,3,item(3,"run",run_body("r-1",1,1,"working","一","${two_screens("ready","drawing")},${screen("c","三","waiting")},${screen("d","四","waiting")}")))
+    assert d.s.cx == moved && z >= 47
+}
+
+test "the shortcut brings the caret to the box and opens the conversation" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Ui(.Layers(true)))
+    act(mut d,.Ui(.Folded(true)))
+    act(mut d,.Select(3))
+    act(mut d,.Ui(.Ask("side")))
+    // The words go beside the selection, so nothing else has to open.
+    assert d.s.shell.it.layers && d.s.shell.it.folded && app.quick_shown(d.s)
+    act(mut d,.Ui(.Deselect))
+    act(mut d,.Ui(.Ask("side")))
+    assert !d.s.shell.it.folded
+    act(mut d,.Select(3))
+    act(mut d,.Ui(.Quick("换成蓝色")))
+    act(mut d,.Ui(.QuickSend))
+    assert d.s.shell.it.quick.is_empty()
+    assert reply(mut d,"/v1/sync",DONE).body.contains("[4]")
+    assert reply(mut d,"/v1/chat",DONE).body == "{\"text\":\"换成蓝色\",\"directions\":1}"
+    act(mut d,.Ui(.Deselect))
+    act(mut d,.Focus(1))
+    act(mut d,.Ui(.Quick("换成蓝色")))
+    act(mut d,.Ui(.QuickSend))
+    for _ in 0..2 { let _ = reply(mut d,"/v1/sync",DONE) }
+    assert reply(mut d,"/v1/chat",DONE).body.contains("只改画板")
+}
+
+test "a selected group hands over what is in it" {
+    let s = scoped_document()
+    send(mut s,.All)
+    let n = app.scope_data(s).scope.len()
+    ui_do(mut s,.Group)
+    assert app.count(s) == 1 && s.doc.layers[s.pick].kind == "group"
+    assert n > 0 && app.scope_data(s).scope.len() == n && !app.chat_context(s).contains("不能")
+}
+
+test "command and return in the window bring the caret to the box" {
+    let p = sample_pane()
+    press_layer(mut p,layer_with(p.s,"立即报名"))
+    input_of(mut p,.Key { key:.Enter,mods:ui.Mods { cmd:true } })
+    input_of(mut p,.Commit { text:"改成蓝色" })
+    assert p.s.shell.it.quick == "改成蓝色"
+}
+
+test "every state of a drawing is drawn, wide and narrow, and rows answer the pointer" {
+    for size in [(1440.0f32,900.0f32),(1040.0,720.0),(390.0,820.0)] {
+        let (w,h) = size
+        let d = blank_desk()
+        act(mut d,.Panel("chat"))
+        let v = ui.View.new<app.Msg>(4096,w,h)
+        three_runs(mut d)
+        deliver(mut d,4,item(4,"sketch",sketch_body("r-1","home")))
+        v.begin()
+        app.draw(d.s,fast.Env {},mut v)
+        assert v.node_count() > 20
+        deliver(mut d,6,"${item(5,"screens",run_screens("r-1","scr-1"))},${item(6,"screens",run_screens("r-2","scr-2"))}")
+        act(mut d,.Ui(.Over("r-1")))
+        v.begin()
+        app.draw(d.s,fast.Env {},mut v)
+        act(mut d,.TakeItem(5))
+        act(mut d,.Ui(.Others))
+        v.begin()
+        app.draw(d.s,fast.Env {},mut v)
+        assert v.node_count() > 20
+    }
+    let d = blank_desk()
+    three_runs(mut d)
+    let rows = app.ghost_rows(d.s)
+    assert app.row_at(d.s,rows,0.0,0.0) == "r-1"
+}
+
+fn has_shell(s:app.State) -> bool {
+    let v = ui.View.new<app.Msg>(4096,1440.0,900.0)
+    v.begin()
+    app.draw(s,fast.Env {},mut v)
+    let side = ui.key("studio").child("desk").child("side")
+    let tools = ui.key("studio").child("desk").child("stage").child("tools")
+    for i in 0..v.decl.len() { if v.decl.id[i] == side || v.decl.id[i] == tools { return true } }
+    false
+}
+
+test "the start asks one thing, and the first words bring the conversation" {
+    let d = blank_desk()
+    assert !has_shell(d.s)
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    assert has_shell(d.s)
+}
+
+test "after taking pages there are three next steps at most, each once" {
+    let d = blank_desk()
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    assert d.s.shell.it.next.is_empty()
+    act(mut d,.TakeItem(1))
+    assert d.s.shell.it.next.len() == 4
+    act(mut d,.Ui(.Next("color")))
+    assert d.s.shell.it.next.len() == 3 && d.s.link.it.text.contains("配色")
+    act(mut d,.Ui(.Next("play")))
+    assert d.s.play.it != 0 && d.s.shell.it.next.len() == 2
+    d.s.play.it = 0
+    act(mut d,.SendChat)
+    assert d.s.shell.it.next.is_empty()
+}
+
+test "from near and far the names stand at the left edge of their rows, never on the row above or under the tools" {
+    let d = blank_desk()
+    three_runs(mut d)
+    d.s.zoom = 22
+    let rows = app.ghost_rows(d.s)
+    d.s.cx = rows[1].x.to_f32()
+    d.s.cy = rows[1].y.to_f32()
+    for z in [22i32,30,47,77] {
+        d.s.zoom = z
+        assert app.bar_left(d.s,rows[1],1100.0,1100.0) == 550.0
+        let y = 450.0f32
+        let above = y-(rows[1].y-rows[0].b).to_f32()*z.to_f32()/100.0
+        assert app.bar_top(d.s,rows[1],y,1200.0,8.0) >= above && app.bar_top(d.s,rows[1],y,1200.0,8.0)+30.0 <= y
+    }
+    let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,1280.0,820.0) }
+    let seen:u64 = 0
+    for k in 0..12i32 {
+        p.s.zoom = 47
+        p.s.cy = (rows[1].y-k*80).to_f32()
+        p.w.invalidate()
+        present(mut p)
+        let bar = p.w.rect_of(ui.key("studio").child("desk").child("stage").child("offer").index(1).child("bar")) ?? continue
+        seen += 1
+        assert bar.y+bar.h <= 760.0
+    }
+    assert seen > 2
+}
+
+test "until there is a plan the card says what happens and for how long" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    let _ = reply(mut d,"/v1/chat",DONE)
+    assert app.understanding(d.s) == "已收到，正在理解"
+    for _ in 0..3 { beat(mut d) }
+    assert app.understanding(d.s) == "已收到，正在理解  3 秒"
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"queued","","")))
+    let (first,_,_) = app.batch_title(d.s,"b-1")
+    assert first == "排队中"
+    deliver(mut d,2,item(2,"run",run_body("r-1",1,1,"working","","").replace("正在画 首页","正在理解需求")))
+    let (second,_,_) = app.batch_title(d.s,"b-1")
+    assert second.starts_with("已收到，正在理解  ") && second.ends_with(" 秒")
+    // Opened while it was already at work: nobody knows since when.
+    d.s.link.it.waited = 0
+    beat(mut d)
+    assert app.understanding(d.s) == "已收到，正在理解"
+}
+
+test "a redrawn direction replaces its candidate, unless the first was taken" {
+    let d = blank_desk()
+    three_runs(mut d)
+    deliver(mut d,5,"${item(4,"screens",run_screens("r-1","scr-1"))},${item(5,"screens",run_screens("r-2","scr-2"))}")
+    act(mut d,.SeeItem(4))
+    deliver(mut d,6,item(6,"screens",run_screens("r-1","scr-1b")))
+    assert d.s.link.it.cards.len() == 2 && app.card_index(d.s,4) == 2 && d.s.link.it.peek == 6
+    let told = result_of(mut d)
+    assert told.contains("scr-1\"") && told.contains("stale")
+    // The order is that of the directions, not of the inbox.
+    let rows = app.ghost_rows(d.s)
+    assert rows[0].key == "r-1" && rows[1].key == "r-2"
+    act(mut d,.TakeItem(6))
+    let boards = d.s.others.len()
+    deliver(mut d,7,item(7,"screens",run_screens("r-1","scr-1c")))
+    assert d.s.others.len() == boards && d.s.link.it.cards[app.card_index(d.s,7)].aside && app.ghost_rows(d.s).is_empty()
+}
+
+test "a late or repeated word does not bring an ended run back" {
+    for end in ["done","failed","stopped"] {
+        let d = blank_desk()
+        let live = run_body("r-1",1,1,"working","一",two_screens("ready","drawing"))
+        deliver(mut d,2,"${item(1,"run",live)},${item(2,"run",run_body("r-1",1,1,end,"一",two_screens("ready","waiting")))}")
+        deliver(mut d,3,item(3,"run",live))
+        assert d.s.link.it.runs.len() == 1 && d.s.link.it.runs[0].state == end
+        assert app.ghost_rows(d.s).is_empty()
+    }
+}
+
+test "the finished screens of a run that failed or stopped can still be reached" {
+    for end in ["failed","stopped"] {
+        let d = blank_desk()
+        deliver(mut d,2,"${item(1,"run",run_body("r-1",1,1,"working","一",two_screens("ready","drawing")))},${item(2,"sketch",sketch_body("r-1","home"))}")
+        assert app.ghost_rows(d.s).len() == 1
+        deliver(mut d,3,item(3,"run",run_body("r-1",1,1,end,"一",two_screens("ready","waiting"))))
+        assert app.ghost_rows(d.s).len()+app.asides(d.s)+d.s.link.it.cards.len() > 0
+    }
+}
+
+test "a direction taken and undone can be found again after the next edit" {
+    let d = blank_desk()
+    three_runs(mut d)
+    deliver(mut d,5,"${item(4,"screens",run_screens("r-1","scr-1"))},${item(5,"screens",run_screens("r-2","scr-2"))}")
+    act(mut d,.TakeItem(4))
+    act(mut d,.Ui(.Look(5,900.0,800.0)))
+    act(mut d,.TakeItem(5))
+    act(mut d,.Undo)
+    act(mut d,.Add("rect"))
+    act(mut d,.Redo)
+    // On the canvas are the pages of the first direction only. The second must be offered or set aside.
+    assert d.s.others.len() == 1
+    assert app.card_of(d.s,"r-2") < d.s.link.it.cards.len()
+}
+
+test "runs that are told before the chat is answered leave no empty pages behind" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    three_runs(mut d)
+    let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\",\"r-2\",\"r-3\"]}")
+    deliver(mut d,4,item(4,"screens",run_screens("r-1","scr-1")))
+    // The other two go on drawing, out of sight.
+    act(mut d,.TakeItem(4))
+    assert app.ghost_rows(d.s).is_empty()
+}
+
+test "the finished screens of a stopped run can be kept, and undo brings the offer back" {
+    let d = blank_desk()
+    deliver(mut d,3,"${item(1,"run",run_body("r-1",1,1,"working","一",two_screens("ready","drawing")))},${item(2,"sketch",sketch_body("r-1","home"))},${item(3,"run",run_body("r-1",1,1,"stopped","一",two_screens("ready","waiting")))}")
+    act(mut d,.Ui(.Keep("r-1")))
+    assert app.ghost_rows(d.s).is_empty() && !app.untouched(d.s) && d.s.others.is_empty()
+    act(mut d,.Undo)
+    assert app.ghost_rows(d.s).len() == 1
+    act(mut d,.Redo)
+    assert app.ghost_rows(d.s).is_empty()
+}
+
+fn plan_of(n:u64,state:str,first:str) -> str {
+    let out = ""
+    for i in 0..n {
+        if i > 0 { out.push(",") }
+        out.push(screen("p$i","第 $i 页",if i == 0 { first } else { state }))
+    }
+    out
+}
+
+test "ten pages stand in two lines of five, all in sight, and are taken as they stood" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Ways(1)))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"working","一",plan_of(10,"drawing","queued"))))
+    let rows = app.ghost_rows(d.s)
+    let all = app.cells(d.s,rows[0].run,rows[0].card)
+    assert all.len() == 10 && all[4].y == 0 && all[5].x == 0 && all[5].y > 844 && all[0].name.contains("排队中")
+    let z = d.s.zoom.to_f32()/100.0
+    assert (rows[0].r-rows[0].x).to_f32()*z <= 1100.0
+    assert (rows[0].b-rows[0].y).to_f32()*z <= 710.0
+    assert app.bar_left(d.s,rows[0],1100.0,1100.0) < 200.0
+    let many:Vec<app.Board> = []
+    let ids:Vec<u64> = []
+    for i in 0..7u64 { many.push(pages()[0].board.clone()); ids.push(i+1) }
+    let s = first_launch()
+    assert app.add_group(mut s,many,ids,0)
+    let low:u64 = 0
+    for f in s.others { if f.y > s.by { low += 1 } }
+    assert low == 2
+}
+
+test "one failed page can be drawn again, and only that one" {
+    let d = blank_desk()
+    let list = "${two_screens("ready","ready")},${screen("pay","付款","failed")}"
+    let ended = run_body("r-1",1,1,"done","一",list).replace("\"error\":\"\"","\"error\":\"缺少 付款\"")
+    deliver(mut d,2,"${item(1,"screens",run_screens("r-1","scr-1"))},${item(2,"run",ended)}")
+    let row = app.ghost_rows(d.s)[0].clone()
+    let all = app.cells(d.s,row.run,row.card)
+    assert all.len() == 3 && all[2].failed && !all[0].failed
+    act(mut d,.Ui(.Retry("r-1","pay")))
+    assert take_call(mut d,"/v1/retry").body == "{\"run\":\"r-1\",\"key\":\"pay\"}"
+    assert !app.cells(d.s,row.run,row.card)[2].failed
+    // Asked for, so this run may work again.
+    deliver(mut d,3,item(3,"run",run_body("r-1",1,1,"working","一","${two_screens("ready","ready")},${screen("pay","付款","drawing")}")))
+    assert app.any_run(d.s) && app.cells(d.s,row.run,row.card)[2].live
+    deliver(mut d,4,item(4,"run",ended))
+    assert app.cells(d.s,row.run,row.card)[2].failed
+    act(mut d,.Ui(.Retry("r-1","pay")))
+    lose(mut d,"/v1/retry")
+    assert app.cells(d.s,row.run,row.card)[2].failed && !d.s.note.it.is_empty()
+}
+
+test "the assistant can be chosen where there are several, and is remembered" {
+    let d = desk()
+    let _ = reply(mut d,"/v1/state",HELLO.replace("\"busy\":false","\"busy\":false,\"agents\":[\"codex\",\"agy\"]"))
+    let _ = reply(mut d,"/v1/sync",DONE)
+    assert app.with_now(d.s).is_empty() && app.agent_name("agy") == "反重力" && app.agent_name("pi") == "Pi"
+    act(mut d,.Ui(.Model("agy","")))
+    act(mut d,.Say("改一下"))
+    act(mut d,.SendChat)
+    assert reply(mut d,"/v1/chat",DONE).body.contains("\"agent\":\"agy\"")
+    let saved = std.json.encode<app.State>(d.s)
+    assert (fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new()).with[0].agent == "agy"
+}
+
+test "the bar beside a selection never covers it while there is room outside" {
+    assert app.quick_top(700.0,800.0,90.0,900.0)+40.0 < 700.0 && app.quick_top(700.0,800.0,90.0,900.0) > 600.0
+    // Close to the top of its page it leaves the page and its name alone too.
+    assert app.quick_top(200.0,500.0,120.0,900.0)+40.0 < 96.0
+    assert app.quick_top(20.0,500.0,-60.0,900.0) > 500.0
+    let inside = app.quick_top(20.0,880.0,-60.0,900.0)
+    assert inside > 700.0 && inside+40.0 < 832.0
+}
+
+test "directions are a choice at the start only" {
+    let d = blank_desk()
+    assert app.settings_shown(d.s,600.0)
+    act(mut d,.Say("做一个"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    assert !app.settings_shown(d.s,600.0)
+    act(mut d,.Ui(.Ways(3)))
+    // Later it is behind the plus, and a chip says that it is on.
+    assert chip_keys(d.s,600.0) == ["ways-on"]
+}
+
+test "the redraw button on a failed page answers a real press" {
+    let d = blank_desk()
+    let list = "${two_screens("ready","ready")},${screen("pay","付款","failed")}"
+    let ended = run_body("r-1",1,1,"done","一",list).replace("\"error\":\"\"","\"error\":\"缺少 付款\"")
+    deliver(mut d,2,"${item(1,"screens",run_screens("r-1","scr-1"))},${item(2,"run",ended)}")
+    act(mut d,.Ui(.Look(1,1099.0,900.0)))
+    let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,1440.0,900.0) }
+    present(mut p)
+    press_id(mut p,ui.key("studio").child("desk").child("stage").child("retry-0-pay").child("again"))
+    assert p.s.link.it.redo.len() == 1
+}
+
+test "undoing the choice of a direction offers all of them again, and redoing it makes the choice" {
+    let d = blank_desk()
+    three_runs(mut d)
+    deliver(mut d,6,"${item(4,"screens",run_screens("r-1","scr-1"))},${item(5,"screens",run_screens("r-2","scr-2"))},${item(6,"screens",run_screens("r-3","scr-3"))}")
+    assert app.ghost_rows(d.s).len() == 3
+    act(mut d,.TakeItem(5))
+    assert app.asides(d.s) == 2 && !d.s.shell.it.next.is_empty()
+    act(mut d,.Undo)
+    let rows = app.ghost_rows(d.s)
+    assert rows.len() == 3 && app.asides(d.s) == 0 && app.makes_way(d.s,rows) && d.s.shell.it.next.is_empty()
+    // What was chosen is in sight again.
+    let i = app.row_with(d.s,5)
+    assert d.s.cx > rows[i].x.to_f32() && d.s.cx < rows[i].r.to_f32() && d.s.cy > rows[i].y.to_f32()-80.0 && d.s.cy < rows[i].b.to_f32()+80.0
+    act(mut d,.Redo)
+    assert app.ghost_rows(d.s).is_empty() && app.asides(d.s) == 2 && !d.s.shell.it.next.is_empty()
+    act(mut d,.Undo)
+    act(mut d,.TakeItem(4))
+    assert app.ghost_rows(d.s).is_empty() && app.asides(d.s) == 2
+}
+
+fn signed(body:str) -> str { body.replace("\"error\":\"\"","\"error\":\"\",\"by\":{\"agent\":\"agy\",\"model\":\"Gemini 4 Neon\",\"level\":\"low\",\"seconds\":68}") }
+
+fn drawing_desk() -> Desk {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    let _ = reply(mut d,"/v1/chat",DONE)
+    deliver(mut d,3,"${item(1,"message",message("user","做一个订场 App"))},${item(2,"run",run_body("r-1",1,2,"working","一",two_screens("ready","drawing")))},${item(3,"run",run_body("r-2",2,2,"working","二",two_screens("drawing","waiting")))}")
+    d
+}
+
+test "while something is drawn the empty box stops it, by hand or with Escape" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    let _ = reply(mut d,"/v1/chat",DONE)
+    assert !app.talk_live(d.s)
+    // Before there is a plan nobody knows how many pages there will be.
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,2,"working","一","")))
+    assert app.talk_live(d.s) && app.talk_progress(d.s) == (0,0)
+    let e = drawing_desk()
+    assert app.talk_progress(e.s) == (1,4)
+    for by_hand in [true,false] {
+        let p = pane_of(e.s,1440.0,900.0)
+        if by_hand { press_id(mut p,box_of("side").child("foot").child("send")) }
+        else { press_id(mut p,app.compose_id("side",0)); input_of(mut p,.Key { key:.Escape }) }
+        for r in p.s.link.it.runs { assert r.step == "正在停止" }
+    }
+}
+
+test "what is typed while something is drawn waits for it, and stops nothing" {
+    let d = drawing_desk()
+    for t in ["再加一屏","换成深色"] { act(mut d,.Say(t.clone())); act(mut d,.Ui(.Send(1100.0,900.0))) }
+    assert d.s.link.it.text.is_empty() && app.held_wishes(d.s) == 2 && waiting(d,"/v1/chat") == 0 && waiting(d,"/v1/stop") == 0
+    assert app.talk_live(d.s)
+    deliver(mut d,5,"${item(4,"run",run_body("r-1",1,2,"done","一",two_screens("ready","ready")))},${item(5,"run",run_body("r-2",2,2,"done","二",two_screens("ready","ready")))}")
+    // In their order, one after the other.
+    assert app.held_wishes(d.s) == 1
+    assert take_call(mut d,"/v1/chat").body.contains("再加一屏")
+}
+
+test "up in the empty box brings back the words said last" {
+    let p = pane_of(drawing_desk().s,1440.0,900.0)
+    press_id(mut p,app.compose_id("side",0))
+    input_of(mut p,.Key { key:.Up })
+    assert p.s.link.it.text == "做一个订场 App"
+}
+
+test "a finished run is one line that opens, with its buttons until somebody decided" {
+    let d = blank_desk()
+    deliver(mut d,2,"${item(1,"screens",run_screens("r-1","scr-1"))},${item(2,"run",signed(run_body("r-1",1,1,"done","订场",two_screens("ready","ready"))))}")
+    assert app.run_facts(d.s.link.it.runs[0],400.0) == "2 页 · Gemini 4 Neon · 快 · 68 秒"
+    assert app.run_facts(d.s.link.it.runs[0],100.0) == "2 页"
+    // In the side column at its usual width the seconds still fit.
+    assert app.run_facts(d.s.link.it.runs[0],169.0) == "2 页 · Gemini 4 Neon · 68 秒"
+    let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,1440.0,900.0) }
+    present(mut p)
+    let batch = talk_at("batch-b-1")
+    let at = batch.child("run-r-1")
+    let take = at.child("design").child("card").child("act").child("take")
+    let small = place_of(p,at)
+    assert small.h > 0.0 && p.w.rect_of(take) is .Some(_) && p.w.rect_of(at.child("details")) is .None
+    press_id(mut p,batch.child("head").child("line"))
+    assert place_of(p,at).h > small.h && p.w.rect_of(at.child("details").child("name")) is .Some(_)
+    press_id(mut p,batch.child("head").child("line"))
+    press_id(mut p,take)
+    // The line and the design stay in the conversation, the question is gone.
+    assert p.w.rect_of(batch.child("head").child("line")) is .Some(_) && p.w.rect_of(at.child("design")) is .Some(_) && p.w.rect_of(take) is .None
+}
+
+test "a finished run with a page missing stays open, so that it can be drawn again" {
+    let d = blank_desk()
+    let list = "${two_screens("ready","ready")},${screen("pay","付款","failed")}"
+    deliver(mut d,2,"${item(1,"screens",run_screens("r-1","scr-1"))},${item(2,"run",run_body("r-1",1,1,"done","一",list).replace("\"error\":\"\"","\"error\":\"缺少 付款\""))}")
+    assert app.run_open(d.s,d.s.link.it.runs[0]) && app.run_facts(d.s.link.it.runs[0],400.0) == "2/3 页"
+    act(mut d,.Ui(.Fold("r-1")))
+    assert !app.run_open(d.s,d.s.link.it.runs[0])
+}
+
+test "without a choice the assistant decides how many directions there are" {
+    let d = blank_desk()
+    assert app.ways_of(d.s) == 0
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    // One place until it is known.
+    assert !app.asking(d.s) && app.ghost_rows(d.s).len() == 1
+    assert reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\",\"r-2\",\"r-3\"]}").body.contains("\"directions\":0")
+    assert app.ghost_rows(d.s).len() == 3
+    let old = blank_desk()
+    act(mut old,.Say("做一个"))
+    act(mut old,.Ui(.Send(1100.0,900.0)))
+    let _ = reply(mut old,"/v1/chat",DONE)
+    assert !app.asking(old.s) && app.ghost_rows(old.s).len() == 1
+}
+
+test "the name of a row, who draws it and how far it is stand one after the other" {
+    let d = blank_desk()
+    for n in 1..3u64 { deliver(mut d,n,item(n,"run",signed(run_body("r-$n",n,2,"working","暗房单焦",two_screens("drawing","waiting"))).replace("正在画 首页","正在同时画 7 页，已完成 0/10"))) }
+    for w in [1440.0f32,1280.0,1040.0] {
+        let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,w,820.0) }
+        present(mut p)
+        let bar = ui.key("studio").child("desk").child("stage").child("offer").index(0).child("bar")
+        let end = 0.0f32
+        for t in ["what","by","why"] {
+            let r = p.w.rect_of(bar.child(t)) ?? continue
+            assert r.x >= end
+            end = r.x+r.w
+        }
+        let mark = p.w.rect_of(bar.child("by").child("by")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        let all = p.w.rect_of(bar) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        assert mark.w > 60.0 && end >= mark.x+mark.w && all.x+all.w >= end && all.x+all.w <= w
+    }
+}
+
+test "the box for words is no button itself, so what is inside can be pressed by a screen reader" {
+    let p = pane_of(blank_desk().s,1280.0,820.0)
+    let box = box_of("start")
+    let v = ui.View.new<app.Msg>(4096,1280.0,820.0)
+    v.begin()
+    app.draw(p.s,fast.Env {},mut v)
+    let inside:u64 = 0
+    for i in 0..v.decl.len() {
+        if v.decl.id[i] == box { assert v.decl.msg[i] is .None }
+        if v.decl.id[i] == box.child("foot").child("plus") { assert v.decl.msg[i] is .Some(_); inside += 1 }
+    }
+    assert inside == 1
+    input_of(mut p,.Activate { id:box.child("foot").child("plus") })
+    assert p.s.shell.it.menu == "add-start"
+    tell(mut p,.Ui(.CloseMenu))
+    // A press beside the words still brings the caret, and the buttons keep theirs.
+    let r = p.w.rect_of(box) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    press_at(mut p,r.x+r.w*0.5,r.y+r.h-14.0)
+    input_of(mut p,.Commit { text:"订场" })
+    assert p.s.link.it.text == "订场"
+}
+
+test "the name of a row that begins near the top right stands beside or below the export card, never under it" {
+    let d = blank_desk()
+    deliver(mut d,1,item(1,"run",signed(run_body("r-1",1,2,"working","暗房单焦",two_screens("drawing","waiting")))))
+    deliver(mut d,2,item(2,"screens",screens_body("scr-1",7,pages())))
+    d.s.zoom = 30
+    let rows = app.ghost_rows(d.s)
+    let stage = ui.key("studio").child("desk").child("stage")
+    let seen:u64 = 0
+    for w in [1440.0f32,1040.0,990.0] {
+        let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,w,820.0) }
+        for right in [300i32,700,1100,1500] {
+            for up in [900i32,1080,1200,1300] {
+                // Where the row starts, seen from the middle of the view.
+                p.s.cx = (rows[0].x-right).to_f32()
+                p.s.cy = (rows[0].y+up).to_f32()
+                p.w.invalidate()
+                present(mut p)
+                let card = p.w.rect_of(stage.child("top").child("card")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+                assert card.w > 90.0
+                for i in 0..3 {
+                    let bar = p.w.rect_of(stage.child("offer").index(i).child("bar")) ?? continue
+                    seen += 1
+                    assert bar.x+bar.w <= card.x || bar.y >= card.y+card.h || bar.y+bar.h <= card.y
+                }
+            }
+        }
+    }
+    assert seen > 12
+}
+
+// Three directions that are done, and what the assistant said about each.
+fn three_directions() -> Desk {
+    let d = blank_desk()
+    let all = item(1,"message",message("user","做一个宠物寄养 App"))
+    let n:u64 = 1
+    for way in 1..4u64 { n += 1; all.push(",${item(n,"run",run_body("r-$way",way,3,"working","方向",two_screens("drawing","waiting")))}") }
+    deliver(mut d,n,all)
+    for way in 1..4u64 {
+        deliver(mut d,n+1,item(n+1,"screens",run_screens("r-$way","c-$way")))
+        deliver(mut d,n+2,item(n+2,"run",run_body("r-$way",way,3,"done","方向",two_screens("ready","ready"))))
+        n += 2
+    }
+    for way in 1..4u64 { n += 1; deliver(mut d,n,item(n,"message",message("agent","方向 $way：「全景对比」画好了 4 页。首屏即总览寄养家庭的空位、距离与日价，支持同屏横向对比与快速筛选，预约页一屏完成选日期与下单。"))) }
+    d
+}
+
+test "Cmd+Shift+Z brings a direction back that was taken and undone" {
+    let p = pane_of(three_directions().s,1440.0,900.0)
+    press_id(mut p,talk_at("batch-b-1").child("run-r-1").child("design").child("card").child("act").child("take"))
+    let taken = p.s.others.len()
+    input_of(mut p,.Key { key:.Char { ch:122 },mods:ui.Mods { cmd:true } })
+    assert app.can_redo(p.s) && p.s.others.len() < taken
+    input_of(mut p,.Key { key:.Char { ch:122 },mods:ui.Mods { cmd:true,shift:true } })
+    assert p.s.others.len() == taken
+}
+
+test "empty places have the shape that was asked for before there is a plan" {
+    for k in 0..4 {
+        let words = ["给短信接口做一个网页控制台","做一个订单后台","做一个夜跑报名 App","Design a WEB dashboard"][k].clone()
+        let wide:i32 = if k == 2 { 390 } else { 1440 }
+        let d = blank_desk()
+        act(mut d,.Say(words))
+        act(mut d,.SendChat)
+        let rows = app.ghost_rows(d.s)
+        assert rows.len() == 1 && app.cells(d.s,rows[0].run,rows[0].card)[0].w == wide
+        while waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+        let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\"]}")
+        deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"working","","")))
+        let now = app.ghost_rows(d.s)
+        assert now.len() == 1 && app.cells(d.s,now[0].run,now[0].card)[0].w == wide
+    }
+}

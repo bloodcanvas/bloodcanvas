@@ -1,0 +1,363 @@
+{
+  "id": "mobile-settings", "title": "手机设置：更换手机号", "when": "常用设置，以及一个会出错的表单怎样提示和恢复。", "character": "深夜电台：近黑底、暖琥珀主色；列表只用细线分隔，不套卡片。",
+  "palette": ["#12141D", "#F6F3EC", "#1E2230", "#454B60", "#A7ADC0", "#F0B770", "#8FD6A8", "#F0806A"],
+  "submit": {
+    "intent": "夜间电台的设置与更换手机号，三屏",
+    "screens": [
+      {
+        "name": "设置", "background": "#12141D", "padding": 0, "gap": 0,
+        "children": [
+          {"type": "row", "padding": [64, 24, 24, 24], "gap": 0, "children": [{"type": "text", "text": "设置", "size": 28}]},
+          {
+            "type": "row", "gap": 16, "padding": 24, "width": "fill", "fill": "#1E2230",
+            "children": [
+              {
+                "type": "frame", "direction": "free", "width": 72, "height": 72,
+                "children": [
+                  {"type": "circle", "size": 72, "x": 0, "y": 0, "fill": "#F0B770"},
+                  {"type": "circle", "size": 60, "x": 20, "y": 0, "fill": "#1E2230"}
+                ]
+              },
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "夜航电台", "size": 20},
+                  {"type": "text", "text": "阿棠的账号，已收听 214 晚", "size": 14}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "padding": [24, 24, 8, 24], "gap": 0,
+            "children": [{"type": "text", "text": "账号", "size": 14, "color": "#A7ADC0"}]
+          },
+          {
+            "type": "row", "gap": 12, "height": 56, "padding": [0, 24], "width": "fill", "link": "更换手机号",
+            "children": [
+              {"type": "icon", "icon": "smartphone", "size": 20, "color": "#A7ADC0"},
+              {"type": "text", "text": "手机号", "size": 16, "width": "fill"},
+              {"type": "text", "text": "138 **** 0000", "size": 14, "color": "#A7ADC0"},
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "#A7ADC0"}
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 56, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "lock", "size": 20, "color": "#A7ADC0"},
+              {"type": "text", "text": "登录密码", "size": 16, "width": "fill"},
+              {"type": "text", "text": "半年前改过", "size": 14, "color": "#A7ADC0"},
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "#A7ADC0"}
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 56, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "laptop", "size": 20, "color": "#A7ADC0"},
+              {"type": "text", "text": "登录过的设备", "size": 16, "width": "fill"},
+              {"type": "text", "text": "3 台", "size": 14, "color": "#A7ADC0"},
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "#A7ADC0"}
+            ]
+          },
+          {
+            "type": "column", "padding": [24, 24, 8, 24], "gap": 0,
+            "children": [{"type": "text", "text": "睡前", "size": 14, "color": "#A7ADC0"}]
+          },
+          {
+            "type": "row", "gap": 12, "height": 64, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "moon", "size": 20, "color": "#A7ADC0"},
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "听完自动停止", "size": 16, "weight": 500},
+                  {"type": "text", "text": "放完这一集就停", "size": 13, "color": "#A7ADC0"}
+                ]
+              },
+              {
+                "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "end", "fill": "#F0B770",
+                "gap": 0, "children": [{"type": "circle", "size": 24, "fill": "#12141D"}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 64, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "bell", "size": 20, "color": "#A7ADC0"},
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "凌晨不推送", "size": 16, "weight": 500},
+                  {"type": "text", "text": "23:00 到 7:00 不打扰", "size": 13, "color": "#A7ADC0"}
+                ]
+              },
+              {
+                "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "end", "fill": "#F0B770",
+                "gap": 0, "children": [{"type": "circle", "size": 24, "fill": "#12141D"}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 64, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "wifi", "size": 20, "color": "#A7ADC0"},
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "用流量时提醒", "size": 16, "weight": 500},
+                  {"type": "text", "text": "每次播放前先问我", "size": 13, "color": "#A7ADC0"}
+                ]
+              },
+              {
+                "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "start", "fill": "#454B60",
+                "gap": 0, "children": [{"type": "circle", "size": 24, "fill": "#F6F3EC"}]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "padding": [24, 24, 32, 24], "gap": 0,
+            "children": [
+              {
+                "type": "button", "text": "退出登录", "width": "fill", "height": 48, "fill": "#1E2230", "radius": 10,
+                "color": "#F6F3EC", "icon": "log-out"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "更换手机号", "background": "#12141D", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "padding": [48, 24, 8, 12], "gap": 4,
+            "children": [
+              {
+                "type": "column", "width": 44, "height": 44, "justify": "center", "action": "back", "gap": 0,
+                "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#F6F3EC"}]
+              },
+              {"type": "text", "text": "更换手机号", "size": 20}
+            ]
+          },
+          {
+            "type": "column", "padding": [8, 24, 24, 24], "gap": 0,
+            "children": [
+              {
+                "type": "row", "width": "fill", "fill": "#1E2230", "align": "start", "gap": 12,
+                "children": [
+                  {"type": "icon", "icon": "circle-alert", "size": 20, "color": "#F0806A"},
+                  {
+                    "type": "column", "gap": 8, "padding": 0, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "手机号还没有更换", "size": 16, "weight": 500},
+                      {"type": "text", "text": "请检查验证码，其他内容不用重填。", "size": 14, "color": "#A7ADC0"}
+                    ]
+                  }
+                ],
+                "radius": 10, "padding": 16
+              }
+            ]
+          },
+          {
+            "type": "column", "gap": 24, "padding": [0, 24],
+            "children": [
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "新手机号", "size": 14},
+                  {
+                    "type": "row", "height": 56, "width": "fill", "padding": [0, 16], "gap": 12, "radius": 10, "fill": "#1E2230",
+                    "stroke": "#A7ADC0", "stroke_width": 1,
+                    "children": [{"type": "text", "text": "139 0000 0000", "size": 16, "width": "fill"}]
+                  }
+                ]
+              },
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "短信验证码", "size": 14},
+                  {
+                    "type": "row", "height": 56, "width": "fill", "padding": [0, 16], "gap": 12, "radius": 10, "fill": "#1E2230",
+                    "stroke": "#F0806A", "stroke_width": 2,
+                    "children": [
+                      {"type": "text", "text": "407182", "size": 16, "width": "fill"},
+                      {"type": "text", "text": "重新发送", "size": 14, "color": "#F0B770"}
+                    ]
+                  },
+                  {
+                    "type": "row", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "icon", "icon": "circle-alert", "size": 20, "color": "#F0806A"},
+                      {"type": "text", "text": "验证码不对，还可以再试 2 次", "size": 14, "width": "fill"}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "padding": 24, "gap": 0,
+            "children": [
+              {"type": "text", "text": "更换后，用新手机号登录。旧号码会立即解绑，收听记录不受影响。", "size": 14, "color": "#A7ADC0", "line_height": 1.6}
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "gap": 8, "padding": [24, 24, 24, 24],
+            "children": [
+              {
+                "type": "button", "text": "更换手机号", "width": "fill", "height": 56, "fill": "#F0B770", "color": "#12141D",
+                "radius": 10, "link": "已更换"
+              },
+              {
+                "type": "button", "text": "先不换", "width": "fill", "height": 48, "fill": "#12141D", "color": "#F6F3EC",
+                "radius": 10, "action": "back"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "已更换", "background": "#12141D", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "column", "padding": [48, 16, 24, 16], "gap": 0,
+            "children": [
+              {
+                "type": "row", "gap": 12, "height": 56, "padding": [0, 16], "width": "fill", "radius": 10, "fill": "#1E2230",
+                "stroke": "#8FD6A8",
+                "children": [
+                  {"type": "icon", "icon": "circle-check", "size": 24, "color": "#8FD6A8"},
+                  {"type": "text", "text": "手机号已更换", "size": 16, "width": "fill"}
+                ],
+                "shadow": 2
+              }
+            ]
+          },
+          {
+            "type": "row", "gap": 16, "padding": 24, "width": "fill", "fill": "#1E2230",
+            "children": [
+              {
+                "type": "frame", "direction": "free", "width": 72, "height": 72,
+                "children": [
+                  {"type": "circle", "size": 72, "x": 0, "y": 0, "fill": "#F0B770"},
+                  {"type": "circle", "size": 60, "x": 20, "y": 0, "fill": "#1E2230"}
+                ]
+              },
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "夜航电台", "size": 20},
+                  {"type": "text", "text": "阿棠的账号，已收听 214 晚", "size": 14}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "padding": [24, 24, 8, 24], "gap": 0,
+            "children": [{"type": "text", "text": "账号", "size": 14, "color": "#A7ADC0"}]
+          },
+          {
+            "type": "row", "gap": 12, "height": 56, "padding": [0, 24], "width": "fill", "link": "更换手机号",
+            "children": [
+              {"type": "icon", "icon": "smartphone", "size": 20, "color": "#A7ADC0"},
+              {"type": "text", "text": "手机号", "size": 16, "width": "fill"},
+              {"type": "text", "text": "139 **** 0000", "size": 14, "color": "#A7ADC0"},
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "#A7ADC0"}
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 56, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "lock", "size": 20, "color": "#A7ADC0"},
+              {"type": "text", "text": "登录密码", "size": 16, "width": "fill"},
+              {"type": "text", "text": "半年前改过", "size": 14, "color": "#A7ADC0"},
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "#A7ADC0"}
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 56, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "laptop", "size": 20, "color": "#A7ADC0"},
+              {"type": "text", "text": "登录过的设备", "size": 16, "width": "fill"},
+              {"type": "text", "text": "3 台", "size": 14, "color": "#A7ADC0"},
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "#A7ADC0"}
+            ]
+          },
+          {
+            "type": "column", "padding": [24, 24, 8, 24], "gap": 0,
+            "children": [{"type": "text", "text": "睡前", "size": 14, "color": "#A7ADC0"}]
+          },
+          {
+            "type": "row", "gap": 12, "height": 64, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "moon", "size": 20, "color": "#A7ADC0"},
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "听完自动停止", "size": 16, "weight": 500},
+                  {"type": "text", "text": "放完这一集就停", "size": 13, "color": "#A7ADC0"}
+                ]
+              },
+              {
+                "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "end", "fill": "#F0B770",
+                "gap": 0, "children": [{"type": "circle", "size": 24, "fill": "#12141D"}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 64, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "bell", "size": 20, "color": "#A7ADC0"},
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "凌晨不推送", "size": 16, "weight": 500},
+                  {"type": "text", "text": "23:00 到 7:00 不打扰", "size": 13, "color": "#A7ADC0"}
+                ]
+              },
+              {
+                "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "end", "fill": "#F0B770",
+                "gap": 0, "children": [{"type": "circle", "size": 24, "fill": "#12141D"}]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#1E2230"},
+          {
+            "type": "row", "gap": 12, "height": 64, "padding": [0, 24], "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "wifi", "size": 20, "color": "#A7ADC0"},
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "用流量时提醒", "size": 16, "weight": 500},
+                  {"type": "text", "text": "每次播放前先问我", "size": 13, "color": "#A7ADC0"}
+                ]
+              },
+              {
+                "type": "row", "width": 52, "height": 32, "radius": 16, "padding": 4, "justify": "start", "fill": "#454B60",
+                "gap": 0, "children": [{"type": "circle", "size": 24, "fill": "#F6F3EC"}]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "padding": [24, 24, 32, 24], "gap": 0,
+            "children": [
+              {
+                "type": "button", "text": "退出登录", "width": "fill", "height": 48, "fill": "#1E2230", "radius": 10,
+                "color": "#F6F3EC", "icon": "log-out"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

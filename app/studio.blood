@@ -1,0 +1,344 @@
+namespace app
+
+fn fill(mut v:ui.View<Msg>, c:u32) -> ui.StyleId {
+    v.style(ui.Style { bg:.Some(ui.Color.from_rgb(c,1.0)) })
+}
+
+fn label(mut v:ui.View<Msg>, t:str, size:f32, c:u32) {
+    let st = v.style(ui.Style { color:.Some(ui.Color.from_rgb(c,1.0)),font:ui.Font.sized(size,ui.FACE_SEMIBOLD) })
+    v.text_box("label-${v.node_count()}",t,.Fixed(fast.width(t,size)+4.0),.Hug,st)
+}
+
+fn btn(mut v:ui.View<Msg>, key:str, t:str, active:bool, move m:Msg) {
+    let st = v.style(ui.Style {
+        bg:tint(if active { INK } else { 0xffffff }),color:tint(if active { 0xffffff } else { INK })
+        hover_bg:tint(if active { 0x3a3a3a } else { SOFT }),border_w:1.0,border:tint(if active { INK } else { LINES })
+        radius:5.0,font:ui.Font.aligned(12.0,ui.FACE_MEDIUM,.Center)
+    })
+    v.button_box(key,t,.Fill,.Fixed(28.0),st,move m)
+}
+
+struct Tool { key:str,icon:str,tip:str,menu:str,on:bool,msg:Msg }
+
+fn toolbar(mut v:ui.View<Msg>,s:State,left:f32,w:f32,h:f32) {
+    let t = s.tool.it
+    let hand = t == "hand" || s.space.it
+    let oval = t == "ellipse"
+    let tools = [
+        Tool { key:"select",icon:if hand { "hand" } else { "select" },tip:"选择",menu:"move",on:t.is_empty() || hand,msg:.Tool(if t == "hand" { "hand" } else { "" }) }
+        Tool { key:"text",icon:"text",tip:"文字",menu:"",on:t == "text",msg:.Tool("text") }
+        Tool { key:"frame",icon:"frame",tip:"新建画板",menu:"frame",on:false,msg:.Ui(.Menu("frame",0.0,0.0)) }
+        Tool { key:"plus",icon:if t == "rect" { "rect" } else if t == "ellipse" { "ellipse" } else { "plus" },tip:"添加",menu:"plus",on:t == "rect" || t == "ellipse",msg:.Ui(.Menu("plus",0.0,0.0)) }]
+    let wide = 4.0*ICON+HIT+62.0+5.0*4.0+16.0
+    let x = std.num.max(4.0f32,(w-wide)*0.5)
+    v.stack("tools",floats(x,h-60.0)) { mut v =>
+        let card = floating(mut v,13.0)
+        v.row("bar",ui.Box { w:.Fixed(wide),h:.Fixed(48.0),align:.Center,gap:4.0,pad:ui.Insets.xy(8.0,0.0),style:card }) { mut v =>
+            let at = left+x+8.0
+            let y = v.height()-66.0
+            for m in move tools {
+                let bare = m.menu == "frame" || m.menu == "plus"
+                let label = m.tip.clone()
+                let st = v.style(ui.Style { radius:ROUND,bg:if m.on { tint(QUIET_NEAR) } else { .None },hover_bg:tint(if m.on { QUIET_NEAR } else { QUIET }),pressed_bg:tint(QUIET_DOWN) })
+                v.stack(m.key,ui.Box { w:.Fixed(ICON),h:.Fixed(ICON),style:st }) { mut v =>
+                    v.row("middle",ui.Box { w:.Fixed(ICON),h:.Fixed(ICON),align:.Center,justify:.Center }) { mut v => icon(mut v,"icon",m.icon,24.0,INK) }
+                    v.decorative()
+                    hint(mut v,label,ICON,ICON,.Above)
+                }
+                v.describe_label(m.tip)
+                let menu = m.menu.clone()
+                let key = m.key.clone()
+                let tip = m.tip.clone()
+                if bare { v.on_click(Msg.Ui(.Menu(menu.clone(),at,y))) } else { v.on_click(move m.msg) }
+                at += 36.0
+                if menu.is_empty() || bare { continue }
+                let more = v.style(ui.Style { radius:4.0,hover_bg:tint(SOFT),pressed_bg:tint(0xe6e6e3) })
+                v.row("$key-more",ui.Box { w:.Fixed(HIT),h:.Fixed(32.0),align:.Center,justify:.Center,style:more }) { mut v =>
+                    icon(mut v,"icon","down",14.0,MUTED)
+                }
+                v.describe_label("$tip选项")
+                v.on_click(Msg.Ui(.Menu(menu.clone(),at-36.0,y)))
+                at += HIT+4.0
+            }
+            let on = s.shell.it.menu == "zoom"
+            let st = v.style(ui.Style { radius:5.0,bg:if on { tint(SOFT) } else { .None },hover_bg:tint(SOFT) })
+            v.row("zoom",ui.Box { w:.Fixed(62.0),h:.Fixed(28.0),align:.Center,justify:.Center,style:st }) { mut v =>
+                v.on_click(.Ui(.Menu("zoom",at,y)))
+                words(mut v,"text","${s.zoom}%",11.0,ui.FACE_REGULAR,INK)
+                v.decorative()
+                icon(mut v,"more","down",14.0,MUTED)
+            }
+            v.describe_label("缩放 ${s.zoom}%")
+        }
+    }
+}
+
+// Lies over the whole canvas: the right button opens a menu here, everything else is the canvas's own.
+fn glass(mut v:ui.View<Msg>,s:State,rows:Vec<GhostRow>,left:f32,w:f32,h:f32) {
+    v.rect("glass",ui.Box { w:.Fixed(w),h:.Fixed(h) })
+    let z = s.zoom.to_f32()/100.0
+    let at = v.scope_id().child("words")
+    let hidden = makes_way(s,rows)
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button:.Right,.. } => {
+                let x = e.x-e.rect.w*0.5
+                let y = e.y-e.rect.h*0.5
+                .Send(Msg.Ui(.Context(left+e.x,e.y,s.cx+x/z,s.cy+y/z)))
+            }
+            // Nobody sees the blank board, so nothing should land on it.
+            .Down { .. } if hidden && s.tool.it.is_empty() && !s.space.it => .Take
+            .Move if s.gesture.it.is_empty() && !rows.is_empty() => {
+                let over = row_at(s,rows,e.x-e.rect.w*0.5,e.y-e.rect.h*0.5)
+                if over != s.link.it.over { .Send(Msg.Ui(.Over(over))) } else if hidden { .Take } else { input_at(s,e,at) }
+            }
+            .Text { text } if !in_box(s) => {
+                if text == "t" { return .Send(Msg.Tool("text")) }
+                if text == "l" { return .Send(Msg.Ui(.Layers(!s.shell.it.layers))) }
+                if text == "p" { return .Send(Msg.Ui(.Props(!s.shell.it.props))) }
+                if text == "c" { return .Send(Msg.Sticky) }
+                if text == "]" { return .Send(Msg.Ui(.Restack(true))) }
+                if text == "[" { return .Send(Msg.Ui(.Restack(false))) }
+                if text == "?" { return .Send(Msg.Ui(.Menu("keys",0.0,0.0))) }
+                if text == "A" { return .Send(Msg.Layout(flow_guess(s),0)) }
+                input_at(s,e,at)
+            }
+            _ => input_at(s,e,at)
+        }
+    }
+    if at_words(s) { return }
+    let cmd = ui.Mods { cmd:true }
+    let both = ui.Mods { cmd:true,shift:true }
+    v.key(.Char { ch:99 },cmd,.Ui(.Copy))
+    v.key(.Char { ch:120 },cmd,.Ui(.Cut))
+    v.key(.Char { ch:118 },cmd,.Ui(.Paste))
+    v.key(.Char { ch:103 },cmd,.Ui(.Group))
+    v.key(.Char { ch:103 },both,.Layout("ungroup",0))
+    v.key(.Char { ch:104 },both,.Style("hidden",0))
+    v.key(.Char { ch:108 },both,.Style("locked",0))
+    v.key(.Char { ch:114 },cmd,.Ui(.RenamePick))
+    v.key(.Enter,ui.Mods { cmd:true,opt:true },.Present)
+    for ch in [48u32,41] { v.key(.Char { ch },ui.Mods { shift:true },.Zoom(100,0.0,0.0)) }
+}
+
+fn toast(mut v:ui.View<Msg>,s:State,w:f32,h:f32,up:f32) {
+    if s.note.it.is_empty() { return }
+    let t = short(s.note.it,120)
+    let wide = std.num.min(fast.width(t,12.0)+34.0,w-24.0)
+    let none = v.style(ui.Style { blocks_input:false })
+    v.stack("toast",ui.Box { w:.Fixed(1.0),h:.Fixed(1.0),pad:offset((w-wide)*0.5,h-up),style:none }) { mut v =>
+        let dark = v.style(arrives(ui.Style { bg:tint(0x1e1e1e),radius:12.0,shadow_blur:16.0,shadow_dy:4.0,shadow_alpha:0.2,blocks_input:false }))
+        v.row("card",ui.Box { w:.Fixed(wide),h:.Fixed(36.0),align:.Center,pad:ui.Insets.xy(16.0,0.0),style:dark }) { mut v =>
+            words_fill(mut v,"text",t,12.0,ui.FACE_REGULAR,0xffffff)
+        }
+    }
+}
+
+fn examples() -> [str;3] { ["给我的命令行工具做一个官网：首页有安装命令和用法，再加一页文档","做一个 API 服务的网页后台：用量概览、密钥、账单","做一个记账 App：首页、记一笔、月度统计"] }
+
+// Once there are pages, most words are about changing them.
+fn change_examples() -> [str;3] { ["标题下面加一个搜索框","换成深色","文案更口语一点"] }
+
+const EXAMPLE:f32 = 34.0
+// Three of them and the gaps between.
+const EXAMPLES:f32 = 114.0
+
+fn example_rows(mut v:ui.View<Msg>,place:str,changes:bool) {
+    let i:u64 = 0
+    for t in if changes { change_examples() } else { examples() } {
+        let st = v.style(ui.Style { radius:10.0,hover_bg:tint(QUIET_NEAR) })
+        v.row_ix(i,ui.Box { h:.Fixed(EXAMPLE),align:.Center,pad:ui.Insets.xy(12.0,0.0),style:st }) { mut v =>
+            words_fill(mut v,"text",t,13.0,ui.FACE_REGULAR,MUTED); v.decorative()
+        }
+        v.describe_label(t)
+        v.on_click(.Ui(.Example(t.clone(),place.clone())))
+        i += 1
+    }
+}
+
+// What an empty project asks, in the middle of the canvas.
+fn start(mut v:ui.View<Msg>,s:State,place:str,w:f32,h:f32) {
+    let wide = compose_wide(s,place,w)
+    // The room for the pages once there are some. A list that opened by itself is gone by then.
+    let room = w-side_width(s)-1.0+(if place == "start" && s.shelf == 0 { shelf_width(s) } else { 0.0 })
+    let bg = fill(mut v,SOFT)
+    v.col("start",ui.Box { w:.Fixed(w),h:.Fixed(h),align:.Center,justify:.Center,gap:12.0,style:bg }) { mut v =>
+        // The mark fills only the left half of its cell.
+        v.row("title",ui.Box { w:.Hug,h:.Fixed(START_TITLE),align:.Center,pad:ui.Insets { left:26.0 } }) { mut v => words(mut v,"ask","想做什么？",26.0,ui.FACE_SEMIBOLD,INK) }
+        composer(mut v,s,place,wide,ui.Size { w:room,h })
+        need_card(mut v,s,place,wide)
+        v.col("examples",ui.Box { w:.Fixed(wide),gap:6.0 }) { mut v => example_rows(mut v,place,false) }
+        v.row("own",ui.Box { w:.Hug,h:.Fixed(START_OWN),align:.Center,gap:8.0 }) { mut v =>
+            push_button(mut v,"blank","空白画布",2,84.0,.Ui(.Start(false)))
+            push_button(mut v,"join","加入团队",2,84.0,.Log(.Invite))
+            push_button(mut v,"sample","打开示例",2,84.0,.Ui(.Open(if place == "first" { w } else { room },h)))
+        }
+    }
+}
+
+// ---- beside the selection ----
+
+fn quick_shown(s:State) -> bool {
+    (count(s) > 0 || (s.shell.it.board && !untouched(s))) && s.sticky.it == 0 && s.gesture.it.is_empty() && s.wire.it.is_empty() && typing_layer(s) == 256 && s.tool.it.is_empty() && !panel_open(s) && !s.shell.it.bare && !s.shell.it.moving
+}
+
+/// Outside the selection: above it, or below it and its size, or else inside its lower edge.
+pub fn quick_top(y:f32,b:f32,page:f32,h:f32) -> f32 {
+    // Near the top of its page it goes above the page and its name.
+    if page >= BAR+72.0 && y-page < 180.0 { return page-68.0 }
+    if y >= BAR+52.0 { return y-48.0 }
+    if b+34.0+40.0 <= h-68.0 { return b+34.0 }
+    std.num.max(BAR+4.0,std.num.min(b,h-68.0)-48.0)
+}
+
+// What most people want next with what they selected. All the rest is one press further.
+fn quick_bar(mut v:ui.View<Msg>,s:State,shift:f32,w:f32,free:f32,h:f32) {
+    let z = s.zoom.to_f32()/100.0
+    let ids = chosen(s)
+    let a = if ids.is_empty() { Bounds { x:0,y:-24,r:s.doc.w,b:s.doc.h } } else { bounds(s.doc,bits(s)) }
+    let x = w*0.5+((s.bx+a.x).to_f32()-s.cx)*z
+    let r = w*0.5+((s.bx+a.r).to_f32()-s.cx)*z
+    let y = h*0.5+((s.by+a.y).to_f32()-s.cy)*z
+    let b = h*0.5+((s.by+a.b).to_f32()-s.cy)*z
+    if r < 0.0 || x > free || b < 0.0 || y > h { return }
+    let pages = picked_pages(s).len()
+    let ink = pages == 0 && (ids.is_empty() || all_of(s.doc,ids,["rect","button","circle","ellipse","text"]))
+    let size = !ids.is_empty() && all_of(s.doc,ids,["text"])
+    let full = 224.0+30.0+(if ink { 34.0 } else { 0.0 })+(if size { 66.0 } else { 0.0 })+52.0+16.0
+    // Beside a pane in a narrow window the words get less room.
+    let wide = std.num.min(full,free-16.0)
+    let left = std.num.clamp(x,8.0,std.num.max(8.0f32,free-wide-8.0))
+    let top = quick_top(y,b,h*0.5+(s.by.to_f32()-s.cy)*z,h)
+    v.stack("quick",floats(left,top)) { mut v =>
+        v.row("bar",ui.Box { w:.Fixed(wide),h:.Fixed(40.0),align:.Center,gap:4.0,pad:ui.Insets.xy(8.0,0.0),style:arriving(mut v,10.0) }) { mut v =>
+            let blank = s.shell.it.quick.is_empty()
+            let white = tint(0xffffff)
+            let st = v.style(ui.Style { bg:white,hover_bg:white,pressed_bg:white,font:ui.Font.sized(13.0,ui.FACE_REGULAR),color:tint(if blank { 0x8c8c8c } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(4.0,4.0) })
+            v.field("say",if pages > 0 { "想怎么改这 $pages 个画板" } else { "想怎么改这里" },s.shell.it.quick,ui.FieldSpec { h:.Fixed(26.0),style:st }) { move t => Msg.Ui(.Quick(move t)) }
+            has_keys(mut v)
+            v.on_key(.Enter,ui.Mods {},Msg.Ui(.QuickSend))
+            v.on_key(.Escape,ui.Mods {},Msg.Ui(.Cancel))
+            v.on_key(.Char { ch:107 },ui.Mods { cmd:true },Msg.Ui(.Menu("ask",0.0,0.0)))
+            let go = v.style(ui.Style { radius:14.0,bg:tint(if blank { 0xe4e4e1 } else { INK }),hover_bg:tint(if blank { 0xe4e4e1 } else { 0x3a3a3a }),pressed_bg:tint(if blank { 0xe4e4e1 } else { 0x505050 }) })
+            v.row("send",ui.Box { w:.Fixed(HIT),h:.Fixed(HIT),align:.Center,justify:.Center,style:go }) { mut v =>
+                v.on_click(Msg.Ui(.QuickSend))
+                icon(mut v,"icon","send",18.0,if blank { 0x8c8c8c } else { 0xffffff })
+            }
+            v.describe_label("发送给助手")
+            if blank { v.describe(ui.DISABLED,"") }
+            if ink {
+                let key = if ids.is_empty() { "paper" } else { "fill" }
+                let now = if ids.is_empty() { Option.Some(s.doc.paper) } else { shared_ink(s.doc,ids,"fill") }
+                let hover = v.style(ui.Style { radius:5.0,hover_bg:tint(SOFT) })
+                v.row("ink",ui.Box { w:.Fixed(30.0),h:.Fixed(28.0),align:.Center,justify:.Center,style:hover }) { mut v =>
+                    v.on_click(.Ui(.Menu("ink-$key",shift+left+260.0-(full-wide),if top > h*0.5 { top-120.0 } else { top+46.0 })))
+                    let chip = v.style(ui.Style { radius:8.0,border_w:1.0,border:tint(0xc8c8c4),bg:tint(if now is .Some(c) { rgb(c) } else { 0xffffff }) })
+                    v.rect("chip",ui.Box { w:.Fixed(16.0),h:.Fixed(16.0),style:chip })
+                    v.decorative()
+                }
+                v.describe_label("颜色")
+            }
+            if size { v.col("size",ui.Box { w:.Fixed(62.0) }) { mut v => value_box(mut v,s,"h","text","字号",shown(s.doc,ids,"h")) } }
+            push_button(mut v,"more","更多",0,48.0,.Ui(.Props(true)))
+        }
+    }
+}
+
+// A picture proposed for this board, or the wait for it.
+fn review_page(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let bg = fill(mut v,SOFT)
+    let white = fill(mut v,0xffffff)
+    let w = v.width()
+    let h = v.height()-103.0
+    v.col("review",ui.Box { h:.Fill,style:bg }) { mut v =>
+        whole_frame(mut v,s,e,0)
+        v.row("head",ui.Box { h:.Fixed(48.0),align:.Center,gap:8.0,pad:ui.Insets { left:if e.platform is .Desktop { 84.0 } else { 16.0 },top:0.0,right:12.0,bottom:0.0 },style:white }) { mut v =>
+            words_fill(mut v,"what",if s.busy.it { "本机 Qwen 正在构图，最长等待 60 秒" } else { "预览，原稿已保留" },13.0,ui.FACE_SEMIBOLD,INK)
+            if !s.busy.it {
+                push_button(mut v,"cancel","取消",0,60.0,.Cancel)
+                push_button(mut v,"apply","应用设计",1,80.0,.Accept)
+            }
+        }
+        v.col("page",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+            if s.busy.it { proof(mut v,s.doc,w-40.0,h,e.platform is .Web) } else { proof(mut v,s.draft.it[0],w-40.0,h,e.platform is .Web) }
+        }
+    }
+}
+
+pub fn draw(s:State,e:fast.Env,mut v:ui.View<Msg>) {
+    if !s.plan.it.is_empty() { planner_view(mut v,s,e); return }
+    if s.play.it != 0 { player(mut v,s,e); return }
+    if s.shell.it.review.on { review_view(mut v,s,e); return }
+    if rivals_open(s) { rivals_view(mut v,s,e); return }
+    if s.link.it.peek != 0 { candidate_view(mut v,s,e); return }
+    if s.compare.it { comparison(mut v,s,e); return }
+    if v.width() < WIDE { compact(mut v,s,e); return }
+    if s.busy.it || !s.draft.it.is_empty() { review_page(mut v,s,e); return }
+    let bare = s.shell.it.bare
+    let left = stage_left(s)
+    let listed = shelf_open(s)
+    let desktop = e.platform is .Desktop
+    let w = v.width()-left
+    let h = v.height()
+    let flat = e.platform is .Web
+    let ask = asking(s)
+    let rows = ghost_rows(s)
+    let pane = pane_width(s,v.width())
+    // What the panes at the right leave free.
+    let free = w-pane
+    let bg = fill(mut v,SOFT)
+    v.stack("studio",ui.Box { h:.Fill,style:bg }) { mut v =>
+        whole_frame(mut v,s,e,canvas_words(s,w,h))
+        v.row("desk",ui.Box { h:.Fill }) { mut v =>
+            if listed { shelf(mut v,s,desktop) }
+            if talk_width(s) > 0.0 {
+                side(mut v,s,e,w-2.0*pane,h)
+                let edge = fill(mut v,LINES)
+                v.rect("edge",ui.Box { w:.Fixed(1.0),h:.Fill,style:edge })
+            }
+            v.stack("stage",ui.Box { h:.Fill }) { mut v =>
+                if ask { start(mut v,s,"start",w,h) } else {
+                    if !makes_way(s,rows) { viewport(mut v,s,w,h,true,flat) }
+                    ghosts(mut v,s,rows,w,h,flat)
+                    redone_pages(mut v,s,w,h,flat)
+                    tags(mut v,s,rows,w,free,h)
+                    glass(mut v,s,rows,left,w,h)
+                    words_layer(mut v,s,w,h,page_id())
+                    if !bare && !makes_way(s,rows) { pins(mut v,s,w,free,h) }
+                    if !makes_way(s,rows) { made_marks(mut v,s,w,h) }
+                    ghost_bars(mut v,s,rows,w,free,h)
+                }
+                if !bare {
+                    if quick_shown(s) && !makes_way(s,rows) && !place_taken(s) { quick_bar(mut v,s,left,w,free,h) }
+                    if !ask { asked_bars(mut v,s,w,free,h); change_bar(mut v,s,w,free,h) }
+                    if !ask {
+                        // It slides to the new middle when the panel comes or goes.
+                        let slid = v.spring("middle",free,motion.Token { enter:quick(),exit:quick() })
+                        toolbar(mut v,s,left,slid,h)
+                    }
+                    if !ask { top_bar(mut v,s,w,pane,desktop) }
+                    if pane > 0.0 { right_panes(mut v,s,e,w,pane,h) }
+                }
+                if ask && !listed && talks_known(s) && !s.link.it.talks.is_empty() {
+                    v.stack("shelf-open",floats(if desktop { 78.0 } else { 10.0 },6.0)) { mut v => small_icon(mut v,"open","list","打开设计列表",.Ui(.Shelf(true))) }
+                }
+                if talk_width(s) > 0.0 {
+                    v.rect("grip",ui.Box { w:.Fixed(5.0),h:.Fill })
+                    v.on_drag { ev => .Some(Msg.Ui(.Drag(ev))) }
+                    // Only a pointer can drag it, so it is no button for a screen reader.
+                    v.decorative()
+                }
+                toast(mut v,s,free,h,112.0)
+                team_line(mut v,s,h)
+            }
+        }
+        menus(mut v,s,clear_width(w,pane),h-EDGES)
+        v.key(.Char { ch:107 },ui.Mods { cmd:true },if count(s) > 0 && s.tab.it.is_empty() && !ask { Msg.Ui(.Ask("beside")) } else { Msg.Ui(.Menu("ask",0.0,0.0)) })
+        v.key(.Enter,ui.Mods { cmd:true },.Ui(.Ask("side")))
+        design_keys(mut v,s)
+        v.key(.Char { ch:92 },ui.Mods { cmd:true },close_pane(s))
+        // The canvas has this key, but undoing everything leads to where there is no canvas.
+        // The same while what the assistant made stands in for the empty board.
+        if ask || makes_way(s,rows) { v.key(.Char { ch:122 },ui.Mods { cmd:true,shift:true },.Redo) }
+    }
+}

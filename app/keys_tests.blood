@@ -1,0 +1,135 @@
+namespace app.tests
+
+fn stage_part(name:str) -> ui.Id { ui.key("studio").child("desk").child("stage").child(name) }
+
+fn family() -> Pane {
+    let p = sample_pane()
+    let g = app.shape("group",20,20,200,200,0)
+    let a = app.shape("text",30,30,100,20,1)
+    let b = app.shape("rect",30,60,100,20,1)
+    let c = app.shape("rect",20,300,100,20,1)
+    g.id = 1
+    a.id = 2
+    a.text = "甲"
+    b.id = 3
+    c.id = 4
+    a.parent = 1
+    b.parent = 1
+    p.s.doc.layers = [move g,move a,move b,move c]
+    p.s.doc.next_id = 5
+    tell(mut p,.Focus(1))
+    p
+}
+
+fn canvas_key(mut p:Pane,k:ui.KeyIn,shift:bool) { input_of(mut p,.Key { key:k,mods:ui.Mods { shift } }) }
+
+test "Enter goes in, Tab beside, Shift and Enter out, one step for each key" {
+    let p = family()
+    tell(mut p,.Ui(.CloseMenu))
+    press_at(mut p,1200.0,700.0)
+    tell(mut p,.Select(0))
+    canvas_key(mut p,.Enter,false)
+    assert p.s.pick == 1 && app.count(p.s) == 1
+    canvas_key(mut p,.Tab,false)
+    assert p.s.pick == 2
+    canvas_key(mut p,.Tab,false)
+    assert p.s.pick == 1
+    canvas_key(mut p,.Tab,true)
+    assert p.s.pick == 2
+    canvas_key(mut p,.Enter,true)
+    assert p.s.pick == 0 && app.count(p.s) == 1
+    canvas_key(mut p,.Tab,false)
+    assert p.s.pick == 3
+    canvas_key(mut p,.Enter,true)
+    assert app.count(p.s) == 0 && p.s.shell.it.board
+    canvas_key(mut p,.Escape,false)
+    assert app.count(p.s) == 0 && !p.s.shell.it.board
+}
+
+test "one Escape lets go of a layer, however deep it lies" {
+    let p = family()
+    press_at(mut p,1200.0,700.0)
+    tell(mut p,.Select(1))
+    canvas_key(mut p,.Escape,false)
+    assert app.count(p.s) == 0 && !p.s.shell.it.board
+}
+
+test "Enter on words edits them, and Escape there comes back to the same words" {
+    let p = family()
+    press_at(mut p,1200.0,700.0)
+    tell(mut p,.Select(1))
+    canvas_key(mut p,.Enter,false)
+    assert app.typing_layer(p.s) == 1 && p.w.focused() == app.typing_id()
+    canvas_key(mut p,.Escape,false)
+    assert app.typing_layer(p.s) == 256 && p.s.pick == 1
+    canvas_key(mut p,.Escape,false)
+    assert app.count(p.s) == 0
+}
+
+test "all means all beside what is selected" {
+    let p = family()
+    tell(mut p,.Select(2))
+    tell(mut p,.All)
+    assert app.selected(p.s,1) && app.selected(p.s,2) && !app.selected(p.s,0) && !app.selected(p.s,3)
+    tell(mut p,.Ui(.Deselect))
+    tell(mut p,.All)
+    assert app.selected(p.s,0) && app.selected(p.s,3) && !app.selected(p.s,1)
+}
+
+test "the command key and K go to the words beside the selection, and once more to all commands" {
+    let p = sample_pane()
+    tell(mut p,.Select(layer_with(p.s,"滨江公园北门集合")))
+    input_of(mut p,.Key { key:.Char { ch:107 },mods:ui.Mods { cmd:true } })
+    assert p.w.focused() == app.quick_id() && p.s.shell.it.menu.is_empty()
+    input_of(mut p,.Key { key:.Char { ch:107 },mods:ui.Mods { cmd:true } })
+    assert p.s.shell.it.menu == "ask"
+    input_of(mut p,.Key { key:.Escape })
+    assert p.s.shell.it.menu.is_empty() && app.count(p.s) == 1 && p.w.focused() == app.page_id()
+    // With the property panel open the bar takes its place again.
+    tell(mut p,.Ui(.Props(true)))
+    input_of(mut p,.Key { key:.Char { ch:107 },mods:ui.Mods { cmd:true } })
+    assert p.w.focused() == app.quick_id()
+}
+
+test "the bar beside the selection steps aside while the view moves and comes back with its words" {
+    let d = desk()
+    act(mut d,.Select(0))
+    assert app.quick_shown(d.s)
+    act(mut d,.Ui(.Quick("再大一点")))
+    d.waits.clear()
+    act(mut d,.Pan(10.0,0.0))
+    act(mut d,.Zoom(80,0.0,0.0))
+    assert !app.quick_shown(d.s) && d.waits.len() == 1
+    act(mut d,.Ui(.Still(1)))
+    assert !app.quick_shown(d.s) && d.waits.len() == 2
+    act(mut d,.Ui(.Still(2)))
+    assert app.quick_shown(d.s) && d.s.shell.it.quick == "再大一点"
+}
+
+test "a menu is walked with the arrows, Enter does it and Escape gives the canvas its keys back" {
+    let p = sample_pane()
+    tell(mut p,.Ui(.Menu("move",600.0,200.0)))
+    input_of(mut p,.Key { key:.Down })
+    input_of(mut p,.Key { key:.Down })
+    input_of(mut p,.Key { key:.Enter })
+    assert p.s.tool.it == "hand" && p.s.shell.it.menu.is_empty() && p.w.focused() == app.page_id()
+    tell(mut p,.Ui(.Menu("zoom",600.0,200.0)))
+    input_of(mut p,.Key { key:.Up })
+    input_of(mut p,.Key { key:.Escape })
+    assert p.s.shell.it.menu.is_empty() && p.w.focused() == app.page_id() && p.s.tool.it == "hand"
+    canvas_key(mut p,.Escape,false)
+    assert p.s.tool.it.is_empty()
+}
+
+test "an edit while pages are drawn leaves the camera alone when the plan grows" {
+    let d = blank_desk()
+    act(mut d,.Ui(.Start(true)))
+    act(mut d,.Say("再来一组"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"working","方向名1",two_screens("drawing","waiting"))))
+    act(mut d,.Select(0))
+    act(mut d,.Nudge(1,0))
+    let was = app.camera_of(d.s)
+    deliver(mut d,2,item(2,"run",run_body("r-1",1,1,"working","方向名1",two_screens("drawing","waiting").replace("844","1600"))))
+    assert app.camera_of(d.s) == was
+}

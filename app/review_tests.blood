@@ -1,0 +1,209 @@
+namespace app.tests
+
+fn three_ways() -> Desk {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    three_runs(mut d)
+    for n in 1..4u64 { deliver(mut d,n+3,item(n+3,"screens",run_screens("r-$n","c-$n"))) }
+    d
+}
+
+fn verdict(mut d:Desk,what:str) { act(mut d,.Ui(.Judge(what.clone()))) }
+
+fn told(d:Desk) -> u64 { let n:u64 = 0; for o in d.s.outbox { if o.status == "rejected" { n += 1 } }; n }
+
+test "one at a time: refuse, leave for later, take back, and nothing is told before the end" {
+    let d = three_ways()
+    assert app.waiting_for(d.s).len() == 3
+    verdict(mut d,"start")
+    let first = app.in_view(d.s)
+    assert d.s.shell.it.review.on && first == 4
+    verdict(mut d,"no")
+    assert app.in_view(d.s) == 5 && d.s.link.it.cards.len() == 3 && told(d) == 0
+    verdict(mut d,"back")
+    assert app.in_view(d.s) == 4
+    verdict(mut d,"no")
+    verdict(mut d,"later")
+    verdict(mut d,"later")
+    assert app.in_view(d.s) == 0 && d.s.shell.it.review.on
+    verdict(mut d,"leave")
+    assert !d.s.shell.it.review.on && d.s.link.it.cards.len() == 2 && told(d) == 1
+    assert app.untouched(d.s)
+}
+
+test "taking a direction one at a time folds the others away, and undo offers them again" {
+    let d = three_ways()
+    verdict(mut d,"start")
+    verdict(mut d,"later")
+    act(mut d,.TakeItem(5))
+    assert !d.s.shell.it.review.on && d.s.others.len()+1 == pages().len() && app.waiting_for(d.s).is_empty()
+    act(mut d,.Undo)
+    assert app.waiting_for(d.s).len() == 3
+}
+
+test "to say what to change leaves for the words and refuses nothing" {
+    let d = three_ways()
+    verdict(mut d,"start")
+    verdict(mut d,"say")
+    assert !d.s.shell.it.review.on && d.s.link.it.text.contains("方向名1") && d.s.link.it.cards.len() == 3 && told(d) == 0
+}
+
+test "one candidate alone needs no review" {
+    let d = blank_desk()
+    act(mut d,.Say("订场"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    deliver(mut d,1,item(1,"screens",run_screens("r-1","c-1")))
+    verdict(mut d,"start")
+    assert !d.s.shell.it.review.on
+}
+
+test "the arrows and Z answer, and the pages fit the window" {
+    let d = three_ways()
+    verdict(mut d,"start")
+    let p = sample_pane()
+    p.s = d.s.clone()
+    p.w.invalidate()
+    present(mut p)
+    input_of(mut p,.Key { key:.Left })
+    assert app.in_view(p.s) == 5
+    input_of(mut p,.Key { key:.Down })
+    assert app.in_view(p.s) == 6
+    input_of(mut p,.Key { key:.Char { ch:122 } })
+    assert app.in_view(p.s) == 5
+    input_of(mut p,.Key { key:.Right })
+    assert !p.s.shell.it.review.on && p.s.others.len()+1 == pages().len()
+}
+
+test "a key still answers after a button was clicked, and the pages stand in the middle" {
+    let d = three_ways()
+    verdict(mut d,"start")
+    let p = sample_pane()
+    p.s = d.s.clone()
+    p.w.invalidate()
+    present(mut p)
+    let bar = ui.key("review").child("answers").child("bar")
+    let r = p.w.rect_of(bar.child("later")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    press_at(mut p,r.x+9.0,r.y+9.0)
+    assert app.in_view(p.s) == 5
+    let row = p.w.rect_of(ui.key("review").child("all").child("body").child("one-5").child("pages").child("place-0").child("row-0")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert row.w > 100.0 && (row.x+row.w*0.5-640.0).abs() < 2.0
+    input_of(mut p,.Key { key:.Right })
+    assert !p.s.shell.it.review.on
+}
+
+test "the button to look one at a time stands beside the marks of the assistants, not under them" {
+    let p = sample_pane()
+    let d = blank_desk()
+    let one = made_by(run_body("r-1",1,2,"working","一",two_screens("drawing","waiting")),"agy","Gemini 4 Neon")
+    let two = made_by(run_body("r-2",2,2,"working","二",two_screens("drawing","drawing")),"codex","GPT")
+    deliver(mut d,2,"${item(1,"run",one)},${item(2,"run",two)}")
+    for n in 1..3u64 { deliver(mut d,n+2,item(n+2,"screens",run_screens("r-$n","scr-$n"))) }
+    p.s = d.s.clone()
+    tell(mut p,.Ui(.Visit("agy",1100.0,900.0)))
+    assert app.crew(p.s).len() == 2 && app.waiting_for(p.s).len() == 2
+    // Both have come to rest.
+    for n in 1..60u64 { input_of(mut p,.Tick { now_ns:n*16000000 }) }
+    let desk = ui.key("studio").child("desk").child("stage")
+    let bar = desk.child("top").child("card").child("bar")
+    let look = p.w.rect_of(bar.child("look")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let mark = p.w.rect_of(bar.child("mate-codex")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let play = p.w.rect_of(bar.child("play")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert look.w == 84.0 && mark.w > 0.0 && mark.x+mark.w <= look.x && look.x+look.w <= play.x
+}
+
+// The middle of the first page under review on the screen.
+fn first_page(r:Rig) -> ui.Rect {
+    let at = ui.key("review").child("all").child("body").child("one-${app.in_view(r.p.s)}").child("pages")
+    r.p.w.rect_of(at.child("place-0").child("row-0")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+}
+
+fn reviewing() -> Rig {
+    let d = three_ways()
+    verdict(mut d,"start")
+    let p = sample_pane()
+    p.s = d.s.clone()
+    p.w.invalidate()
+    present(mut p)
+    for n in 1..60u64 { input_of(mut p,.Tick { now_ns:n*16000000 }) }
+    Rig { p:move p,t:1000000000 }
+}
+
+test "the pages under review are dragged, scrolled and looked at closely, and the next ones start afresh" {
+    let r = reviewing()
+    let a = first_page(r)
+    let from = (a.x+a.w*0.5,a.y+a.h*0.5)
+    pull(mut r,from,(from.0+60.0,from.1+40.0),0)
+    let b = first_page(r)
+    assert (b.x-a.x-60.0).abs() < 1.0 && (b.y-a.y-40.0).abs() < 1.0 && b.w == a.w
+    // Twice on a page comes near it, with the spot staying where it is, and twice again shows all.
+    double(mut r,from)
+    let c = first_page(r)
+    assert c.w > b.w*1.4 && ((from.0-c.x)/c.w-(from.0-b.x)/b.w).abs() < 0.03
+    // It is never pushed out of sight.
+    for _ in 0..8 { pull(mut r,from,(from.0-500.0,from.1),0) }
+    assert first_page(r).x+first_page(r).w > 100.0
+    double(mut r,from)
+    assert (first_page(r).w-a.w).abs() < 1.0
+    input_of(mut r.p,.Wheel { x:from.0,y:from.1,dy:30.0,precise:true })
+    let e = first_page(r)
+    pull(mut r,from,(from.0+50.0,from.1),0)
+    assert first_page(r).x > e.x+40.0
+    input_of(mut r.p,.Key { key:.Down })
+    for n in 1..60u64 { input_of(mut r.p,.Tick { now_ns:r.t+n*16000000 }) }
+    assert app.in_view(r.p.s) == 5 && (first_page(r).x-a.x).abs() < 1.0 && (first_page(r).y-a.y).abs() < 1.0
+}
+
+test "plus, minus and nought bring the pages under review nearer and back" {
+    let r = reviewing()
+    let a = first_page(r)
+    input_of(mut r.p,.Key { key:.Char { ch:61 } })
+    assert first_page(r).w > a.w*1.15
+    input_of(mut r.p,.Key { key:.Char { ch:45 } })
+    input_of(mut r.p,.Key { key:.Char { ch:45 } })
+    assert first_page(r).w < a.w*0.9
+    input_of(mut r.p,.Key { key:.Char { ch:48 } })
+    assert first_page(r) == a
+}
+
+test "everything to press on the canvas while others work, and one by one, is large enough" {
+    let r = reviewing()
+    assert small_ones(r.p) == ""
+    verdict_of(mut r,"no")
+    assert small_ones(r.p) == ""
+    verdict_of(mut r,"no")
+    verdict_of(mut r,"no")
+    assert small_ones(r.p) == ""
+}
+
+fn verdict_of(mut r:Rig,what:str) { tell(mut r.p,.Ui(.Judge(what.clone()))) }
+
+test "taking the first of several also ends looking one by one" {
+    let d = three_ways()
+    verdict(mut d,"start")
+    act(mut d,.TakeItem(4))
+    assert app.waiting_for(d.s).is_empty() && !d.s.shell.it.review.on
+    act(mut d,.Undo)
+    assert app.waiting_for(d.s).len() == 3
+}
+
+test "while several directions wait the name of the second is in sight below the first" {
+    let d = three_ways()
+    let rows = app.ghost_rows(d.s)
+    let z = d.s.zoom.to_f32()/100.0
+    let next = 450.0+(rows[1].y.to_f32()-d.s.cy)*z
+    assert next > 200.0 && next-54.0 < 900.0-100.0
+}
+
+test "the box says what comes next: take a direction, then change it by a sentence" {
+    let d = blank_desk()
+    assert app.box_hint(d.s) == "描述你想要的页面"
+    let d = three_ways()
+    assert app.box_hint(d.s) == "先用一个方向，再说怎么改"
+    act(mut d,.TakeItem(4))
+    assert app.box_hint(d.s) == "说一句就能改：标题大一点"
+    // After the first sentence it is known.
+    act(mut d,.Say("标题大一点"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    assert app.box_hint(d.s) == "描述页面，或说怎么改"
+}

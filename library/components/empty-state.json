@@ -1,0 +1,68 @@
+{
+  "id": "empty-state", "title": "空状态", "when": "列表没有内容时，说明原因，并给出下一步。", "avoid": "不要只写“暂无数据”。", "width": 390,
+  "states": [
+    {
+      "name": "第一次使用",
+      "node": {
+        "type": "column", "width": "fill", "align": "center", "padding": [24, 0], "gap": 0,
+        "children": [
+          {
+            "type": "column", "width": 88, "height": 88, "radius": 44, "fill": "#E4F0EB", "align": "center", "justify": "center",
+            "gap": 0, "children": [{"type": "icon", "icon": "package", "size": 40, "color": "#17614F"}]
+          },
+          {"type": "spacer", "height": 24},
+          {"type": "text", "text": "还没有寄出过包裹", "size": 20},
+          {"type": "spacer", "height": 12},
+          {"type": "text", "text": "填好地址，今天就能上门取件", "size": 16, "color": "muted"},
+          {"type": "spacer", "height": 24},
+          {
+            "type": "button", "text": "寄第一个包裹", "width": 200, "height": 48, "fill": "#17614F", "color": "#FFFFFF", "radius": 10,
+            "icon": "plus"
+          }
+        ]
+      }
+    },
+    {
+      "name": "没有搜到",
+      "node": {
+        "type": "column", "width": "fill", "align": "center", "padding": [24, 0], "gap": 0,
+        "children": [
+          {
+            "type": "column", "width": 88, "height": 88, "radius": 44, "fill": "#E4F0EB", "align": "center", "justify": "center",
+            "gap": 0, "children": [{"type": "icon", "icon": "search", "size": 40, "color": "#17614F"}]
+          },
+          {"type": "spacer", "height": 24},
+          {"type": "text", "text": "没有找到“青瓷盖碗”", "size": 20},
+          {"type": "spacer", "height": 12},
+          {"type": "text", "text": "试试“盖碗”，或清除价格筛选", "size": 16, "color": "muted"},
+          {"type": "spacer", "height": 24},
+          {
+            "type": "button", "text": "清除筛选", "width": 200, "height": 48, "fill": "#F3F4F1", "radius": 10, "icon": "x",
+            "color": "#1B1D22"
+          }
+        ]
+      }
+    },
+    {
+      "name": "加载失败",
+      "node": {
+        "type": "column", "width": "fill", "align": "center", "padding": [24, 0], "gap": 0,
+        "children": [
+          {
+            "type": "column", "width": 88, "height": 88, "radius": 44, "fill": "#E4F0EB", "align": "center", "justify": "center",
+            "gap": 0, "children": [{"type": "icon", "icon": "wifi", "size": 40, "color": "#17614F"}]
+          },
+          {"type": "spacer", "height": 24},
+          {"type": "text", "text": "没有连上网络", "size": 20},
+          {"type": "spacer", "height": 12},
+          {"type": "text", "text": "已经填写的内容还在，不会丢失", "size": 16, "color": "muted"},
+          {"type": "spacer", "height": 24},
+          {
+            "type": "button", "text": "重新连接", "width": 200, "height": 48, "fill": "#F3F4F1", "radius": 10, "icon": "refresh-cw",
+            "color": "#1B1D22"
+          }
+        ]
+      }
+    }
+  ]
+}

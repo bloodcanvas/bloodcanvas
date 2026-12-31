@@ -1,0 +1,112 @@
+namespace app.tests
+
+// The same moves as the robots of tools/team, without windows and network.
+fn some_move(mut d:Desk,mut r:std.rand.Rng) -> str {
+    if r.below(4) == 0 && !d.s.others.is_empty() { let id = d.s.others[r.below(d.s.others.len())].id; act(mut d,.Focus(id)) }
+    let n = d.s.doc.layers.len()
+    if n > 0 { act(mut d,.Select(r.below(std.num.min(n,6)))) }
+    if r.below(4) == 0 && d.s.pick < d.s.doc.layers.len() { return machine_move(mut d,mut r) }
+    let k = r.below(20)
+    let m:app.Msg = match k {
+        0 | 1 => .Add(["rect","text","button"][r.below(3)].clone())
+        2 => .Delete
+        3 => .Raise
+        4 => .Lower
+        5 | 6 => .Paint(r.below(8))
+        7 => .Paper(r.below(8))
+        8 | 9 => .Nudge(r.below(9).to_i32()-4,r.below(9).to_i32()-4)
+        10 | 17 => .Undo
+        11 | 18 => .Redo
+        12 if d.s.others.len() < 6 => .NewBoard(r.below(2) == 0)
+        13 if d.s.others.len() > 3 => .RemoveBoard
+        14 => .Duplicate
+        _ => .Edit("字${r.below(100)}")
+    }
+    act(mut d,move m)
+    "person $k"
+}
+
+fn machine_move(mut d:Desk,mut r:std.rand.Rng) -> str {
+    let was = d.s.doc.layers[d.s.pick].clone()
+    let ask = fast.Fx.new<app.Msg>()
+    app.on(mut d.s,.ExportScope,mut ask)
+    for a in ask.asks {
+        if a is .Clip { text } {
+            let edit = text.replace("\"after\":${std.json.encode<str>(was.text)}","\"after\":\"AI ${r.below(100)}\"").replace("\"after\":\"${was.ink}\"","\"after\":\"${r.below(8)}\"")
+            act(mut d,.ReviewProposal(edit))
+        }
+    }
+    let m:app.Msg = if d.s.pending_edits.it.is_empty() { .RejectChanges } else { .AcceptChanges }
+    act(mut d,move m)
+    "machine"
+}
+
+fn wordless(d:Desk) -> str {
+    for c in d.s.team.out { if c.label == "其他修改" { return std.json.encode<app.Shared>(c) } }
+    ""
+}
+
+test "however people work, every change has its words" {
+    for seed in 0..16 {
+        let r = std.rand.seeded(seed)
+        let h = hub()
+        let (a,b) = pair(mut h)
+        let trail = ""
+        for step in 0..60 {
+            let first = r.below(2) == 0
+            let one = if first { some_move(mut a,mut r) } else { some_move(mut b,mut r) }
+            trail = "$trail; $step ${if first { "a" } else { "b" }} $one"
+            if r.below(3) == 0 { beat(mut a); beat(mut a); beat(mut b); beat(mut b) }
+            if r.below(3) == 0 { settle(mut a,mut h) }
+            if r.below(3) == 0 { settle(mut b,mut h) }
+            if r.below(25) == 0 { a = opened_again(a); trail = "$trail; again a" }
+            if wordless(a) != "" || wordless(b) != "" { trail = "seed $seed: ${wordless(a)}${wordless(b)}$trail"; assert trail == "" }
+        }
+    }
+}
+
+test "an arrow key after a move was sent is a move of its own" {
+    let h = hub()
+    let (a,_) = pair(mut h)
+    act(mut a,.Select(app.NO_LAYER))
+    a.s.shell.it.board = true
+    act(mut a,.Nudge(1,0))
+    settle(mut a,mut h)
+    act(mut a,.Nudge(2,0))
+    settle(mut a,mut h)
+    let n = h.log.len()
+    assert h.log[n-1].label.contains("移动了画板") && h.log[n-2].label.contains("移动了画板")
+    act(mut a,.Undo)
+    act(mut a,.Undo)
+    settle(mut a,mut h)
+    assert wordless(a) == "" && a.s.bx == app.State.new().bx
+}
+
+test "arrow keys on several boards are one line that says how far they went" {
+    let s = app.State.new()
+    send(mut s,.NewBoard(false))
+    let first = s.others[0].id
+    s.shell.it.pages = [s.active,first]
+    let (x,y) = (s.bx,s.others[0].x)
+    send(mut s,.Nudge(1,0))
+    let n = s.log.len()
+    send(mut s,.Nudge(10,0))
+    assert s.log.len() == n && s.bx == x+11 && s.others[0].x == y+11
+    let to:Vec<str> = []
+    for o in s.log[n-1].ops { if o.field == "x" { to.push(o.to.clone()) } }
+    assert to.len() == 2 && (to[0] == "${x+11}" || to[1] == "${x+11}")
+}
+
+test "the arrows on a board after those on a layer can be undone by themselves" {
+    let s = app.State.new()
+    let x = s.bx
+    send(mut s,.Select(2))
+    send(mut s,.Nudge(1,0))
+    let steps = s.past.it.len()
+    send(mut s,.Select(app.NO_LAYER))
+    s.shell.it.board = true
+    send(mut s,.Nudge(5,0))
+    assert s.past.it.len() == steps+1
+    send(mut s,.Undo)
+    assert s.bx == x
+}

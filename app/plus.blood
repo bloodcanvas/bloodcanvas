@@ -1,0 +1,197 @@
+namespace app
+
+// What a request carries besides its words. It is chosen behind "＋", shows above the words as a chip
+// that can be taken away, and while a design begins its style and directions stand below the box.
+
+const FOOT:f32 = 32.0
+const UNDER:f32 = 28.0
+const UNDER_GAP:f32 = 4.0
+// Narrower than this only the model stands below the box.
+const UNDER_LEAST:f32 = 400.0
+
+pub struct Chip { pub key:str,pub text:str,pub tip:str,pub msg:Msg,pub blue:bool = false }
+
+/// Whether a design begins here, so that style and directions are worth a place of their own.
+fn beginning(s:State) -> bool { asking(s) || first_words(s) }
+
+fn settings_shown(s:State,width:f32) -> bool { beginning(s) && width >= UNDER_LEAST && s.link.it.online }
+
+fn ways_words(n:u64) -> str { if n == 0 { "方向 自动" } else { "$n 个方向" } }
+
+/// What is on and is not said anywhere else around the box.
+pub fn chips(s:State,width:f32) -> Vec<Chip> {
+    let out:Vec<Chip> = []
+    let shown = settings_shown(s,width)
+    if chat_names(s) { out.push(Chip { key:"chip",text:chat_context(s),tip:"不再指定",msg:.Ui(.Deselect),blue:true }) }
+    if !shown { if look_of(s.style) is .Some(l) { out.push(Chip { key:"style-on",text:"风格 ${l.name}",tip:"不再指定风格",msg:.Ui(.Style("")) }) } }
+    if s.versus { let n = with_now(s).len(); out.push(Chip { key:"versus-on",text:if n > 1 { "对比 $n 个模型" } else { "多模型对比" },tip:"关闭多模型对比",msg:.Ui(.Versus(false)) }) }
+    else if !shown && s.link.it.ways > 0 { out.push(Chip { key:"ways-on",text:ways_words(s.link.it.ways),tip:"不再指定方向数",msg:.Ui(.Ways(0)) }) }
+    if s.checks { out.push(Chip { key:"checks-on",text:"画完自动检查",tip:"关闭画完自动检查",msg:.Ui(.Checks(false)) }) }
+    out
+}
+
+fn chip_wide(c:Chip,inner:f32) -> f32 { std.num.min(fast.width(c.text,12.0)+44.0,inner) }
+
+/// The chips of each line: for each line the first one after it.
+fn chip_lines(all:Vec<Chip>,inner:f32) -> Vec<u64> {
+    let ends:Vec<u64> = []
+    let used = 0.0f32
+    for i in 0..all.len() {
+        let w = chip_wide(all[i],inner)
+        if i > 0 && used+w > inner { ends.push(i); used = 0.0 }
+        used += w+6.0
+    }
+    if !all.is_empty() { ends.push(all.len()) }
+    ends
+}
+
+fn chips_height(s:State,width:f32,inner:f32) -> f32 { (HIT+4.0)*chip_lines(chips(s,width),inner).len().to_f32() }
+
+fn chip_rows(mut v:ui.View<Msg>,s:State,width:f32,inner:f32) {
+    let all = chips(s,width)
+    let from:u64 = 0
+    for to in chip_lines(all,inner) {
+        v.row("chips-$from",ui.Box { h:.Fixed(HIT),gap:6.0 }) { mut v => for i in from..to { chip(mut v,all[i],chip_wide(all[i],inner)) } }
+        from = to
+    }
+}
+
+fn chip(mut v:ui.View<Msg>,c:Chip,wide:f32) {
+    let st = v.style(ui.Style { radius:ROUND,bg:tint(if c.blue { SELECTED } else { QUIET }) })
+    v.row(c.key,ui.Box { w:.Fixed(wide),h:.Fixed(HIT),align:.Center,pad:ui.Insets { left:10.0,top:0.0,right:0.0,bottom:0.0 },style:st }) { mut v =>
+        words_fill(mut v,"name",cut_to(c.text,12.0,wide-42.0),12.0,ui.FACE_REGULAR,if c.blue { 0x007be5 } else { INK })
+        icon_button(mut v,"clear","x",c.tip,HIT,14.0,false,c.msg.clone())
+    }
+}
+
+// ---- the row below the box ----
+
+// Plain words with a small arrow. Only the pointer gives them a ground.
+fn plain_choice(mut v:ui.View<Msg>,key:str,t:str,tip:str,on:bool,move m:Msg) {
+    let look = ui.Style { radius:ROUND,bg:if on { tint(QUIET_NEAR) } else { .None },hover_bg:tint(QUIET_NEAR),pad:ui.Insets { left:8.0,top:0.0,right:4.0,bottom:0.0 } }
+    v.col(key,ui.Box { w:.Hug,h:.Fixed(UNDER) }) { mut v =>
+        let ink = if on || v.is_hovered(v.scope_id()) { INK } else { MUTED }
+        v.on_click(move m)
+        // The width is that of the words themselves, so the arrow stands right behind them.
+        v.row("look",ui.Box { w:.Hug,h:.Fill,align:.Center,gap:4.0,style:v.style(look) }) { mut v =>
+            v.text_box("name",t,.Hug,.Hug,v.style(ui.Style { color:tint(ink),font:ui.Font.sized(12.0,ui.FACE_REGULAR) }))
+            icon(mut v,"more","down",12.0,ink)
+        }
+        v.decorative()
+    }
+    v.describe_label(tip)
+}
+
+fn picks_model(s:State) -> bool { s.link.it.online && (s.link.it.rich || s.link.it.helpers.len() > 1) }
+
+fn under_row(mut v:ui.View<Msg>,s:State,place:str,width:f32) {
+    let k = s.link.it
+    let open = s.shell.it.menu
+    v.row("under",ui.Box { h:.Fixed(UNDER),align:.Center,pad:ui.Insets.xy(4.0,0.0) }) { mut v =>
+        let left = width-8.0
+        // The line of need_now says why, and what to do. It stands wherever this box does.
+        if !k.online { return }
+        let held = held_wishes(s)
+        if settings_shown(s,width) {
+            let name = if look_of(s.style) is .Some(l) { "风格 ${l.name}" } else { "风格 自动" }
+            plain_choice(mut v,"style",name,"选择风格，现在是 ${if look_of(s.style) is .Some(l) { l.name.clone() } else { "自动" }}",open == "styles-$place",.Ui(.Menu("styles-$place",0.0,0.0)))
+            left -= fast.width(name,12.0)+34.0
+            if !versus_now(s) {
+                let n = ways_of(s)
+                let t = ways_words(n)
+                plain_choice(mut v,"ways",t,"出几个方向，现在是${if n == 0 { "自动" } else { " $n 个" }}",open == "ways-$place",.Ui(.Menu("ways-$place",0.0,0.0)))
+                left -= fast.width(t,12.0)+34.0
+            }
+        } else if held > 0 {
+            let t = "排队 $held 条"
+            words(mut v,"status",t,12.0,ui.FACE_REGULAR,MUTED)
+            left -= fast.width(t,12.0)+12.0
+        }
+        v.space()
+        if picks_model(s) { model_choice(mut v,s,place,left) }
+    }
+}
+
+// ---- behind "＋" ----
+
+// The pictures leave this computer, so this is said where it is turned on.
+const CHECK_SAY:str = "成品图会发给 Codex 修小毛病，每页约多 13 秒，会多用它的额度"
+
+/// `place` is the box the menu belongs to.
+fn plus_items(s:State,place:str) -> Vec<Item> {
+    let ways = ways_of(s)
+    let see = if !s.link.it.online { "还没有连接助手" } else if s.link.it.sees == 0 { BLIND } else { "" }
+    let picture = item("参考图","",.Ui(.Menu("picture-$place",0.0,0.0)))
+    picture.off = !see.is_empty()
+    picture.say = see.clone()
+    let out:Vec<Item> = [move picture]
+    out.push(item("风格",if look_of(s.style) is .Some(l) { l.name.clone() } else { "自动" },.Ui(.Menu("styles-$place",0.0,0.0))))
+    if !s.versus { out.push(item("出几个方向",if ways == 0 { "自动" } else { "$ways" },.Ui(.Menu("ways-$place",0.0,0.0)))) }
+    let many = item_tick(s.versus,"多模型对比","",.Ui(.Compare(place.clone())))
+    many.say = if s.versus { "已选 ${with_now(s).len()} 个，最多 3 个" } else { "最多 3 个模型各画一版" }
+    out.push(move many)
+    if s.versus {
+        let hide = item_tick(s.blind,"先隐藏名称","",.Ui(.Blind(!s.blind)))
+        hide.say = "选好一个后再显示是谁画的"
+        out.push(move hide)
+    }
+    let why = check_why(s)
+    let look = item_tick(why.is_empty() && s.checks,"画完自动检查","",.Ui(.Checks(!s.checks)))
+    look.off = !why.is_empty()
+    look.say = if why.is_empty() { CHECK_SAY } else { why.clone() }
+    out.push(move look)
+    out.push(line())
+    out.push(item("命令","/",.Ui(.Example("/",place.clone()))))
+    out
+}
+
+fn ways_items(s:State) -> Vec<Item> {
+    let now = ways_of(s)
+    let out:Vec<Item> = []
+    for n in 0..4u64 { out.push(item_tick(n == now,if n == 0 { "自动" } else { "出 $n 个方向" },"",.Ui(.Ways(n)))) }
+    out
+}
+
+// To compare needs at least two models, so the list of them opens next.
+fn turn_compare(mut s:State,place:str,mut fx:fast.Fx<Msg>) {
+    let on = !s.versus
+    turn_versus(mut s,on,mut fx)
+    if on { ui_action(mut s,.Menu("models-$place",0.0,0.0),mut fx) } else { to_line(mut s,place,0,mut fx) }
+}
+
+/// Where a menu of the box for words begins, from its name and size.
+fn box_menu_spot(s:State,name:str,wide:f32,tall:f32,w:f32,h:f32) -> (f32,f32) {
+    let at = name.find("-") ?? return (8.0,8.0)
+    let place = name[at+1..name.len()].clone()
+    let what = name[0..at].clone()
+    let b = compose_spot(s,place,w,h)
+    let set = settings_shown(s,b.right-b.left)
+    // The model, and at the start style and directions, open from the row below the box.
+    let below = what == "models" || ((what == "ways" || what == "styles") && set)
+    let x = if what == "models" { b.right-wide } else if what == "ways" && set { b.left+90.0 } else { b.left }
+    let y = if at_home(place) { b.bottom+UNDER_GAP+(if below { UNDER+2.0 } else { 0.0 }) } else if below { b.bottom+UNDER_GAP-2.0-tall } else { b.bottom-FOOT-16.0-tall }
+    (std.num.clamp(x,8.0,std.num.max(8.0f32,w-wide-8.0)),std.num.clamp(y,8.0,std.num.max(8.0f32,h-tall-8.0)))
+}
+
+// ---- words that wait in line ----
+
+/// How many wait until what is drawn now is done.
+pub fn held_wishes(s:State) -> u64 {
+    let n:u64 = 0
+    for w in s.link.it.queue { if w.hold { n += 1 } }
+    n
+}
+
+/// The words the person sent last, to begin with them again.
+fn recall(mut s:State,place:str,mut fx:fast.Fx<Msg>) {
+    if !s.link.it.text.is_empty() { return }
+    let n = s.link.it.messages.len()
+    for i in 0..n {
+        let m = s.link.it.messages[n-1-i].clone()
+        if m.role != "user" || !talk_here(s,m.session) { continue }
+        s.link.it.text = m.text.clone()
+        let to = compose_lines(s.link.it.text,compose_inner(s,place),compose_size(place)).len()-1
+        to_line(mut s,place,to,mut fx)
+        return
+    }
+}

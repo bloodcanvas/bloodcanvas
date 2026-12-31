@@ -1,0 +1,222 @@
+namespace app
+
+// Lines that touch a box go along when it moves. Nothing is stored for that: a line belongs to
+// what its end touches, so lines drawn by hand, pasted or made by an assistant follow as well.
+
+const NEAR:i32 = 3
+
+fn same_box(a:Layer,b:Layer) -> bool { a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h }
+
+fn is_closed(l:Layer) -> bool {
+    let n = l.points.len()
+    n >= 8 && l.points[0] == l.points[n-2] && l.points[1] == l.points[n-1]
+}
+
+fn is_within(d:Board,i:u64,parent:u64) -> bool {
+    let j = i
+    for depth in 0..d.layers.len() {
+        j = parent_index(d,j)
+        if j == parent { return true }
+        if j == 256 { return false }
+    }
+    false
+}
+
+// The smallest box whose edge the point touches, for line `i`.
+fn touched(d:Board,i:u64,x:i32,y:i32) -> u64 {
+    let best:u64 = 256
+    let least:i32 = 0
+    for j in 0..d.layers.len() {
+        let l = d.layers[j]
+        if x < l.x-NEAR || y < l.y-NEAR || x > l.x+l.w+NEAR || y > l.y+l.h+NEAR { continue }
+        if l.kind == "text" || l.kind == "icon" || l.kind == "path" || l.hidden || (l.kind == "line" && !is_closed(l)) || j == i { continue }
+        let edge = std.num.min(std.num.min(x-l.x,l.x+l.w-x),std.num.min(y-l.y,l.y+l.h-y))
+        // The others have their own outline inside the box.
+        if edge > NEAR && (l.kind == "rect" || l.kind == "button" || l.kind == "image") { continue }
+        if best != 256 && l.w*l.h >= least { continue }
+        if l.kind == "group" && is_within(d,i,j) { continue }
+        best = j
+        least = l.w*l.h
+    }
+    best
+}
+
+fn way_on(l:Layer) -> Vec<(i32,i32)> {
+    let p = line_way(l)
+    [(l.x+nearest(p[2*k]),l.y+nearest(p[2*k+1])) for k in 0..p.len()/2]
+}
+
+// Where a point on the edge of `a` is once the box is `b`.
+fn carried(p:(i32,i32),a:Layer,b:Layer) -> (i32,i32) {
+    (b.x+nearest((p.0-a.x).to_f32()*b.w.to_f32()/a.w.to_f32()),b.y+nearest((p.1-a.y).to_f32()*b.h.to_f32()/a.h.to_f32()))
+}
+
+// Keeps the form of the way and lets the pieces beside each end grow or shrink.
+fn pulled(old:Vec<(i32,i32)>,a:(i32,i32),b:(i32,i32)) -> Vec<(i32,i32)> {
+    let p = old.clone()
+    let n = p.len()
+    p[0] = a
+    p[n-1] = b
+    if n < 3 { return p }
+    if old[0].0 == old[1].0 { p[1] = (p[1].0+a.0-old[0].0,p[1].1) } else if old[0].1 == old[1].1 { p[1] = (p[1].0,p[1].1+a.1-old[0].1) }
+    if old[n-1].0 == old[n-2].0 { p[n-2] = (p[n-2].0+b.0-old[n-1].0,p[n-2].1) } else if old[n-1].1 == old[n-2].1 { p[n-2] = (p[n-2].0,p[n-2].1+b.1-old[n-1].1) }
+    p
+}
+
+fn runs_through(p:(i32,i32),q:(i32,i32),l:Layer) -> bool {
+    std.num.max(p.0,q.0) > l.x+NEAR && std.num.min(p.0,q.0) < l.x+l.w-NEAR && std.num.max(p.1,q.1) > l.y+NEAR && std.num.min(p.1,q.1) < l.y+l.h-NEAR
+}
+
+// How many pieces of the way run through the box. A line meets a diamond inside its box.
+fn pieces_in(p:Vec<(i32,i32)>,l:Layer) -> u64 {
+    let n:u64 = 0
+    for k in 1..p.len() { if runs_through(p[k-1],p[k],l) { n += 1 } }
+    n
+}
+
+fn is_straight(p:Vec<(i32,i32)>) -> bool {
+    for i in 1..p.len() { if p[i].0 != p[i-1].0 && p[i].1 != p[i-1].1 { return false } }
+    true
+}
+
+// Still leaves and arrives the way it did.
+fn is_good(old:Vec<(i32,i32)>,p:Vec<(i32,i32)>) -> bool {
+    if !is_straight(p) { return !is_straight(old) }
+    let n = p.len()
+    for k in [1u64,n-1] {
+        let u = (old[k].0-old[k-1].0)*(p[k].0-p[k-1].0)+(old[k].1-old[k-1].1)*(p[k].1-p[k-1].1)
+        let far = (p[k].0-p[k-1].0).abs()+(p[k].1-p[k-1].1).abs()
+        if u <= 0 || (far < 12 && far < (old[k].0-old[k-1].0).abs()+(old[k].1-old[k-1].1).abs()) { return false }
+    }
+    true
+}
+
+// Where the line meets the side of the box: where it was if that is on this edge, otherwise in the middle.
+fn meet(p:i32,low:i32,size:i32,on_edge:bool) -> i32 { if on_edge { std.num.clamp(p,low,low+size) } else { low+size/2 } }
+
+// A new way with at most two bends between two boxes, `a` and `b` where the ends were.
+fn routed(a:(i32,i32),b:(i32,i32),from:Layer,to:Layer,upright:bool,right:i32) -> Vec<(i32,i32)> {
+    let down = to.y-(from.y+from.h)
+    let up = from.y-(to.y+to.h)
+    let east = to.x-(from.x+from.w)
+    let west = from.x-(to.x+to.w)
+    let tall = std.num.max(down,up)
+    let wide = std.num.max(east,west)
+    if std.num.max(tall,wide) < 12 {
+        // Side by side with no room between: around the right.
+        let x = std.num.min(std.num.max(from.x+from.w,to.x+to.w)+24,right)
+        let (y,z) = (from.y+from.h/2,to.y+to.h/2)
+        return [(from.x+from.w,y),(x,y),(x,z),(to.x+to.w,z)]
+    }
+    if (if upright { tall >= 24 || tall >= wide } else { wide < 24 && tall > wide }) {
+        let x = meet(a.0,from.x,from.w,(a.1-from.y).abs() <= NEAR || (from.y+from.h-a.1).abs() <= NEAR)
+        let z = meet(b.0,to.x,to.w,(b.1-to.y).abs() <= NEAR || (to.y+to.h-b.1).abs() <= NEAR)
+        let (y,e) = if down >= up { (from.y+from.h,to.y) } else { (from.y,to.y+to.h) }
+        return if x == z { [(x,y),(x,e)] } else { [(x,y),(x,(y+e)/2),(z,(y+e)/2),(z,e)] }
+    }
+    let y = meet(a.1,from.y,from.h,(a.0-from.x).abs() <= NEAR || (from.x+from.w-a.0).abs() <= NEAR)
+    let z = meet(b.1,to.y,to.h,(b.0-to.x).abs() <= NEAR || (to.x+to.w-b.0).abs() <= NEAR)
+    let (x,e) = if east >= west { (from.x+from.w,to.x) } else { (from.x,to.x+to.w) }
+    if y == z { [(x,y),(e,y)] } else { [(x,y),((x+e)/2,y),((x+e)/2,z),(e,z)] }
+}
+
+// The piece of the way a label is on, or 0, and how far along the piece.
+fn piece_at(p:Vec<(i32,i32)>,x:f32,y:f32) -> (u64,f32) {
+    for k in 1..p.len() {
+        let u = (p[k].0-p[k-1].0).to_f32()
+        let v = (p[k].1-p[k-1].1).to_f32()
+        let d = u*u+v*v
+        if d == 0.0 { continue }
+        let t = std.num.clamp(((x-p[k-1].0.to_f32())*u+(y-p[k-1].1.to_f32())*v)/d,0.0,1.0)
+        if far(p[k-1].0.to_f32()+u*t-x,p[k-1].1.to_f32()+v*t-y) <= 2.5 { return (k,t) }
+    }
+    (0,0.0)
+}
+
+fn along(p:Vec<(i32,i32)>,k:u64,t:f32) -> (f32,f32) {
+    ((1.0-t)*p[k-1].0.to_f32()+t*p[k].0.to_f32(),(1.0-t)*p[k-1].1.to_f32()+t*p[k].1.to_f32())
+}
+
+fn longest(p:Vec<(i32,i32)>) -> u64 {
+    let best:u64 = 1
+    let most:i32 = 0
+    for k in 1..p.len() { let n = (p[k].0-p[k-1].0).abs()+(p[k].1-p[k-1].1).abs(); if n > most { most = n; best = k } }
+    best
+}
+
+// A plain patch over the line, with the words that lie on it.
+fn pull_labels(mut d:Board,old:Board,i:u64,was:Vec<(i32,i32)>,now:Vec<(i32,i32)>) {
+    for j in i+1..old.layers.len() {
+        let l = old.layers[j]
+        if l.kind != "rect" || l.stroke != 0 || l.parent != old.layers[i].parent || l.h > 160 { continue }
+        let (k,t) = piece_at(was,l.x.to_f32()+l.w.to_f32()*0.5,l.y.to_f32()+l.h.to_f32()*0.5)
+        if k == 0 { continue }
+        let m = layer_at(d,l.id)
+        if m == 256 || !same_box(d.layers[m],l) { continue }
+        let a = along(was,k,t)
+        let b = if was.len() == now.len() { along(now,k,t) } else { along(now,longest(now),0.5) }
+        let dx = bound(nearest(b.0-a.0),-l.x,d.w-l.x-l.w)
+        let dy = bound(nearest(b.1-a.1),-l.y,d.h-l.y-l.h)
+        d.layers[m].x += dx
+        d.layers[m].y += dy
+        for c in j+1..old.layers.len() {
+            let w = old.layers[c]
+            if w.kind != "text" || w.parent != l.parent || w.y < l.y || w.y+w.h > l.y+l.h || w.x+w.w/2 < l.x || w.x+w.w/2 > l.x+l.w { continue }
+            let e = layer_at(d,w.id)
+            if e == 256 || !same_box(d.layers[e],w) { continue }
+            d.layers[e].x = bound(w.x+dx,0,d.w-w.w)
+            d.layers[e].y = bound(w.y+dy,0,d.h-w.h)
+        }
+    }
+}
+
+/// `d` is `old` after boxes were moved or resized. Lines nobody touched and their labels go along.
+pub fn follow(mut d:Board,old:Board) {
+    let any = false
+    for l in old.layers { if l.kind == "line" { any = true; break } }
+    if !any { return }
+    // Where each layer is now.
+    let to:Vec<u64> = []
+    any = false
+    for i in 0..old.layers.len() {
+        let j = if i < d.layers.len() && d.layers[i].id == old.layers[i].id { i } else { layer_at(d,old.layers[i].id) }
+        to.push(j)
+        if j != 256 && old.layers[i].kind != "line" && !same_box(old.layers[i],d.layers[j]) { any = true }
+    }
+    if !any { return }
+    for i in 0..old.layers.len() {
+        let l = old.layers[i]
+        if l.kind != "line" || is_closed(l) || to[i] == 256 { continue }
+        if !same_box(l,d.layers[to[i]]) || l.points != d.layers[to[i]].points { continue }
+        let was = way_on(l)
+        let n = was.len()
+        if n < 2 { continue }
+        let (p,q) = (was[0],was[n-1])
+        let a = touched(old,i,p.0,p.1)
+        let b = touched(old,i,q.0,q.1)
+        // An end that touches nothing stays: a box without a size stands for it.
+        let from = shape("rect",p.0,p.1,0,0,0)
+        let end = shape("rect",q.0,q.1,0,0,0)
+        let (u,v) = (p,q)
+        if a != 256 && to[a] != 256 { from = d.layers[to[a]].clone(); u = carried(p,old.layers[a],from) }
+        if b != 256 && to[b] != 256 { end = d.layers[to[b]].clone(); v = carried(q,old.layers[b],end) }
+        if u == p && v == q { continue }
+        let now = pulled(was,u,v)
+        if u.0-p.0 == v.0-q.0 && u.1-p.1 == v.1-q.1 { now = [(c.0+u.0-p.0,c.1+u.1-p.1) for c in was] }
+        else if a == b && a != 256 { continue }
+        else if !is_good(was,now) || (a != 256 && pieces_in(now,from) > pieces_in(was,old.layers[a])) || (b != 256 && pieces_in(now,end) > pieces_in(was,old.layers[b])) { now = routed(u,v,from,end,was[0].0 == was[1].0,d.w-1) }
+        let (bw,bh) = (d.w,d.h)
+        lay_line(mut d.layers[to[i]],now,bw,bh)
+        pull_labels(mut d,old,i,was,now)
+    }
+}
+
+/// The same while something is dragged: what followed the last time starts from its old place again.
+fn follow_drag(mut d:Board,old:Board,moving:Selection) {
+    for i in 0..old.layers.len() {
+        let k = old.layers[i].kind
+        if (k != "line" && k != "rect" && k != "text") || contains_layer(moving,i) { continue }
+        if !same_box(d.layers[i],old.layers[i]) || d.layers[i].points != old.layers[i].points { d.layers[i] = old.layers[i].clone() }
+    }
+    follow(mut d,old)
+}

@@ -1,0 +1,231 @@
+{
+  "id": "table", "title": "表格", "when": "需要逐行比较几个相同属性；第一列放名称，数字列连同表头靠右。", "avoid": "手机上超过三列请改成列表行。",
+  "note": "同一列在表头和每一行写相同的 width；数字列加 \"align\": \"right\"，其他列从左对齐。", "width": 720,
+  "states": [
+    {
+      "name": "表头",
+      "node": {
+        "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 40, "fill": "#F3F4F1",
+        "children": [
+          {"type": "text", "text": "商品", "size": 13, "color": "#5D636B", "width": "fill"},
+          {"type": "text", "text": "货位", "size": 13, "color": "#5D636B", "width": 160},
+          {"type": "text", "text": "库存", "size": 13, "color": "#5D636B", "width": 120, "align": "right"},
+          {"type": "text", "text": "状态", "size": 13, "color": "#5D636B", "width": 120}
+        ]
+      }
+    },
+    {
+      "name": "表头：按库存排序",
+      "node": {
+        "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 40, "fill": "#F3F4F1",
+        "children": [
+          {"type": "text", "text": "商品", "size": 13, "color": "#5D636B", "width": "fill"},
+          {"type": "text", "text": "货位", "size": 13, "color": "#5D636B", "width": 160},
+          {
+            "type": "row", "gap": 4, "width": 120, "justify": "end",
+            "children": [
+              {"type": "text", "text": "库存", "size": 13, "color": "#1B1D22"},
+              {"type": "icon", "icon": "arrow-up", "size": 16, "color": "#1B1D22"}
+            ]
+          },
+          {"type": "text", "text": "状态", "size": 13, "color": "#5D636B", "width": 120}
+        ]
+      }
+    },
+    {
+      "name": "默认行",
+      "node": {
+        "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 56,
+        "children": [
+          {"type": "text", "text": "粗陶马克杯 320 ml", "size": 14, "width": "fill"},
+          {"type": "text", "text": "A-03-2", "size": 14, "width": 160},
+          {"type": "text", "text": "146", "size": 14, "width": 120, "align": "right"},
+          {
+            "type": "column", "width": 120, "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FFFFFF", "stroke": "#23744A",
+                "children": [
+                  {"type": "circle", "size": 8, "fill": "#23744A"},
+                  {"type": "text", "text": "充足", "size": 13, "color": "#23744A"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "指向",
+      "node": {
+        "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 56, "fill": "#F3F4F1",
+        "children": [
+          {"type": "text", "text": "粗陶马克杯 320 ml", "size": 14, "width": "fill"},
+          {"type": "text", "text": "A-03-2", "size": 14, "width": 160},
+          {"type": "text", "text": "146", "size": 14, "width": 120, "align": "right"},
+          {
+            "type": "column", "width": 120, "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FFFFFF", "stroke": "#23744A",
+                "children": [
+                  {"type": "circle", "size": 8, "fill": "#23744A"},
+                  {"type": "text", "text": "充足", "size": 13, "color": "#23744A"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "选中",
+      "node": {
+        "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 56, "fill": "#E4F0EB",
+        "children": [
+          {"type": "text", "text": "粗陶马克杯 320 ml", "size": 14, "width": "fill"},
+          {"type": "text", "text": "A-03-2", "size": 14, "width": 160},
+          {"type": "text", "text": "146", "size": 14, "width": 120, "align": "right"},
+          {
+            "type": "column", "width": 120, "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FFFFFF", "stroke": "#23744A",
+                "children": [
+                  {"type": "circle", "size": 8, "fill": "#23744A"},
+                  {"type": "text", "text": "充足", "size": 13, "color": "#23744A"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "停用行",
+      "node": {
+        "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 56, "opacity": 40,
+        "children": [
+          {"type": "text", "text": "粗陶马克杯 320 ml", "size": 14, "width": "fill"},
+          {"type": "text", "text": "A-03-2", "size": 14, "width": 160},
+          {"type": "text", "text": "146", "size": 14, "width": 120, "align": "right"},
+          {
+            "type": "column", "width": 120, "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FFFFFF", "stroke": "#23744A",
+                "children": [
+                  {"type": "circle", "size": 8, "fill": "#23744A"},
+                  {"type": "text", "text": "充足", "size": 13, "color": "#23744A"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "完整示例",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 40, "fill": "#F3F4F1",
+            "children": [
+              {"type": "text", "text": "商品", "size": 13, "color": "#5D636B", "width": "fill"},
+              {"type": "text", "text": "货位", "size": 13, "color": "#5D636B", "width": 160},
+              {"type": "text", "text": "库存", "size": 13, "color": "#5D636B", "width": 120, "align": "right"},
+              {"type": "text", "text": "状态", "size": 13, "color": "#5D636B", "width": 120}
+            ]
+          },
+          {
+            "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 56,
+            "children": [
+              {"type": "text", "text": "粗陶马克杯 320 ml", "size": 14, "width": "fill"},
+              {"type": "text", "text": "A-03-2", "size": 14, "width": 160},
+              {"type": "text", "text": "146", "size": 14, "width": 120, "align": "right"},
+              {
+                "type": "column", "width": 120, "align": "start", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FFFFFF",
+                    "stroke": "#23744A",
+                    "children": [
+                      {"type": "circle", "size": 8, "fill": "#23744A"},
+                      {"type": "text", "text": "充足", "size": 13, "color": "#23744A"}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#E5E7E2"},
+          {
+            "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 56,
+            "children": [
+              {"type": "text", "text": "亚麻桌旗 180 cm", "size": 14, "width": "fill"},
+              {"type": "text", "text": "B-11-4", "size": 14, "width": 160},
+              {"type": "text", "text": "9", "size": 14, "width": 120, "align": "right"},
+              {
+                "type": "column", "width": 120, "align": "start", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FBEBC2",
+                    "children": [{"type": "text", "text": "快用完", "size": 13, "color": "#1B1D22"}]
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#E5E7E2"},
+          {
+            "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 56,
+            "children": [
+              {"type": "text", "text": "黄铜烛台", "size": 14, "width": "fill"},
+              {"type": "text", "text": "C-02-1", "size": 14, "width": 160},
+              {"type": "text", "text": "0", "size": 14, "width": 120, "align": "right"},
+              {
+                "type": "column", "width": 120, "align": "start", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FAE5E0",
+                    "children": [
+                      {"type": "circle", "size": 8, "fill": "#C43D2B"},
+                      {"type": "text", "text": "缺货", "size": 13, "color": "#1B1D22"}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "line", "fill": "#E5E7E2"}
+        ]
+      }
+    },
+    {
+      "name": "没有数据",
+      "node": {
+        "type": "column", "width": "fill", "gap": 0,
+        "children": [
+          {
+            "type": "row", "gap": 32, "padding": [0, 16], "width": "fill", "height": 40, "fill": "#F3F4F1",
+            "children": [
+              {"type": "text", "text": "商品", "size": 13, "color": "#5D636B", "width": "fill"},
+              {"type": "text", "text": "货位", "size": 13, "color": "#5D636B", "width": 160},
+              {"type": "text", "text": "库存", "size": 13, "color": "#5D636B", "width": 120, "align": "right"},
+              {"type": "text", "text": "状态", "size": 13, "color": "#5D636B", "width": 120}
+            ]
+          },
+          {
+            "type": "column", "height": 128, "gap": 12, "align": "center", "justify": "center", "width": "fill",
+            "children": [
+              {"type": "text", "text": "没有符合条件的商品", "size": 16, "weight": 500},
+              {"type": "text", "text": "换一个货位，或清除筛选", "size": 14, "color": "muted"}
+            ]
+          },
+          {"type": "line", "fill": "#E5E7E2"}
+        ]
+      }
+    }
+  ]
+}

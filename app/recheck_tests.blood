@@ -1,0 +1,183 @@
+namespace app.tests
+
+// The look at a finished design that puts small faults right. See the seventh version in docs/v1-chat.md.
+
+fn checking_desk() -> Desk {
+    let d = able_desk()
+    app.read_powers(mut d.s,std.bytes.of_str("{\"api\":1,\"style\":true,\"check\":true}"))
+    d
+}
+
+fn checked_run(more:str) -> str { run_body("r-1",1,1,"done","方向名",two_screens("ready","ready")).replace("\"error\":\"\"","\"error\":\"\",\"check\":$more") }
+
+// The same pages, the first with its button in another colour.
+fn corrected_pages() -> Vec<app.Frame> {
+    let all = pages()
+    all[0].board.layers[0].ink = 17970262
+    all
+}
+
+fn corrected(id:str,of:str,frames:Vec<app.Frame>) -> str { screens_body(id,7,frames).replace("\"intent\"","\"run\":\"r-1\",\"corrects\":\"$of\",\"intent\"") }
+
+const LOOKING:str = "{\"state\":\"working\",\"pages\":2,\"changed\":[]}"
+const PUT_RIGHT:str = "{\"state\":\"done\",\"pages\":2,\"changed\":[{\"key\":\"home\",\"name\":\"首页\",\"what\":[\"“世界”被拆成两行\"]}]}"
+
+// A design that is there and is being looked at.
+fn looked_at() -> Desk {
+    let d = checking_desk()
+    deliver(mut d,3,"${item(1,"run",run_body("r-1",1,1,"done","方向名",two_screens("ready","ready")))},${item(2,"screens",run_screens("r-1","scr-1"))},${item(3,"run",checked_run(LOOKING))}")
+    d
+}
+
+fn says(d:Desk) -> str { app.check_says(d.s,d.s.link.it.runs[0]) }
+
+fn body_for(mut d:Desk,t:str) -> str {
+    act(mut d,.Say(t.clone()))
+    act(mut d,.SendChat)
+    reply(mut d,"/v1/chat",DONE).body.clone()
+}
+
+test "the look is off, is asked for with one word, and not for a change to what is there" {
+    let d = checking_desk()
+    assert !d.s.checks && !body_for(mut d,"做一个小店").contains("check")
+    act(mut d,.Ui(.Checks(true)))
+    assert body_for(mut d,"做一个书店").contains("\"check\":true")
+    let saved = std.json.encode<app.State>(d.s)
+    assert (fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new()).checks
+    let w = app.Wish { text:"大一点",ways:1,about:app.About { frame:1 } }
+    app.address(d.s,mut w)
+    assert !w.check
+    // An assistant tool that can't do it is not asked.
+    app.read_powers(mut d.s,std.bytes.of_str("{\"api\":1}"))
+    assert !body_for(mut d,"做一个茶店").contains("check")
+}
+
+test "the card says that it is being looked at, and then what came of it" {
+    let d = looked_at()
+    assert says(d) == "正在检查"
+    deliver(mut d,4,item(4,"run",checked_run("{\"state\":\"done\",\"pages\":2,\"changed\":[]}")))
+    assert says(d) == "检查过，没有问题"
+    let e = looked_at()
+    deliver(mut e,5,"${item(4,"screens",corrected("scr-2","scr-1",corrected_pages()))},${item(5,"run",checked_run(PUT_RIGHT))}")
+    let r = e.s.link.it.runs[0].clone()
+    assert says(e) == "检查过，改了 1 处"
+    let shut = app.run_height(e.s,r,300.0)
+    act(mut e,.Ui(.Fold("r-1")))
+    assert app.run_height(e.s,r,300.0) > shut && app.check_facts(e.s,r) == ["首页：“世界”被拆成两行"]
+    act(mut e,.TakeItem(4))
+    assert says(e) == "检查过，改了 1 处"
+    for state in ["failed","stopped"] {
+        let f = looked_at()
+        deliver(mut f,4,item(4,"run",checked_run("{\"state\":\"$state\"}")))
+        assert says(f).is_empty()
+    }
+    // It says that something was corrected, but the pages here are the first ones.
+    let g = looked_at()
+    deliver(mut g,4,item(4,"run",checked_run(PUT_RIGHT)))
+    assert says(g).is_empty()
+}
+
+test "the corrected design stands where the first one stood, and the camera stays" {
+    let d = looked_at()
+    d.s.link.it.peek = 2
+    let camera = app.camera_of(d.s)
+    let rows = app.ghost_rows(d.s)
+    let said = d.s.link.it.messages.len()
+    let taller = corrected_pages()
+    taller[0].board.h = 1200
+    deliver(mut d,4,item(4,"screens",corrected("scr-2","scr-1",taller)))
+    let now = app.ghost_rows(d.s)
+    assert d.s.link.it.cards.len() == 1 && d.s.link.it.cards[0].id == "scr-2" && d.s.link.it.peek == 4
+    assert now.len() == 1 && now[0].x == rows[0].x && now[0].y == rows[0].y && app.camera_of(d.s) == camera
+    assert d.s.link.it.messages.len() == said
+    let told = result_of(mut d)
+    assert told.contains("stale") && !told.contains("重画")
+    // Only the page that changed has an older one to look at, and that is never what is taken.
+    assert d.s.link.it.cards[0].fixes.len() == 1
+    assert app.page_seen(d.s,0,0).layers[0].ink == 17970262
+    act(mut d,.Ui(.Sides(4,true)))
+    assert app.page_seen(d.s,0,0).layers[0].ink == pages()[0].board.layers[0].ink
+    act(mut d,.Ui(.Sides(4,false)))
+    assert app.page_seen(d.s,0,0).layers[0].ink == 17970262
+    act(mut d,.Ui(.Sides(4,true)))
+    act(mut d,.TakeItem(4))
+    assert d.s.link.it.cards.is_empty() && whole(d.s).contains("17970262")
+}
+
+test "before and after stand beside the choice, inside the window" {
+    let d = looked_at()
+    deliver(mut d,4,item(4,"screens",corrected("scr-2","scr-1",corrected_pages())))
+    for size in [(1440.0f32,900.0f32),(1040.0,720.0)] {
+        let (w,h) = size
+        let p = pane_of(d.s,w,h)
+        let sides = ui.key("studio").child("desk").child("stage").child("offer").index(0).child("bar").child("sides")
+        press_id(mut p,sides.child("two").child("before"))
+        assert p.s.link.it.old_side == 4
+        press_id(mut p,sides.child("two").child("after"))
+        assert p.s.link.it.old_side == 0
+    }
+}
+
+test "a design that was taken, refused or put aside just before stays as it was decided" {
+    for how in ["take","refuse","aside"] {
+        let d = looked_at()
+        match how { "take" => act(mut d,.TakeItem(2)), "refuse" => act(mut d,.DropItem(2)), _ => act(mut d,.Ui(.Aside(2))) }
+        if how != "aside" { let _ = result_of(mut d) }
+        let cards = d.s.link.it.cards.len()
+        let said = d.s.link.it.messages.len()
+        let project = whole(d.s)
+        let note = d.s.note.it.clone()
+        deliver(mut d,5,"${item(4,"screens",corrected("scr-2","scr-1",corrected_pages()))},${item(5,"run",checked_run(PUT_RIGHT))}")
+        assert d.s.link.it.cards.len() == cards && d.s.link.it.messages.len() == said && d.s.note.it == note
+        assert whole(d.s) == project && says(d).is_empty()
+        if how == "aside" { assert d.s.link.it.cards[0].id == "scr-1" && d.s.link.it.cards[0].aside }
+        let told = result_of(mut d)
+        assert told.contains("scr-2") && told.contains("stale")
+    }
+}
+
+test "one that was refused while looking one by one is not brought back, one left for later is" {
+    for what in ["no","later"] {
+        let d = looked_at()
+        d.s.shell.it.review = app.Review { on:true,given:[app.Answer { seq:2,what:what.clone() }] }
+        deliver(mut d,4,item(4,"screens",corrected("scr-2","scr-1",corrected_pages())))
+        assert d.s.link.it.cards.len() == 1 && app.waiting_for(d.s).is_empty()
+        assert d.s.link.it.cards[0].id == (if what == "no" { "scr-1" } else { "scr-2" })
+    }
+}
+
+test "after a restart the corrected design is still there" {
+    let d = looked_at()
+    let t = corrected("scr-2","scr-1",corrected_pages())
+    deliver(mut d,4,item(4,"screens",t))
+    let saved = std.json.encode<app.State>(d.s)
+    // The pages themselves are not kept in the project: the inbox still has them.
+    assert !saved.contains("首页")
+    let s = fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new()
+    let last = fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new()
+    assert s.inbox_at == 1
+    app.receive_item(mut s,app.InboxItem { seq:2,kind:"screens",body:run_screens("r-1","scr-1") })
+    assert s.link.it.cards.is_empty() && s.outbox.len() == d.s.outbox.len()
+    app.receive_item(mut s,app.InboxItem { seq:4,kind:"screens",body:t.clone() })
+    assert s.link.it.cards.len() == 1 && s.link.it.cards[0].id == "scr-2"
+    act_on(mut s,.Ui(.Sides(4,true)))
+    assert app.page_seen(s,0,0).layers[0].ink == pages()[0].board.layers[0].ink
+    // Without the first one, the design is there all the same.
+    app.receive_item(mut last,app.InboxItem { seq:4,kind:"screens",body:t.clone() })
+    assert last.link.it.cards.len() == 1 && last.link.it.cards[0].fixes.is_empty()
+}
+
+fn act_on(mut s:app.State,move m:app.Msg) {
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut s,move m,mut fx)
+}
+
+test "without the switch a correction is told the same way, counted in full and listed in part" {
+    let d = checking_desk()
+    let page = "{\"key\":\"home\",\"name\":\"首页\",\"what\":[\"50% 改为 65%\",\"b\",\"c\",\"d\",\"e\"]}"
+    let r = checked_run("{\"state\":\"done\",\"pages\":3,\"changed\":[$page,$page,$page]}")
+    deliver(mut d,3,"${item(1,"screens",run_screens("r-1","scr-1"))},${item(2,"screens",corrected("scr-2","scr-1",corrected_pages()))},${item(3,"run",r)}")
+    assert !d.s.checks && says(d) == "检查过，改了 15 处"
+    let all = app.check_facts(d.s,d.s.link.it.runs[0])
+    assert all.len() == 13 && all[0] == "首页：50% 改为 65%" && all[12] == "还有 3 处"
+}

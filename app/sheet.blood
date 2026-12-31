@@ -1,0 +1,156 @@
+namespace app
+
+// Boards that only show their artwork are painted as marks on one node instead of a node per
+// layer. Marks have no layout, style, accessibility or motion of their own, which is where a
+// frame full of boards spends its time. The active board keeps real nodes.
+
+pub struct Inks { of:[ui.Color;16] }
+
+pub fn inks() -> Inks {
+    let a:[ui.Color;16] = [ui.Color.clear();16]
+    for i in 0..16 { a[i] = ui.Color.from_rgb(rgb(i),1.0) }
+    Inks { of:a }
+}
+
+fn tone(ink:Inks,i:u64) -> ui.Color { if i < 16 { ink.of[i] } else { ui.Color.from_rgb(rgb(i),1.0) } }
+
+fn faded(c:ui.Color,a:f32) -> ui.Color { ui.Color { a:c.a*a,..c } }
+
+// Neither side reaches half a point: one physical pixel on a Retina screen.
+fn speck(w:f32,h:f32) -> bool { w < 0.5 && h < 0.5 }
+
+// A thin line, such as a divider, is at least a point wide from afar: less can fall between two pixels.
+pub fn visible_size(w:f32,h:f32) -> ui.Size {
+    if std.num.max(w,h) < 1.0 { return ui.Size { w,h } }
+    ui.Size { w:std.num.max(w,1.0),h:std.num.max(h,1.0) }
+}
+
+// Words too small to read still show where the text is.
+fn word_bar(l:Layer,w:f32,h:f32) -> ui.Rect {
+    let long = std.num.min(w,l.text.len().to_f32()*h*0.42)
+    ui.Rect.new((w-long)*type_side(l),h*0.3,long,h*0.6)
+}
+
+// Marks of a group are painted shapes first, then words. A shape over earlier words needs a new group.
+struct Words { boxes:Vec<ui.Rect> = [],all:ui.Rect = ui.Rect.zero() }
+
+fn crosses(a:ui.Rect,b:ui.Rect) -> bool { a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h }
+
+fn covers_words(t:Words,r:ui.Rect) -> bool {
+    if t.boxes.is_empty() || !crosses(t.all,r) { return false }
+    for b in t.boxes { if crosses(b,r) { return true } }
+    false
+}
+
+fn add_words(mut t:Words,r:ui.Rect) {
+    // Ascenders and descenders may leave the text box.
+    let b = ui.Rect.new(r.x-r.h*0.2,r.y-r.h*0.2,r.w+r.h*0.4,r.h*1.4)
+    if t.boxes.is_empty() { t.all = b } else {
+        let x = std.num.min(t.all.x,b.x)
+        let y = std.num.min(t.all.y,b.y)
+        t.all = ui.Rect.new(x,y,std.num.max(t.all.x+t.all.w,b.x+b.w)-x,std.num.max(t.all.y+t.all.h,b.y+b.h)-y)
+    }
+    t.boxes.push(b)
+}
+
+// Pictures and stretched ellipses use a canvas, and a caption taller than its button is clipped by it.
+fn needs_node(l:Layer,z:f32) -> bool {
+    match l.kind {
+        "image" | "line" => true
+        // Smaller than this it is one soft mark.
+        "path" => std.num.max(l.w,l.h).to_f32()*z >= 6.0
+        "icon" => look_node(l,z)
+        "ellipse" => l.w != l.h
+        "rect" | "circle" => look_node(l,z)
+        "button" => look_node(l,z) || (z >= 0.18 && (l.h < 20 || l.w < 24))
+        _ => false
+    }
+}
+
+fn wants_node(d:Board,a:[f32],i:u64,z:f32) -> bool {
+    let l = d.layers[i]
+    a[i] > 0.0 && needs_node(l,z) && !speck(l.w.to_f32()*z,l.h.to_f32()*z)
+}
+
+// The opacity of every layer, with one search per group instead of one per layer.
+fn alphas(d:Board) -> Vec<f32> {
+    let ids:Vec<u64> = []
+    let of:Vec<f32> = []
+    for i in 0..d.layers.len() {
+        if d.layers[i].kind == "group" { ids.push(d.layers[i].id); of.push(layer_alpha(d,i)) }
+    }
+    let all = Vec.with_capacity<f32>(d.layers.len())
+    for l in d.layers {
+        let a = if l.hidden { 0.0f32 } else { l.opacity.to_f32()/100.0 }
+        if l.parent != 0 && a > 0.0 {
+            for k in 0..ids.len() { if ids[k] == l.parent { a *= of[k]; break } }
+        }
+        all.push(a)
+    }
+    all
+}
+
+// The box that looks like this one once it is shrunk about its middle.
+fn grown(b:ui.Rect,k:f32) -> ui.Rect { ui.Rect.new(b.x+b.w*0.5*(1.0-1.0/k),b.y+b.h*0.5*(1.0-1.0/k),b.w/k,b.h/k) }
+
+// Paints from layer `from` on and returns the first layer that needs a node or another group.
+fn paint_run(mut v:ui.View<Msg>,d:Board,z:f32,ink:Inks,a:[f32],from:u64,stretch:f32) -> u64 {
+    let words = Words {}
+    for i in from..d.layers.len() {
+        let l = d.layers[i]
+        if l.kind == "group" || a[i] <= 0.0 { continue }
+        let at = ui.Rect.new(l.x.to_f32()*z,l.y.to_f32()*z,l.w.to_f32()*z,l.h.to_f32()*z)
+        if speck(at.w,at.h) { continue }
+        if wants_node(d,a,i,z) { return i }
+        let t = mixed(d,a,i)
+        let fill = faded(tone(ink,if t.ink2 is .Some(c) { mix_inks(t.ink,c,0.5) } else { t.ink }),t.alpha)
+        if l.kind == "text" {
+            if at.h >= 3.0 {
+                let room = type_room(l,z)
+                let box = ui.Rect.new(at.x+room.0,at.y,room.1,at.h*1.2)
+                let k = type_shrink(at.h/stretch)*stretch
+                let _ = v.paint_text(l.text,ui.PaintText { at:grown(box,k),color:fill,font:type_font(l,at.h/k),scale:k })
+                add_words(mut words,box)
+            } else {
+                let bar = word_bar(l,at.w,at.h).offset(at.x,at.y)
+                if covers_words(words,bar) { return i }
+                let _ = v.paint_rect(ui.PaintRect { at:bar,fill:faded(fill,0.5) })
+            }
+            continue
+        }
+        if covers_words(words,at) { return i }
+        if l.kind == "icon" { let _ = v.paint_rect(icon_spot(l,at,fill,z)); continue }
+        if l.kind == "path" { let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(at.x,at.y+at.h*0.25,at.w,at.h*0.5),fill:faded(tone(ink,t.edge),t.alpha*0.4) }); continue }
+        let size = visible_size(at.w,at.h)
+        at.w = size.w; at.h = size.h
+        let edge = faded(tone(ink,t.edge),t.alpha)
+        let radius = if l.kind == "circle" || l.kind == "ellipse" { at.w/2.0 } else { l.radius.to_f32()*z }
+        let _ = v.paint_rect(ui.PaintRect { at,fill,radius,border_w:l.stroke.to_f32()*z,border_color:edge })
+        if l.kind == "button" && z >= 0.18 {
+            let box = ui.Rect.new(at.x,at.y+(at.h-20.0*z)*0.5,at.w,20.0*z)
+            let k = type_shrink(16.0*z/stretch)*stretch
+            let _ = v.paint_text(l.text,ui.PaintText { at:grown(box,k),color:edge,font:ui.Font.aligned(16.0*z/k,ui.FACE_SEMIBOLD,.Center),scale:k })
+            add_words(mut words,box)
+        }
+    }
+    d.layers.len()
+}
+
+/// `stretch`: how much larger than drawn its letters are shown, while the view zooms.
+pub fn sheet(mut v:ui.View<Msg>,d:Board,z:f32,ink:Inks,flat:bool,stretch:f32 = 1.0) {
+    let paper = v.style(ui.Style { bg:.Some(tone(ink,d.paper)),clip_children:true })
+    v.stack("board",ui.Box { w:.Fixed(d.w.to_f32()*z),h:.Fixed(d.h.to_f32()*z),style:paper }) { mut v =>
+        let a = alphas(d)
+        let n = d.layers.len()
+        let i = paint_run(mut v,d,z,ink,a,0,stretch)
+        while i < n {
+            if wants_node(d,a,i,z) {
+                see_layer(mut v,d,a,i,z,flat,stretch)
+                i += 1
+            } else {
+                let from = i
+                v.stack_at("over",from,ui.Box { h:.Fill }) { mut v => i = paint_run(mut v,d,z,ink,a,from,stretch) }
+            }
+        }
+    }
+}

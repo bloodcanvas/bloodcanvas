@@ -1,0 +1,402 @@
+namespace app
+
+// The box for what the person asks. Blood offers input methods such as Pinyin only to one-line fields,
+// so every line shown here is a field of its own, and typing moves on to the next one when a line is full.
+
+const COMPOSE_MOST:u64 = 8
+
+// The box on the first page is larger than the one beside the canvas. Estimates.
+const HOME_WIDE:f32 = 672.0
+const HOME_ROUND:f32 = 20.0
+const HOME_PAD:f32 = 16.0
+const HOME_TEXT:f32 = 16.0
+const HOME_LINE:f32 = 24.0
+const BOX_ROUND:f32 = 16.0
+const BOX_PAD:f32 = 12.0
+const BOX_TEXT:f32 = 14.0
+const BOX_LINE:f32 = 21.0
+
+fn at_home(place:str) -> bool { place == "start" || place == "first" }
+pub fn compose_size(place:str) -> f32 { if at_home(place) { HOME_TEXT } else { BOX_TEXT } }
+fn compose_line(place:str) -> f32 { if at_home(place) { HOME_LINE } else { BOX_LINE } }
+fn compose_pad(place:str) -> f32 { if at_home(place) { HOME_PAD } else { BOX_PAD } }
+
+/// One line as shown: its words and where they start in the whole text.
+pub struct ComposeLine { pub from:u64,pub text:str }
+
+pub fn compose_lines(t:str,width:f32,size:f32) -> Vec<ComposeLine> {
+    let out:Vec<ComposeLine> = []
+    let at:u64 = 0
+    for part in t.split("\n") {
+        let empty = true
+        for line in wrap_lines(part,size,width) {
+            out.push(ComposeLine { from:at,text:line.clone() })
+            at += line.len()
+            empty = false
+        }
+        if empty { out.push(ComposeLine { from:at,text:"" }) }
+        at += 1
+    }
+    out
+}
+
+fn line_of(lines:Vec<ComposeLine>,at:u64) -> u64 {
+    let i = lines.len()-1
+    while i > 0 && lines[i].from > at { i -= 1 }
+    i
+}
+
+/// Puts `next` in place of line `i`. Answers the text and the line the caret belongs in.
+pub fn compose_edit(t:str,i:u64,next:str,width:f32,size:f32) -> (str,u64) {
+    let lines = compose_lines(t,width,size)
+    if i >= lines.len() { return (t.clone(),0) }
+    let old = lines[i]
+    let clean = next.replace("\r","").replace("\t"," ")
+    let end = old.from+old.text.len()
+    let whole = "${t[0..old.from]}$clean${t[end..t.len()]}"
+    let after = compose_lines(whole,width,size)
+    // Only typing at the end of a line moves on. In the middle the caret stays where it is.
+    if clean.len() > old.text.len() && clean.starts_with(old.text) { return (whole,line_of(after,old.from+clean.len())) }
+    if clean.is_empty() && i > 0 && after.len() < lines.len() { return (whole,i-1) }
+    (whole,std.num.min(i,after.len()-1))
+}
+
+// The part of the window that holds the box.
+fn compose_box(place:str) -> ui.Id {
+    let desk = ui.key("studio").child("desk")
+    let small = ui.key("small").child("compact")
+    match place {
+        "start" => desk.child("stage").child("start")
+        "first" => small.child("start")
+        "sheet" => small.child("sheet").child("chat")
+        _ => desk.child("side").child("chat")
+    }
+}
+
+/// The box, and below it the row with the model.
+pub fn compose_at(place:str) -> ui.Id { compose_box(place).child("write") }
+
+fn compose_id(place:str,i:u64) -> ui.Id { compose_at(place).child("composer").child("lines").child("line-$i") }
+
+/// Whether the keyboard is in the box, or was and nothing else was done since. Canvas keys rest until then.
+fn in_box(s:State) -> bool { !s.shell.it.boxed.is_empty() }
+
+/// Puts the keyboard on this line. Only lines that are shown can have it, so the line is brought into view first.
+fn to_line(mut s:State,place:str,i:u64,mut fx:fast.Fx<Msg>) {
+    at_line(mut s,place,i)
+    s.shell.it.whole = false
+    fx.ui.focus(compose_id(place,i))
+}
+
+fn at_line(mut s:State,place:str,i:u64) {
+    s.shell.it.boxed = place.clone()
+    if i < s.shell.it.line { s.shell.it.line = i } else if i >= s.shell.it.line+COMPOSE_MOST { s.shell.it.line = i+1-COMPOSE_MOST }
+}
+
+const FULL:str = "输入框放不下了，请先发送或删掉一些"
+
+/// The line with less of what was just put into it, so that the whole gets `over` bytes shorter.
+fn less_typed(old:str,next:str,over:u64) -> str {
+    let more = typed_over(old,next)
+    let a:u64 = 0
+    while a+more.len() < next.len() && a < old.len() && old.byte(a) == next.byte(a) { a += 1 }
+    while a > 0 && a < next.len() && next.byte(a) >= 128 && next.byte(a) < 192 { a -= 1 }
+    let keep = more.len()-std.num.min(more.len(),over)
+    while keep > 0 && keep < more.len() && more.byte(keep) >= 128 && more.byte(keep) < 192 { keep -= 1 }
+    "${next[0..a]}${more[0..keep]}${next[a+more.len()..next.len()]}"
+}
+
+/// Puts ready words into the box. Whatever the person typed stays, and they go on a line below it.
+fn put_words(mut s:State,t:str,place:str,mut fx:fast.Fx<Msg>) {
+    let old = s.link.it.text.clone()
+    pass_offer(mut s)
+    if old.trim().is_empty() || ready_words(old) { s.link.it.text = t.clone() }
+    else if old != t && !old.ends_with("\n$t") {
+        if old.len()+1+t.len() > MOST_TEXT { s.note.it = FULL; return }
+        s.link.it.text = "$old\n$t"
+    }
+    slash_typed(mut s)
+    let to = last_line(s,place)
+    to_line(mut s,place,to,mut fx)
+}
+
+// An example nobody has changed yet, so another one may take its place.
+fn ready_words(t:str) -> bool {
+    for e in examples() { if t == e { return true } }
+    for e in change_examples() { if t == e { return true } }
+    false
+}
+
+fn last_line(s:State,place:str) -> u64 { compose_lines(s.link.it.text,compose_inner(s,place),compose_size(place)).len()-1 }
+
+/// The lines that are shown: the first, and the one after the last.
+fn lines_seen(s:State,n:u64) -> (u64,u64) {
+    let from = std.num.min(s.shell.it.line,n-std.num.min(n,COMPOSE_MOST))
+    (from,std.num.min(n,from+COMPOSE_MOST))
+}
+
+fn scroll_lines(mut s:State,n:u64,down:bool) {
+    let (from,_) = lines_seen(s,n)
+    s.shell.it.line = if down { std.num.min(from+1,n-std.num.min(n,COMPOSE_MOST)) } else { from-std.num.min(from,1) }
+}
+
+// What was typed into a line while everything was selected: the part that is not the line itself.
+fn typed_over(old:str,next:str) -> str {
+    let a:u64 = 0
+    while a < old.len() && a < next.len() && old.byte(a) == next.byte(a) { a += 1 }
+    while a > 0 && a < next.len() && next.byte(a) >= 128 && next.byte(a) < 192 { a -= 1 }
+    let z:u64 = 0
+    while z < old.len()-a && z < next.len()-a && old.byte(old.len()-1-z) == next.byte(next.len()-1-z) { z += 1 }
+    while z > 0 && next.byte(next.len()-z) >= 128 && next.byte(next.len()-z) < 192 { z -= 1 }
+    next[a..next.len()-z].clone()
+}
+
+/// Everything in the box at once: "all" selects it, "copy" and "cut" take it along, "drop" empties the box.
+fn whole_box(mut s:State,place:str,what:str,mut fx:fast.Fx<Msg>) {
+    if what == "all" { s.shell.it.whole = !s.link.it.text.is_empty(); s.shell.it.boxed = place.clone(); return }
+    if what != "drop" { fx.clip(s.link.it.text) }
+    if what == "copy" { return }
+    s.link.it.text = ""
+    slash_typed(mut s)
+    to_line(mut s,place,0,mut fx)
+}
+
+fn compose_type(mut s:State,place:str,i:u64,t:str,width:f32,mut fx:fast.Fx<Msg>) {
+    let before = compose_lines(s.link.it.text,width,compose_size(place)).len()
+    let (whole,to) = if s.shell.it.whole {
+        let lines = compose_lines(s.link.it.text,width,compose_size(place))
+        compose_edit("",0,typed_over(lines[std.num.min(i,lines.len()-1)].text,t),width,compose_size(place))
+    } else { compose_edit(s.link.it.text,i,t,width,compose_size(place)) }
+    // Words that came back may be more than the box takes. They only get shorter.
+    let most = if s.shell.it.whole { MOST_TEXT } else { std.num.max(MOST_TEXT,s.link.it.text.len()) }
+    if whole.len() > most {
+        s.note.it = "输入框放不下，只放进了前面的部分"
+        if s.shell.it.whole { s.link.it.text = short_text(whole); slash_typed(mut s); let end = last_line(s,place); to_line(mut s,place,end,mut fx); return }
+        let lines = compose_lines(s.link.it.text,width,compose_size(place))
+        if i >= lines.len() { return }
+        let fits = less_typed(lines[i].text,t,whole.len()-most)
+        if fits == lines[i].text { s.note.it = FULL; return }
+        let (part,line) = compose_edit(s.link.it.text,i,fits,width,compose_size(place))
+        whole = part
+        to = line
+        if whole.len() > most { s.note.it = FULL; return }
+    }
+    if s.link.it.text.is_empty() { pass_offer(mut s) }
+    s.link.it.text = whole
+    slash_typed(mut s)
+    if s.shell.it.whole || to != i || before != compose_lines(s.link.it.text,width,compose_size(place)).len() { to_line(mut s,place,to,mut fx) }
+}
+
+fn compose_break(mut s:State,place:str,i:u64,width:f32,mut fx:fast.Fx<Msg>) {
+    let lines = compose_lines(s.link.it.text,width,compose_size(place))
+    if i >= lines.len() { return }
+    if s.link.it.text.len() >= MOST_TEXT { s.note.it = FULL; return }
+    let at = lines[i].from+lines[i].text.len()
+    let t = s.link.it.text.clone()
+    s.link.it.text = "${t[0..at]}\n${t[at..t.len()]}"
+    to_line(mut s,place,i+1,mut fx)
+}
+
+/// How wide the box is in a window of this width, and its words without the padding.
+fn compose_wide(s:State,place:str,w:f32) -> f32 { if at_home(place) { std.num.min(HOME_WIDE,w-32.0) } else if place == "side" { side_width(s)-32.0 } else { w-24.0 } }
+fn compose_inner(s:State,place:str) -> f32 { (if at_home(place) { HOME_WIDE } else { side_width(s)-32.0 })-2.0*compose_pad(place) }
+
+fn compose_rows(s:State,place:str,width:f32) -> f32 {
+    let n = compose_lines(s.link.it.text,width-2.0*compose_pad(place),compose_size(place)).len()
+    std.num.clamp(n,if at_home(place) { 2 } else { 1 },COMPOSE_MOST).to_f32()*compose_line(place)
+}
+
+fn box_height(s:State,place:str,width:f32) -> f32 {
+    let pad = compose_pad(place)
+    2.0*pad+chips_height(s,width,width-2.0*pad)+(if s.link.it.picture.w > 0 { PICTURE_ROW+4.0 } else { 0.0 })+compose_rows(s,place,width)+4.0+FOOT
+}
+
+fn compose_height(s:State,place:str,width:f32) -> f32 { box_height(s,place,width)+UNDER_GAP+UNDER }
+
+/// Where the box stands in the window, without the row below it.
+pub struct BoxSpot { pub left:f32,pub right:f32,pub top:f32,pub bottom:f32 }
+
+fn compose_spot(s:State,place:str,w:f32,h:f32) -> BoxSpot {
+    // The list of designs stands left of everything, except in a narrow window.
+    let listed = if place == "side" || place == "start" { shelf_width(s) } else { 0.0 }
+    let wide = compose_wide(s,place,w-listed)
+    let tall = box_height(s,place,wide)
+    let under = UNDER_GAP+UNDER
+    if !at_home(place) {
+        let edge:f32 = if place == "side" { 16.0 } else { 12.0 }
+        return BoxSpot { left:listed+edge,right:listed+edge+wide,top:h-edge-under-tall,bottom:h-edge-under }
+    }
+    // In a narrow window the row of tools stands above.
+    let head:f32 = if place == "first" { 52.0 } else { 0.0 }
+    let need = need_height(s,wide)
+    let link:f32 = if need > 0.0 { need+12.0 } else { 0.0 }
+    let all = START_TITLE+12.0+tall+under+link+12.0+EXAMPLES+12.0+START_OWN
+    let top = head+(h-head-all)*0.5+START_TITLE+12.0
+    BoxSpot { left:(w+listed-wide)*0.5,right:(w+listed+wide)*0.5,top,bottom:top+tall }
+}
+
+fn chat_names(s:State) -> bool { count(s) > 0 || !picked_pages(s).is_empty() }
+
+/// `width` is the whole box. Its text is as wide as the box without the padding.
+fn composer(mut v:ui.View<Msg>,s:State,place:str,width:f32,stage:ui.Size) {
+    v.col("write",ui.Box { w:.Fixed(width),h:.Fixed(compose_height(s,place,width)),gap:UNDER_GAP }) { mut v =>
+        write_box(mut v,s,place,width,stage)
+        under_row(mut v,s,place,width)
+    }
+}
+
+fn write_box(mut v:ui.View<Msg>,s:State,place:str,width:f32,stage:ui.Size) {
+    let look = ui.Style { radius:if at_home(place) { HOME_ROUND } else { BOX_ROUND },border_w:1.0,border:tint(0xdcdcd8),bg:tint(WHITE) }
+    let box = v.style(if at_home(place) { ui.Style { shadow_blur:14.0,shadow_dy:4.0,shadow_alpha:0.06,..look } } else { look })
+    let pad = compose_pad(place)
+    let inner = width-2.0*pad
+    let last = compose_lines(s.link.it.text,inner,compose_size(place)).len()-1
+    v.col("composer",ui.Box { w:.Fixed(width),h:.Fixed(box_height(s,place,width)),pad:ui.Insets.all(pad),gap:4.0,style:box }) { mut v =>
+        chip_rows(mut v,s,width,inner)
+        picture_row(mut v,s,inner)
+        write_lines(mut v,s,place,inner,compose_rows(s,place,width),stage)
+        v.row("foot",ui.Box { h:.Fixed(FOOT),align:.Center }) { mut v =>
+            icon_at(mut v,"plus","plus","添加参考图、风格等",FOOT,20.0,false,.Above,.Ui(.Menu("add-$place",0.0,0.0)))
+            v.space()
+            if s.shell.it.boxed == place && !suggestion(s).is_empty() { words_hug(mut v,"take","Tab 采用",11.0,ui.FACE_REGULAR,FAINT); v.rect("gap",ui.Box { w:.Fixed(8.0),h:.Fixed(1.0) }) }
+            send_button(mut v,s,stage)
+        }
+        if at_home(place) && slash_open(s) { slash_below(mut v,s,place,inner) }
+    }
+    // A press beside the words means the end of them. No click: then the buttons inside would be out of a screen reader's reach.
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel)) { move e =>
+        match e.kind {
+            .Down { button:.Left,.. } => .Send(Msg.Ui(.Line(place.clone(),last)))
+            .Wheel { dy,.. } if last >= COMPOSE_MOST && dy != 0.0 => .Send(Msg.Ui(.LineScroll(last+1,dy > 0.0)))
+            _ => .Pass
+        }
+    }
+    v.describe_label("输入需求")
+}
+
+/// What the empty box says: the next thing to do, for somebody who is here for the first time.
+pub fn box_hint(s:State) -> str {
+    if asking(s) { return "描述你想要的页面" }
+    if untouched(s) && waiting_for(s).len() > 1 { return "先用一个方向，再说怎么改" }
+    // Until the first sentence after a design was taken.
+    if !untouched(s) && !s.shell.it.next.is_empty() { return "说一句就能改：标题大一点" }
+    "描述页面，或说怎么改"
+}
+
+fn write_lines(mut v:ui.View<Msg>,s:State,place:str,inner:f32,tall:f32,stage:ui.Size) {
+    let size = compose_size(place)
+    let lines = compose_lines(s.link.it.text,inner,size)
+    let listed = slash_open(s)
+    let blank = s.link.it.text.is_empty()
+    let offer = suggestion(s)
+    let whole = s.shell.it.whole && s.shell.it.boxed == place && !blank
+    let ground = if whole { SELECTED } else { WHITE }
+    let (from,end) = lines_seen(s,lines.len())
+    v.col("lines",ui.Box { h:.Fixed(tall) }) { mut v =>
+        for i in from..end {
+            let st = v.style(ui.Style { bg:tint(ground),hover_bg:tint(ground),pressed_bg:tint(ground),font:ui.Font.sized(size,ui.FACE_REGULAR),color:tint(if blank { 0x9b9b9b } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(1.0,1.0) })
+            let hint = if blank { if !offer.is_empty() { cut_to(offer,size,inner-4.0) } else { box_hint(s) } } else { "" }
+            v.field("line-$i",hint,lines[i].text,ui.FieldSpec { h:.Fixed(compose_line(place)),style:st }) { move t => Msg.Ui(.Compose(place.clone(),i,move t,inner)) }
+            v.on_input_masked(if whole { ui.InputMask.of(.Focus).with(.Down) } else { ui.InputMask.of(.Focus) }) { move e =>
+                if e.kind is .Focus { .Send(Msg.Ui(.InBox(place.clone(),i))) } else { .Send(Msg.Ui(.Line(place.clone(),i))) }
+            }
+            whole_keys(mut v,place,whole,lines.len())
+            if listed { slash_keys(mut v,s,place) } else { v.on_key(.Enter,ui.Mods {},Msg.Ui(.Send(stage.w,stage.h))) }
+            v.on_key(.Enter,ui.Mods { shift:true },Msg.Ui(.Break(place.clone(),i,inner)))
+            if s.link.it.online { v.on_key(.Char { ch:118 },ui.Mods { cmd:true,shift:true },Msg.Ui(.Picture("clip"))) }
+            if blank {
+                v.on_key(.Up,ui.Mods {},Msg.Ui(.Recall(place.clone())))
+                if !offer.is_empty() { for k in [ui.KeyIn.Tab,ui.KeyIn.Right] { v.on_key(k,ui.Mods {},Msg.Ui(.Example(offer.clone(),place.clone()))) } }
+            }
+            if !listed { v.on_key(.Escape,ui.Mods {},if !s.shell.it.menu.is_empty() { Msg.Ui(.CloseMenu) } else if blank && talk_live(s) { Msg.Ui(.StopTalk) } else { Msg.Ui(.LeaveBox) }) }
+            if i > 0 && !listed && !whole { v.on_key(.Up,ui.Mods {},Msg.Ui(.Line(place.clone(),i-1))) }
+            if i+1 < lines.len() && !listed && !whole { v.on_key(.Down,ui.Mods {},Msg.Ui(.Line(place.clone(),i+1))) }
+            if i > 0 && lines[i].text.is_empty() && !whole { v.on_key(.Backspace,ui.Mods {},Msg.Ui(.Join(place.clone(),i,inner))) }
+        }
+    }
+}
+
+// With everything selected the keys mean all of it, not the line they are typed in.
+fn whole_keys(mut v:ui.View<Msg>,place:str,whole:bool,n:u64) {
+    let cmd = ui.Mods { cmd:true }
+    v.on_key(.Char { ch:97 },cmd,Msg.Ui(.WholeBox(place.clone(),"all")))
+    if !whole { return }
+    for k in [ui.KeyIn.Backspace,ui.KeyIn.Delete] { v.on_key(k,ui.Mods {},Msg.Ui(.WholeBox(place.clone(),"drop"))) }
+    v.on_key(.Char { ch:99 },cmd,Msg.Ui(.WholeBox(place.clone(),"copy")))
+    v.on_key(.Char { ch:120 },cmd,Msg.Ui(.WholeBox(place.clone(),"cut")))
+    for k in [ui.KeyIn.Left,ui.KeyIn.Up,ui.KeyIn.Home] { v.on_key(k,ui.Mods {},Msg.Ui(.Line(place.clone(),0))) }
+    for k in [ui.KeyIn.Right,ui.KeyIn.Down,ui.KeyIn.End] { v.on_key(k,ui.Mods {},Msg.Ui(.Line(place.clone(),n-1))) }
+}
+
+// What is being drawn can be stopped while nothing is typed. Words wait in line for it.
+fn send_button(mut v:ui.View<Msg>,s:State,stage:ui.Size) {
+    if talk_live(s) && s.link.it.text.is_empty() { stop_button(mut v,s); return }
+    let ready = !s.link.it.text.trim().is_empty() && !picture_stuck(s)
+    let off = tint(0xe4e4e1)
+    let go = v.style(ui.Style { radius:FOOT*0.5,bg:if ready { tint(INK) } else { off },hover_bg:if ready { tint(MAIN_NEAR) } else { off },pressed_bg:if ready { tint(MAIN_DOWN) } else { off } })
+    v.row("send",ui.Box { w:.Fixed(FOOT),h:.Fixed(FOOT),align:.Center,justify:.Center,style:go }) { mut v =>
+        v.on_click(Msg.Ui(.Send(stage.w,stage.h)))
+        icon(mut v,"icon","send",20.0,if ready { WHITE } else { 0x8c8c8c })
+    }
+    v.describe_label(if talk_live(s) { "发送，排在后面" } else { "发送" })
+}
+
+// Where the send button was: a thin ring for the pages that are done, once it is known how many there will be.
+fn stop_button(mut v:ui.View<Msg>,s:State) {
+    let (ready,all) = talk_progress(s)
+    let st = v.style(ui.Style { radius:FOOT*0.5,hover_bg:tint(QUIET) })
+    v.stack("send",ui.Box { w:.Fixed(FOOT),h:.Fixed(FOOT),style:st }) { mut v =>
+        v.on_click(Msg.Ui(.StopTalk))
+        v.canvas("ring",ui.Size { w:FOOT,h:FOOT }) { mut c,_ =>
+            let mid = ui.canvas.Pt.new(FOOT*0.5,FOOT*0.5)
+            c.arc(mid,14.0,0.0,6.2831853,ui.canvas.StrokeStyle { width:2.0,ink:ui.Color.from_rgb(0xe4e4e1,1.0) })
+            if ready > 0 { c.arc(mid,14.0,-1.5707963,-1.5707963+6.2831853*ready.to_f32()/all.to_f32(),ui.canvas.StrokeStyle { width:2.0,ink:ui.Color.from_rgb(BLUE,1.0) }) }
+        }
+        v.col("at",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v => v.rect("square",ui.Box { w:.Fixed(9.0),h:.Fixed(9.0),style:v.style(ui.Style { radius:2.0,bg:tint(INK) }) }) }
+    }
+    v.describe_label(if all == 0 { "停止" } else { "停止，已画好 $ready / $all 屏" })
+}
+
+fn compose_join(mut s:State,place:str,i:u64,width:f32,mut fx:fast.Fx<Msg>) {
+    let lines = compose_lines(s.link.it.text,width,compose_size(place))
+    if i == 0 || i >= lines.len() || !lines[i].text.is_empty() { return }
+    let at = lines[i].from
+    let t = s.link.it.text.clone()
+    s.link.it.text = "${t[0..at-1]}${t[at..t.len()]}"
+    to_line(mut s,place,i-1,mut fx)
+}
+
+/// How many directions to ask for. 0 leaves the first request to the assistant, what follows has one.
+fn ways_of(s:State) -> u64 {
+    let k = s.link.it
+    if versus_now(s) { return with_sent(s).len() }
+    if k.ways > 0 { return k.ways }
+    if asking(s) || first_words(s) { 0 } else { 1 }
+}
+
+fn first_words(s:State) -> bool {
+    let k = s.link.it
+    untouched(s) && k.runs.is_empty() && k.messages.is_empty() && k.cards.is_empty() && waiting_ways(s) == 0
+}
+
+// Brings the caret to the words for the assistant: beside the selection, or else in the conversation.
+fn ask_about(mut s:State,place:str,mut fx:fast.Fx<Msg>) {
+    let first = asking(s)
+    s.shell.it.bare = false
+    if place == "beside" { s.shell.it.props = false; s.shell.it.moving = false }
+    if !first && quick_shown(s) { fx.ui.focus(quick_id()); return }
+    if !first { s.shell.it.folded = false; s.panel.it = "chat" }
+    let to = if first { "start" } else if place == "beside" { "side" } else { place.clone() }
+    to_line(mut s,to,compose_lines(s.link.it.text,compose_inner(s,to),compose_size(to)).len()-1,mut fx)
+}
+
+fn quick_send(mut s:State,mut fx:fast.Fx<Msg>) {
+    let text = s.shell.it.quick.trim().clone()
+    if text.is_empty() { return }
+    if !blocked(s).is_empty() { s.note.it = blocked(s); return }
+    s.shell.it.quick = ""
+    let about = about_now(s,text)
+    // A page has no scope of its own, so its name is said.
+    if count(s) == 0 { text = "${only_pages(s)}$text" }
+    wish(mut s,Wish { text:move text,ways:1,about:move about },mut fx)
+}

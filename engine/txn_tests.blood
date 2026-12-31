@@ -1,0 +1,256 @@
+namespace engine
+
+fn refused(mut s: Scene, move txn: Vec<Op>) -> Option<Refusal> {
+    let before = s.encode()
+    let revision = s.revision()
+    let r = try commit(mut s, move txn)
+    assert s.encode() == before
+    assert s.revision() == revision
+    assert_sound(s)
+    r.err()
+}
+
+test "a move changes the order and gives back its inverse" {
+    let s = sample()
+    let start = s.encode()
+    let done = commit(mut s, [.Move { id: id(2), parent: id(3), index: 1 }])?
+    assert ids(s, 1) == [3]
+    assert ids(s, 3) == [4, 2, 5]
+    assert done.dirty == [id(2), id(1), id(3)]
+    commit(mut s, move done.inverse)?
+    assert s.encode() == start
+}
+
+test "the index of a move counts the siblings that stay" {
+    let s = sample()
+    commit(mut s, [.Move { id: id(1), parent: NodeId.canvas(), index: 1 }])?
+    assert ids(s, 0) == [6, 1]
+}
+
+test "removing a node takes its subtree, and undoing brings it back in place" {
+    let s = sample()
+    let start = s.encode()
+    let done = commit(mut s, [.Remove { id: id(3) }])?
+    assert s.len() == 3
+    assert !s.contains(id(4))
+    assert done.dirty == [id(3), id(1)]
+    commit(mut s, move done.inverse)?
+    assert s.encode() == start
+}
+
+test "later steps of a transaction see earlier ones" {
+    let s = sample()
+    let done = commit(mut s, [
+        .Insert { index: 0, nodes: [Entry { parent: id(6), node: frame(7, 0.0, 0.0, 9.0, 9.0) }] },
+        .Move { id: id(4), parent: id(7), index: 0 },
+        .Set { id: id(4), prop: .Position { x: 1.0, y: 2.0 } },
+        .Remove { id: id(3) },
+    ])?
+    assert ids(s, 7) == [4]
+    assert !s.contains(id(5))
+    let start = sample().encode()
+    commit(mut s, move done.inverse)?
+    assert s.encode() == start
+}
+
+test "every property can be set and set back" {
+    let s = sample()
+    let start = s.encode()
+    let props: Vec<Prop> = [
+        .Name("a"), .Position { x: 1.0, y: 2.0 }, .Size { w: 3.0, h: 4.0 }, .Sizing { width: .Hug, height: .Fill },
+        .Rotation(5.0), .Opacity(0.5), .Radius(6.0), .Fill(Rgba { r: 1, a: 9 }),
+        .Stroke { color: Rgba { g: 2, a: 8 }, width: 2.0 }, .Clip(true), .Hidden(true), .Locked(true),
+        .Text("b"), .Font(Font { size: 20.0 }), .Source("c"), .Layout(AutoLayout { flow: .Row, gap: 3.0 }),
+        .Link(.Open(id(6))), .Outline(.Diamond), .Wire(.Some(Wire { from: .Point { x: 0.0, y: 0.0 }, to: .Point { x: 1.0, y: 1.0 } })),
+    ]
+    for p in props {
+        let done = commit(mut s, [.Set { id: id(5), prop: p.clone() }])?
+        assert s.encode() != start
+        assert done.dirty == [id(5)]
+        assert done.inverse.len() == 1
+        commit(mut s, move done.inverse)?
+        assert s.encode() == start
+    }
+    commit(mut s, [.Set { id: id(5), prop: p.clone() } for p in props])?
+    let .Some(n) = s.node(id(5)) else { assert false; return }
+    assert n.link == .Open(id(6))
+    assert n.stroke_width == 2.0
+    assert n.height == .Fill
+}
+
+test "bad structure is refused" {
+    let s = sample()
+    let new = Entry { parent: id(1), node: box(9, 0.0, 0.0, 1.0, 1.0) }
+    assert refused(mut s, [.Insert { index: 0, nodes: [Entry { parent: id(1), node: box(2, 0.0, 0.0, 1.0, 1.0) }] }]) == .Some(.Duplicate { id: id(2) })
+    assert refused(mut s, [.Insert { index: 0, nodes: [new.clone(), new.clone()] }]) == .Some(.Duplicate { id: id(9) })
+    assert refused(mut s, [.Insert { index: 3, nodes: [new.clone()] }]) == .Some(.BadIndex { id: id(9), index: 3 })
+    assert refused(mut s, [.Insert { index: 0, nodes: [] }]) == .Some(.EmptyInsert)
+    assert refused(mut s, [.Insert { index: 0, nodes: [new.clone(), Entry { parent: id(1), node: box(10, 0.0, 0.0, 1.0, 1.0) }] }]) == .Some(.Outside { id: id(10) })
+    assert refused(mut s, [.Insert { index: 0, nodes: [Entry { parent: id(2), node: box(9, 0.0, 0.0, 1.0, 1.0) }] }]) == .Some(.NotContainer { id: id(2) })
+    assert refused(mut s, [.Insert { index: 0, nodes: [Entry { parent: id(1), node: box(0, 0.0, 0.0, 1.0, 1.0) }] }]) == .Some(.BadId { id: id(0) })
+    assert refused(mut s, [.Insert { index: 0, nodes: [Entry { parent: id(1), node: box(std.u64.MAX, 0.0, 0.0, 1.0, 1.0) }] }]) == .Some(.BadId { id: id(std.u64.MAX) })
+    assert refused(mut s, [.Remove { id: id(99) }]) == .Some(.Missing { id: id(99) })
+    assert refused(mut s, [.Remove { id: NodeId.canvas() }]) == .Some(.BadId { id: id(0) })
+    assert refused(mut s, [.Set { id: NodeId.canvas(), prop: .Clip(true) }]) == .Some(.BadId { id: id(0) })
+    assert refused(mut s, [.Move { id: id(1), parent: id(3), index: 0 }]) == .Some(.Cycle { id: id(1) })
+    assert refused(mut s, [.Move { id: id(3), parent: id(3), index: 0 }]) == .Some(.Cycle { id: id(3) })
+    assert refused(mut s, [.Move { id: id(1), parent: NodeId.canvas(), index: 2 }]) == .Some(.BadIndex { id: id(1), index: 2 })
+}
+
+test "bad numbers are refused" {
+    let s = sample()
+    let bad: Vec<Prop> = [
+        .Position { x: std.f64.NAN, y: 0.0 }, .Position { x: 0.0, y: std.f64.INFINITY }, .Position { x: 10000001.0, y: 0.0 },
+        .Size { w: -1.0, h: 0.0 }, .Size { w: 0.0, h: 10000001.0 }, .Rotation(std.f64.NAN), .Opacity(1.1), .Radius(-1.0),
+        .Stroke { color: Rgba {}, width: -1.0 }, .Font(Font { size: 0.0 }), .Font(Font { weight: 1001 }),
+        .Font(Font { line_height: std.f64.NAN }), .Layout(AutoLayout { left: std.f64.NEG_INFINITY }),
+    ]
+    for p in bad {
+        let r = refused(mut s, [.Set { id: id(2), prop: p.clone() }])
+        assert r is .Some(.BadNumber { .. })
+    }
+    let node = Node { font: Font { size: std.f64.NAN }, ..box(9, 0.0, 0.0, 1.0, 1.0) }
+    assert refused(mut s, [.Insert { index: 0, nodes: [Entry { parent: id(1), node }] }]) is .Some(.BadNumber { .. })
+}
+
+test "one bad step keeps the good ones from happening" {
+    let s = sample()
+    assert refused(mut s, [
+        .Remove { id: id(3) },
+        .Insert { index: 0, nodes: [Entry { parent: id(6), node: box(4, 0.0, 0.0, 1.0, 1.0) }] },
+        .Move { id: id(2), parent: id(6), index: 0 },
+        .Set { id: id(5), prop: .Clip(true) },
+    ]) == .Some(.Missing { id: id(5) })
+}
+
+test "history undoes, redoes and forgets the redo after a new edit" {
+    let s = sample()
+    let h = History.new()
+    let a = s.encode()
+    h.apply(mut s, [.Remove { id: id(2) }], "")?
+    let b = s.encode()
+    h.apply(mut s, [.Remove { id: id(3) }], "")?
+    assert h.undo(mut s)? == .Some([id(3), id(1)])
+    assert s.encode() == b
+    h.undo(mut s)?
+    assert s.encode() == a
+    assert h.undo(mut s)?.is_none()
+    h.redo(mut s)?
+    assert s.encode() == b
+    h.apply(mut s, [.Remove { id: id(6) }], "")?
+    assert !h.can_redo()
+    assert h.redo(mut s)?.is_none()
+}
+
+test "steps with the same key undo together, and dragging keeps one value" {
+    let s = sample()
+    let h = History.new()
+    let start = s.encode()
+    for i in 0..100 {
+        h.apply(mut s, [.Set { id: id(2), prop: .Position { x: i.to_f64(), y: 0.0 } }], "drag")?
+    }
+    assert h.done.len() == 1
+    assert h.done[0].txn.len() == 1
+    h.seal()
+    h.apply(mut s, [.Set { id: id(2), prop: .Position { x: 7.0, y: 7.0 } }], "drag")?
+    assert h.done.len() == 2
+    h.undo(mut s)?
+    h.undo(mut s)?
+    assert s.encode() == start
+    h.redo(mut s)?
+    let .Some(n) = s.node(id(2)) else { assert false; return }
+    assert n.x == 99.0
+}
+
+test "merged steps that change the tree still undo exactly" {
+    let s = sample()
+    let h = History.new()
+    let start = s.encode()
+    h.apply(mut s, [.Set { id: id(2), prop: .Position { x: 1.0, y: 0.0 } }], "k")?
+    h.apply(mut s, [.Remove { id: id(2) }], "k")?
+    h.apply(mut s, [.Set { id: id(4), prop: .Clip(true) }], "k")?
+    let end = s.encode()
+    h.undo(mut s)?
+    assert s.encode() == start
+    h.redo(mut s)?
+    assert s.encode() == end
+}
+
+test "a refused edit leaves the history alone" {
+    let s = sample()
+    let h = History.new()
+    h.apply(mut s, [.Remove { id: id(2) }], "")?
+    h.undo(mut s)?
+    assert (try h.apply(mut s, [.Remove { id: id(99) }], "")).is_err()
+    assert h.can_redo()
+}
+
+fn random_entry(mut r: std.rand.Rng, parent: u64, n: u64) -> Entry {
+    let kind: Kind = match r.below(4) { 0 => .Frame, 1 => .Group, 2 => .Text, _ => .Rect }
+    let node = Node { kind, name: "n$n", ..box(n, r.unit() * 100.0, r.unit(), r.unit() * 50.0, 1.0) }
+    Entry { parent: id(parent), node }
+}
+
+/// Mostly a node in use or the canvas. Now and then an ID that was removed or never existed.
+fn random_id(mut r: std.rand.Rng, s: Scene) -> u64 {
+    if r.below(8) == 0 { return r.below(s.next_id().value + 2) }
+    s.index.keys_view()[r.below(s.index.len())].value
+}
+
+fn random_op(mut r: std.rand.Rng, s: Scene) -> Op {
+    let any = random_id(mut r, s)
+    let other = random_id(mut r, s)
+    match r.below(10) {
+        0 | 1 | 2 => {
+            let nodes: Vec<Entry> = [random_entry(mut r, any, if r.below(8) == 0 { other } else { s.next_id().value })]
+            let above: Vec<u64> = [nodes[0].node.id.value]
+            for i in 0..r.below(4) {
+                above.truncate(1 + r.below(above.len()))
+                nodes.push(random_entry(mut r, above[above.len() - 1], s.next_id().value + 1 + i))
+                above.push(s.next_id().value + 1 + i)
+            }
+            .Insert { index: r.below(s.child_count(id(any)) + 2), nodes }
+        }
+        3 => .Remove { id: id(any) }
+        4 | 5 | 6 => .Move { id: id(any), parent: id(other), index: r.below(s.child_count(id(other)) + 2) }
+        7 => .Set { id: id(any), prop: .Position { x: if r.below(9) == 0 { std.f64.NAN } else { r.unit() }, y: 0.0 } }
+        8 => .Set { id: id(any), prop: .Text("t${other}") }
+        _ => .Set { id: id(any), prop: .Layout(AutoLayout { flow: .Row, gap: r.unit() }) }
+    }
+}
+
+test "random edits stay sound, and undoing them all restores every byte" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let s = sample()
+    for i in 7..60 { put(mut s, if r.below(3) == 0 { 0 } else { 6 }, frame(i, 0.0, 0.0, 9.0, 9.0)) }
+    let h = History.new()
+    let states: Vec<str> = [s.encode()]
+    let refusals: u64 = 0
+    for i in 0..400 {
+        let txn = [random_op(mut r, s) for k in 0..1 + r.below(3)]
+        let slots = [slot.node.id for slot in s.slots]
+        let ok = (try h.apply(mut s, move txn, "")).is_ok()
+        assert_sound(s)
+        if ok {
+            states.push(s.encode())
+        } else {
+            refusals += 1
+            assert s.encode() == states[states.len() - 1]
+            for k in 0..slots.len() { assert s.slots[k].node.id == slots[k] }
+        }
+    }
+    let steps = states.len() - 1
+    assert steps > 50
+    assert refusals > 50
+    for i in 0..steps {
+        assert h.undo(mut s)?.is_some()
+        assert_sound(s)
+        assert s.encode() == states[steps - 1 - i]
+    }
+    assert !h.can_undo()
+    for i in 0..steps {
+        assert h.redo(mut s)?.is_some()
+        assert_sound(s)
+        assert s.encode() == states[i + 1]
+    }
+}

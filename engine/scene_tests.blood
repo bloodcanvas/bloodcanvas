@@ -1,0 +1,102 @@
+namespace engine
+
+fn id(n: u64) -> NodeId { NodeId { value: n } }
+
+fn box(n: u64, x: f64, y: f64, w: f64, h: f64) -> Node { Node { id: id(n), x, y, w, h } }
+
+fn frame(n: u64, x: f64, y: f64, w: f64, h: f64) -> Node { Node { kind: .Frame, ..box(n, x, y, w, h) } }
+
+/// Appends `node` to `parent`, 0 being the canvas.
+fn put(mut s: Scene, parent: u64, move node: Node) {
+    let at = s.child_count(id(parent))
+    let ok = (try commit(mut s, [.Insert { index: at, nodes: [Entry { parent: id(parent), node }] }])).is_ok()
+    assert ok
+}
+
+/// Canvas: frame 1 holds 2 and group 3, which holds 4 and 5; frame 6 is empty.
+fn sample() -> Scene {
+    let s = Scene.new()
+    put(mut s, 0, frame(1, 0.0, 0.0, 200.0, 200.0))
+    put(mut s, 1, box(2, 10.0, 10.0, 50.0, 50.0))
+    put(mut s, 1, Node { kind: .Group, ..box(3, 100.0, 100.0, 80.0, 80.0) })
+    put(mut s, 3, Node { kind: .Ellipse, ..box(4, 0.0, 0.0, 40.0, 40.0) })
+    put(mut s, 3, Node { kind: .Text, text: "夜跑", ..box(5, 20.0, 20.0, 40.0, 20.0) })
+    put(mut s, 0, frame(6, 300.0, 0.0, 200.0, 200.0))
+    s
+}
+
+fn ids(s: Scene, parent: u64) -> Vec<u64> { [c.value for c in s.children(id(parent))] }
+
+/// What must hold after every commit. Checks the storage, not only the public view.
+fn assert_sound(s: Scene) {
+    let seen: Set<u64> = Set.new()
+    let todo: Vec<u64> = [0]
+    while todo.try_pop() is .Some(at) {
+        assert seen.insert(at)
+        for c in s.slots[at].children {
+            assert s.slots[c].parent == at
+            todo.push(c)
+        }
+    }
+    assert seen.len() == s.index.len()
+    assert s.slots.len() == s.index.len() + s.free.len()
+    for at in s.free { assert !seen.contains(at) }
+    for key in s.index.keys_view() {
+        let .Some(at) = slot_of(s, key) else { assert false; return }
+        assert s.slots[at].node.id == key
+        assert key.value <= s.last
+    }
+}
+
+test "nodes are found by ID and listed in paint order" {
+    let s = sample()
+    assert_sound(s)
+    let .Some(n) = s.node(id(5)) else { assert false; return }
+    assert n.text == "夜跑"
+    assert ids(s, 0) == [1, 6]
+    assert ids(s, 3) == [4, 5]
+    assert s.parent(id(4)) == .Some(id(3))
+    assert s.parent(id(1)) == .Some(NodeId.canvas())
+    assert s.frame_of(id(5)) == .Some(id(1))
+    assert s.node(id(99)).is_none()
+    assert s.len() == 6
+}
+
+test "entries walk the tree parents first" {
+    assert [e.node.id.value for e in sample().entries()] == [1, 2, 3, 4, 5, 6]
+}
+
+test "JSON brings back the same scene" {
+    let s = sample()
+    let text = s.encode()
+    let back = Scene.decode(text)?
+    assert back.encode() == text
+    assert_sound(back)
+}
+
+test "a scene holds more than 256 children" {
+    let s = Scene.new()
+    for i in 0..1000 { put(mut s, 0, box(i + 1, i.to_f64(), 0.0, 1.0, 1.0)) }
+    assert s.child_count(NodeId.canvas()) == 1000
+    assert s.node(id(1000)).is_some()
+}
+
+test "removed IDs are not handed out again" {
+    let s = sample()
+    let done = commit(mut s, [.Remove { id: id(6) }])?
+    assert s.next_id() == id(7)
+    commit(mut s, move done.inverse)?
+    assert s.next_id() == id(7)
+}
+
+test "skipped IDs stay unused, and never fewer than are in use" {
+    let s = sample()
+    let text = s.encode()
+    s.skip_ids(id(40))?
+    assert s.next_id() == id(40)
+    s.skip_ids(id(3))?
+    assert s.next_id() == id(40)
+    assert (try s.skip_ids(id(0))).is_err()
+    assert (try s.skip_ids(id(std.u64.MAX))).is_err()
+    assert s.encode() == text
+}

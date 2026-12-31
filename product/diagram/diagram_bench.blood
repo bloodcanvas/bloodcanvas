@@ -1,0 +1,63 @@
+namespace diagram
+
+/// A tree with some links across, five to a group for the grouped one.
+fn bench_text(n: u64, grouped: bool) -> str {
+    let r = std.rand.seeded(1)
+    let t = "flowchart TD\n"
+    for i in 0..n {
+        if grouped && i % 10 == 0 { t.push("subgraph G$i [分组 $i]\n") }
+        t.push("N$i[节点 $i]\n")
+        if grouped && (i % 10 == 9 || i + 1 == n) { t.push("end\n") }
+    }
+    for i in 1..n { t.push("N${(i - 1) / 3} --> N$i\n") }
+    for i in 0..n / 4 { let a = r.below(n); t.push("N$a -->|是| N${std.num.min(a + 1 + r.below(20), n - 1)}\n") }
+    t
+}
+
+fn quick(n: engine.Node, wrap: Option<f64>) -> engine.Size { engine.Size { w: n.text.len().to_f64() * 5.0, h: 20.0 } }
+
+fn created(text: str) -> u64 {
+    create(engine.Scene.new(), text, Place { parent: engine.NodeId.canvas(), index: 0, x: 0.0, y: 0.0 }, quick).txn.len()
+}
+
+fn drawn(text: str) -> engine.Scene {
+    let s = engine.Scene.new()
+    let c = create(s, text, Place { parent: engine.NodeId.canvas(), index: 0, x: 0.0, y: 0.0 }, quick)
+    let done = try engine.commit(mut s, move c.txn)
+    assert done.is_ok()
+    s
+}
+
+pub fn bench_parse_1000(mut b: std.perf.Bencher) -> u64 {
+    let t = bench_text(1000, false)
+    let n: u64 = 0
+    while b.step() { n += parse(t).problems.len() }
+    n
+}
+
+pub fn bench_create_100(mut b: std.perf.Bencher) -> u64 { let t = bench_text(100, false); let n: u64 = 0; while b.step() { n += created(t) }; n }
+
+pub fn bench_create_500(mut b: std.perf.Bencher) -> u64 { let t = bench_text(500, false); let n: u64 = 0; while b.step() { n += created(t) }; n }
+
+pub fn bench_create_1000(mut b: std.perf.Bencher) -> u64 { let t = bench_text(1000, false); let n: u64 = 0; while b.step() { n += created(t) }; n }
+
+pub fn bench_create_grouped_1000(mut b: std.perf.Bencher) -> u64 { let t = bench_text(1000, true); let n: u64 = 0; while b.step() { n += created(t) }; n }
+
+pub fn bench_update_1000(mut b: std.perf.Bencher) -> u64 {
+    let t = bench_text(1000, false)
+    let s = drawn(t)
+    let next = "${t}N5 --> NEW[新]\n"
+    let n: u64 = 0
+    while b.step() { n += update(s, engine.NodeId { value: 1 }, next, quick).txn.len() }
+    n
+}
+
+/// The most nodes and links there may be, linked at random.
+pub fn bench_create_limit(mut b: std.perf.Bencher) -> u64 {
+    let r = std.rand.seeded(1)
+    let t = "flowchart LR\n"
+    for i in 0..MAX_EDGES { t.push("N${if i < MAX_NODES { i } else { r.below(MAX_NODES) }} --> N${r.below(MAX_NODES)}\n") }
+    let n: u64 = 0
+    while b.step() { n += created(t) }
+    n
+}

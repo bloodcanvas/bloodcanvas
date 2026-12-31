@@ -1,0 +1,5 @@
+Package {
+    name: "enginebench"
+    entry: "enginebench.main"
+    deps: [Dep { name: "engine", caps: [] }]
+}

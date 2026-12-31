@@ -1,0 +1,363 @@
+namespace app
+
+const MOST_TEXT:u64 = 4000
+const MOST_MESSAGES:u64 = 100
+
+@derive(std.Json)
+pub struct ChatMessage {
+    pub role:str
+    pub text:str
+    pub session:str = ""
+    pub by:By = By {}
+    // The run that said it. Empty for what a person said, and from older servers.
+    pub run:str = ""
+    // Its number in the inbox, 0 for what the editor says itself.
+    pub seq:u64 = 0
+}
+
+/// At most `n` bytes of `t` on one line, never half a character.
+pub fn short(t:str,n:u64) -> str {
+    let flat = t.replace("\r","").replace("\n"," ").replace("\t"," ")
+    if flat.len() <= n { return flat }
+    let end = n
+    while end > 0 && flat.byte(end) >= 128 && flat.byte(end) < 192 { end -= 1 }
+    let out = flat[0..end].clone()
+    out.push("…")
+    out
+}
+
+fn receive_message(mut s:State,seq:u64,body:str) {
+    if body.len() > MOST_MESSAGE { return }
+    let m = std.json.decode<ChatMessage>(body) catch { _ => return }
+    if (m.role != "user" && m.role != "agent" && m.role != "status") || m.text.trim().is_empty() { return }
+    // After a restart a part of the inbox is read twice.
+    for old in s.link.it.messages { if old.seq == seq { return } }
+    m.seq = seq
+    if m.role == "user" { heard(mut s,m.text) }
+    if m.text.len() > MOST_TEXT {
+        let end = MOST_TEXT
+        while m.text.byte(end) >= 128 && m.text.byte(end) < 192 { end -= 1 }
+        m.text = m.text[0..end].clone()
+        m.text.push("…")
+    }
+    s.link.it.messages.push(move m)
+}
+
+// Assistants write Markdown. The log shows the words without the marks.
+pub fn plain_words(t:str) -> str {
+    let out = ""
+    let first = true
+    let code = false
+    for raw in t.replace("\r","").replace("\t"," ").split("\n") {
+        let line = raw.trim().clone()
+        if line.starts_with("```") { code = !code; continue }
+        if !first { out.push("\n") }
+        first = false
+        if code { out.push(raw); continue }
+        let marks:u64 = 0
+        while marks < line.len() && line.byte(marks) == 35 { marks += 1 }
+        if marks > 0 && marks < line.len() && line.byte(marks) == 32 { line = line[marks..line.len()].trim().clone() }
+        let item = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
+        if item { line = line[2..line.len()].clone() }
+        if item { out.push("· ") }
+        out.push(line.replace("**","").replace("__","").replace("`",""))
+    }
+    out
+}
+
+fn send_chat(mut s:State,mut fx:fast.Fx<Msg>) {
+    let text = s.link.it.text.trim().clone()
+    if text.is_empty() { return }
+    // An invitation is a secret for the team's server, not a wish.
+    if is_invite(text) { s.link.it.text = ""; use_invite(mut s,text,mut fx); return }
+    if !blocked(s).is_empty() { s.note.it = blocked(s); return }
+    if s.link.it.queue.len() >= MOST_QUEUE { s.note.it = "排队的话太多了，请稍等"; return }
+    if picture_stuck(s) { s.note.it = if s.link.it.sees == 0 { "$BLIND，请先移除参考图" } else { "${picture_goes_to(s)}，请先选“改用 ${agent_name(seer(s))}”，或移除参考图" }; return }
+    let with = with_sent(s)
+    let ways = ways_of(s)
+    s.link.it.text = ""
+    s.link.it.ways = 0
+    let about = if chat_names(s) { about_now(s,text) } else { About {} }
+    if !about.pages.is_empty() { text = "${only_pages(s)}$text" }
+    let reference = std.mem.take(mut s.link.it.picture)
+    s.link.it.painter = ""
+    wish(mut s,Wish { about:move about,text:move text,ways,with:move with,reference:move reference,hold:talk_live(s) },mut fx)
+}
+
+// Nobody waits to say the next thing: what can't go out yet stands in line.
+fn wish(mut s:State,move w:Wish,mut fx:fast.Fx<Msg>) {
+    if !blocked(s).is_empty() { s.note.it = blocked(s); return }
+    s.note.it = ""
+    if asking(s) { s.shell.it.leaving = true }
+    s.shell.it.started = true
+    s.shell.it.next.clear()
+    s.link.it.away = false
+    note_asked(mut s,w.about)
+    address(s,mut w)
+    s.link.it.queue.push(move w)
+    s.link.it.follow = true
+    s.link.it.aimed = ""
+    s.link.it.camera = ""
+    say_next(mut s,mut fx)
+    aim(mut s)
+}
+
+fn say_next(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.link.it.saying.text.is_empty() || s.link.it.queue.is_empty() { return }
+    // What was typed while something is drawn waits for that. Everything else goes past it.
+    let at = s.link.it.queue.len()
+    for i in 0..s.link.it.queue.len() { if !s.link.it.queue[i].hold || !talk_live(s) { at = i; break } }
+    if at >= s.link.it.queue.len() { return }
+    s.link.it.saying = s.link.it.queue.remove(at) catch { _ => return }
+    s.link.it.sent.push(Wish { text:s.link.it.saying.text.clone(),ways:0,talk:s.link.it.saying.talk.clone() })
+    s.link.it.waited = 1
+    if canvas_stamp(s) == s.link.it.synced { post_chat(mut s,mut fx); return }
+    // One already on its way may be older than the selection. Then another follows it.
+    if !s.link.it.sync_call.is_empty() { s.link.it.gate = ""; return }
+    send_sync(mut s,mut fx)
+    s.link.it.gate = s.link.it.sync_call.clone()
+}
+
+fn post_chat(mut s:State,mut fx:fast.Fx<Msg>) {
+    let w = s.link.it.saying.clone()
+    let body = say_body(s,w)
+    s.link.it.chat_call = bridge_call(mut s,"chat","POST","/v1/chat",body,15000,mut fx)
+    s.link.it.state_old = true
+}
+
+// Gives the words back, all of them in their order, so that nobody has to type them again.
+fn chat_failed(mut s:State,why:str) {
+    if s.link.it.saying.text.is_empty() { return }
+    let back = std.mem.take(mut s.link.it.saying)
+    let text = back.text.clone()
+    give_back(mut s,back)
+    for w in s.link.it.queue {
+        text.push("\n${w.text}")
+        give_back(mut s,w)
+    }
+    s.link.it.queue.clear()
+    s.link.it.sent.clear()
+    forget_asked(mut s,"")
+    // Nothing came of it, so the start page is there again instead of an empty canvas.
+    if s.shell.it.leaving { s.shell.it.leaving = false; s.shell.it.started = false }
+    s.link.it.chat_call = ""
+    s.link.it.gate = ""
+    if !s.link.it.text.is_empty() { text.push("\n${s.link.it.text}") }
+    // All of it, also when it is more than the box takes: only the person makes it shorter.
+    s.link.it.text = move text
+    s.note.it = why.clone()
+}
+
+fn chat_answer(mut s:State,failed:bool,status:u16,body:[u8],mut fx:fast.Fx<Msg>) {
+    s.link.it.chat_call = ""
+    let r = if !failed && body.len() <= MOST_REPLY { fast.load<BridgeReply>(body) ?? BridgeReply {} } else { BridgeReply {} }
+    if !r.ok || status != 200 {
+        chat_failed(mut s,if r.error.is_empty() { "消息没有发出，请重试" } else { short(r.error,200) })
+        // What keeps an assistant from drawing, and what to do about it, shows at once.
+        if s.link.it.online { ask_state(mut s,mut fx) }
+        return
+    }
+    s.shell.it.leaving = false
+    s.link.it.last = std.mem.take(mut s.link.it.saying)
+    s.link.it.phantom = if s.link.it.last.ways > 0 { s.link.it.last.ways } else { std.num.clamp(r.runs.len(),1,3) }
+    talk_begun(mut s,r.session)
+    if !r.runs.is_empty() { let about = s.link.it.last.about.clone(); bind_asked(mut s,about,r.runs[0]) }
+    note_said(mut s,r.runs)
+    // The runs may have been told of before this answer came.
+    for id in r.runs { if run_index(s,id) < s.link.it.runs.len() { s.link.it.phantom = 0 } }
+    s.link.it.busy = true
+    s.link.it.ticks = 0
+    // The words come back through the inbox, once.
+    if s.link.it.online { ask_inbox(mut s,mut fx) }
+    offer_change(mut s,mut fx)
+    say_next(mut s,mut fx)
+}
+
+// Room for what the box takes, never half a character.
+fn short_text(t:str) -> str {
+    if t.len() <= MOST_TEXT { return t.clone() }
+    let end = MOST_TEXT
+    while end > 0 && t.byte(end) >= 128 && t.byte(end) < 192 { end -= 1 }
+    t[0..end].clone()
+}
+
+fn link_status(s:State) -> str {
+    if !s.link.it.online { return "未连接" }
+    if !s.link.it.queue.is_empty() { return "排队 ${s.link.it.queue.len()} 条" }
+    if s.link.it.busy || any_run(s) || !s.link.it.saying.text.is_empty() { return "正在处理" }
+    if s.link.it.agent.is_empty() || s.link.it.helpers.len() > 1 { "已连接" } else { "已连接 ${s.link.it.agent}" }
+}
+
+// What the assistant will take "this" to mean.
+fn chat_context(s:State) -> str {
+    let n = count(s)
+    let pages = picked_pages(s)
+    if !pages.is_empty() { return "已选中 ${pages.len()} 个画板" }
+    if n == 0 { return "未选中图层" }
+    if n > 1 { return "已选中 $n 个图层" }
+    for i in 0..s.doc.layers.len() {
+        if !selected(s,i) { continue }
+        if s.doc.layers[i].kind == "group" && !scope_data(s).scope.is_empty() { return "已选中 ${plain_name(s.doc.layers[i])}" }
+        if !allowed_node(s.doc,i) { return "已选中的图层不能交给助手修改" }
+        let l = s.doc.layers[i]
+        return "已选中 ${if l.text.is_empty() { layer_name(l,i) } else { short(l.text,36) }}"
+    }
+    ""
+}
+
+// The conversation, and how many candidates wait in it.
+fn chat_tab(s:State) -> str { let n = s.link.it.cards.len()-asides(s); if n == 0 { "对话" } else { "对话 $n" } }
+
+fn small(mut v:ui.View<Msg>,key:str,t:str,active:bool,w:f32,move m:Msg) {
+    v.col(key,ui.Box { w:.Fixed(w) }) { mut v => btn(mut v,"button",t,active,move m) }
+}
+
+fn lines_of(mut v:ui.View<Msg>,key:str,t:str,size:f32,width:f32,color:u32) {
+    let st = v.style(ui.Style { font:ui.Font.sized(size,ui.FACE_REGULAR),color:tint(color) })
+    v.col(key,ui.Box {}) { mut v =>
+        let i:u64 = 0
+        for line in wrap_lines(t,size,width) { v.text_box("line-$i",line,.Fill,.Fixed(18.0),st); i += 1 }
+    }
+}
+
+fn lines_height(t:str,size:f32,width:f32) -> f32 { 18.0*wrap_lines(t,size,width).len().to_f32() }
+
+fn card_height(c:Card,width:f32) -> f32 { 78.0+lines_height(short(c.intent,150),12.0,width-26.0) }
+
+fn item_card(mut v:ui.View<Msg>,c:Card,width:f32,look:ui.Size) {
+    let st = v.style(ui.Style { radius:8.0,border_w:1.0,border:tint(LINES),bg:tint(0xffffff) })
+    v.col("item-${c.seq}",ui.Box { h:.Fixed(card_height(c,width)),gap:6.0,pad:ui.Insets.all(12.0),style:st }) { mut v =>
+        words(mut v,"what",if c.pages.is_empty() { "对画板的修改" } else { "新页面 · ${c.pages.len()} 屏" },13.0,ui.FACE_SEMIBOLD,INK)
+        lines_of(mut v,"why",short(c.intent,150),12.0,width-26.0,MUTED)
+        v.row("act",ui.Box { gap:6.0 }) { mut v =>
+            card_buttons(mut v,c)
+            // Nothing on this card leads there by itself.
+            push_button(mut v,"see","查看",0,56.0,if c.pages.is_empty() || look.w == 0.0 { Msg.SeeItem(c.seq) } else { Msg.Ui(.Look(c.seq,look.w,look.h)) })
+        }
+    }
+}
+
+fn card_buttons(mut v:ui.View<Msg>,c:Card) {
+    push_button(mut v,"take","采用",1,56.0,.TakeItem(c.seq))
+    push_button(mut v,"drop","拒绝",0,56.0,.DropItem(c.seq))
+}
+
+// A candidate without a run that is known here, on a card of its own.
+fn alone(s:State,c:Card) -> bool { !c.aside && c.seq != open_item(s) && (c.run.is_empty() || run_index(s,c.run) >= s.link.it.runs.len()) }
+
+fn any_wait(s:State) -> bool { (waiting_ways(s) > 0 && !any_run(s)) || changing(s) is .Some(_) }
+
+// The place on a page that is being changed, by a run of this conversation.
+fn changing(s:State) -> Option<u64> {
+    for i in 0..s.link.it.asked.len() {
+        let a = s.link.it.asked[i]
+        let r = run_index(s,a.run)
+        if a.ended || r >= s.link.it.runs.len() || !talk_here(s,s.link.it.runs[r].session) { continue }
+        if s.link.it.runs[r].state == "working" { return .Some(i) }
+    }
+    .None
+}
+
+/// What is being done while no run has a line of its own.
+fn soon_words(s:State) -> str {
+    if changing(s) is .Some(i) {
+        let a = s.link.it.asked[i]
+        let name = changed_name(s,a.about.frame)
+        return with_seconds(s,if name.is_empty() { "正在改" } else { "正在改「$name」" },a.secs)
+    }
+    if !s.link.it.saying.text.is_empty() || s.link.it.phantom == 0 { return "正在发出" }
+    understanding(s)
+}
+
+// With nothing said yet: what can be said.
+fn talk_empty(mut v:ui.View<Msg>,s:State,place:str,ask:bool,w:f32) {
+    if ask { words(mut v,"hello","对话会显示在这里",12.0,ui.FACE_REGULAR,MUTED); return }
+    words(mut v,"hello",if untouched(s) { "可以这样说" } else { "选中要改的地方，然后这样说" },12.0,ui.FACE_REGULAR,MUTED)
+    example_rows(mut v,place,!untouched(s))
+}
+
+// A change to decide about gets this much of the room beside the conversation it came from.
+const REVIEW_SHARE:f32 = 0.65
+
+/// `w` and `h` are the room for the panel, so that the conversation gets exactly what the rest leaves.
+/// `look` is the canvas where candidates stand, or nothing when they open on a page of their own.
+pub fn chat_panel(mut v:ui.View<Msg>,s:State,e:fast.Env,place:str,look:ui.Size,w:f32,h:f32) {
+    let k = s.link.it
+    let review = !s.pending_edits.it.is_empty()
+    let ask = asking(s) && place == "side"
+    // The gap stands between the conversation and the box.
+    let rest = if ask { h } else { h-compose_height(s,place,w)-10.0 }
+    // The start page says it beside its own box.
+    let needs = if ask { 0.0 } else { need_beside(s,w) }
+    if needs > 0.0 { need_card(mut v,s,place,w); rest -= 10.0+needs }
+    else if k.online && !k.trouble.is_empty() { lines_of(mut v,"trouble",k.trouble,12.0,w,WRONG); rest -= 10.0+lines_height(k.trouble,12.0,w) }
+    let listed = !ask && slash_open(s)
+    if listed { rest -= slash_height(s)+10.0 }
+    let change = if review { ((rest-10.0)*REVIEW_SHARE).floor() } else { 0.0 }
+    if review { rest -= change+10.0 }
+    rest = std.num.max(40.0f32,rest)
+    if talk_rows(s,w).is_empty() { v.col("empty",ui.Box { h:.Fixed(rest),gap:10.0 }) { mut v => talk_empty(mut v,s,place,ask,w) } }
+    else { talk_list(mut v,s,e,place,w,rest,look) }
+    if review { v.scroll("items",ui.Box { h:.Fixed(change),gap:8.0 }) { mut v => change_list(mut v,s,w) } }
+    if listed { v.stack("slash",ui.Box { h:.Fixed(slash_height(s)) }) { mut v => slash_card(mut v,s,place,w) } }
+    if !ask { composer(mut v,s,place,w,look) }
+}
+
+// The pages of a candidate, before anything is added to the project.
+fn candidate_view(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let i = card_index(s,s.link.it.peek)
+    if i >= s.link.it.cards.len() { return }
+    let c = s.link.it.cards[i]
+    let w = v.width()-e.safe.left-e.safe.right
+    let bg = fill(mut v,0xe9ebf1)
+    let white = fill(mut v,0xffffff)
+    v.col("candidate",ui.Box { h:.Fill,style:bg,pad:e.safe }) { mut v =>
+        whole_frame(mut v,s,e,0)
+        v.row("header",ui.Box { h:.Fixed(58.0),style:white,gap:8.0,pad:ui.Insets { left:if e.platform is .Desktop { 84.0 } else { 16.0 },top:0.0,right:16.0,bottom:0.0 },align:.Center }) { mut v =>
+            label(mut v,"候选  ${c.pages.len()} 屏",16.0,0x262733)
+            if w > 700.0 { label(mut v,short(c.intent,96),13.0,0x5b677e) }
+            v.space()
+            small(mut v,"close","返回",false,60.0,.CloseItem)
+            small(mut v,"drop","拒绝",false,60.0,.DropItem(c.seq))
+            small(mut v,"take","采用",true,60.0,.TakeItem(c.seq))
+        }
+        let cw:f32 = if w > 700.0 { 250.0 } else { std.num.max(120.0f32,(w-48.0)*0.5) }
+        let across = std.num.max(1u64,((w-32.0)/(cw+16.0)).to_u64())
+        v.scroll("pages",ui.Box { h:.Fill,gap:20.0,pad:ui.Insets.all(16.0) }) { mut v =>
+            for r in 0..(c.pages.len()+across-1)/across {
+                v.row_ix(r,ui.Box { gap:16.0 }) { mut v =>
+                    for k in r*across..std.num.min((r+1)*across,c.pages.len()) {
+                        let d = c.pages[k]
+                        v.col_ix(k,ui.Box { w:.Fixed(cw),gap:7.0 }) { mut v =>
+                            let name = if d.name.is_empty() { "页面 ${k+1}" } else { short(d.name,24) }
+                            label(mut v,if k == c.start { "$name   起点" } else { name },13.0,0x262733)
+                            proof(mut v,d,cw,cw*2.2,e.platform is .Web)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn next_name(what:str) -> str {
+    let t = match what { "play" => "播放看看", "color" => "改配色", "page" => "加一页", "code" => "交给编程助手", _ => "导出给同事" }
+    t.clone()
+}
+
+fn next_step(mut s:State,what:str,mut fx:fast.Fx<Msg>) {
+    let left:Vec<str> = []
+    for x in s.shell.it.next { if x != what { left.push(x.clone()) } }
+    s.shell.it.next = move left
+    if what == "play" { perform(mut s,Msg.Present,mut fx); return }
+    if what == "code" { to_code(mut s,mut fx); return }
+    if what == "export" {
+        s.shell.it.menu = "export"
+        s.shell.it.mx = 100000.0
+        s.shell.it.my = 56.0
+        return
+    }
+    // Only the beginning: how to go on is the person's to say.
+    let words = if what == "color" { "保持版式不变，换一套配色：" } else { "再加一页：" }
+    for place in ["sheet","side"] { put_words(mut s,words,place,mut fx) }
+}

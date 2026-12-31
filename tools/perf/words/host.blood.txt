@@ -1,0 +1,131 @@
+/// Words bench: pages with many different characters arrive in the app's real window, which then runs at its own pace.
+/// Arguments: how many seconds the app is left alone after pages came, then PAGESxCHARACTERS[:zoom|:pan] ... ; characters are all different, spread over the pages.
+/// run.py stamps the lines this prints and the renderer's own lines (glyphs drawn, waits) and tells how long words were missing.
+namespace desktop
+
+/// How many frames the canvas moves.
+const ROUND:u64 = 120
+
+/// `zoom` and `pan` move the canvas once the pages are there.
+struct Case { pages:u64,chars:u64,zooms:bool,pans:bool }
+
+fn read_case(t:str) -> Option<Case> {
+    let zooms = t.ends_with(":zoom")
+    let pans = t.ends_with(":pan")
+    let body = if zooms { t[0..t.len()-5].clone() } else if pans { t[0..t.len()-4].clone() } else { t.clone() }
+    let x = body.find("x") ?? return .None
+    let pages = std.text.parse_u64(body[0..x]) ?? return .None
+    let chars = std.text.parse_u64(body[x+1..body.len()]) ?? return .None
+    if pages == 0 || pages > 200 || chars == 0 || chars > 6000 { return .None }
+    .Some(Case { pages,chars,zooms,pans })
+}
+
+// The k-th common Chinese character by code point, three bytes each.
+fn sign(k:u64,mut to:Vec<u8>) {
+    let c = 19968+k%20000
+    to.push((224+c/4096).to_u8())
+    to.push((128+c/64%64).to_u8())
+    to.push((128+c%64).to_u8())
+}
+
+/// A page of boxes with words on them: titles, lines and captions in the sizes a drawn page has.
+fn page(from:u64,n:u64,distinct:u64) -> app.Board {
+    let d = app.Board { paper:1,w:390,h:844,name:"Words",layers:[] }
+    let sizes = [28i32,16,14,12,20]
+    let at = from
+    for i in 0..36u64 {
+        let k = i.to_i32()
+        let size = sizes[i%5]
+        if i%3 == 0 { d.layers.push(app.shape("rect",12,12+k*22,366,60,7)) }
+        let bytes:Vec<u8> = []
+        for _ in 0..n/36+(if i < n%36 { 1u64 } else { 0u64 }) { sign(at%distinct,mut bytes); at += 1 }
+        if bytes.is_empty() { continue }
+        let t = app.shape("text",20,16+k*22,360,size,2)
+        t.text = (std.text.from_utf8(bytes) ?? "").clone()
+        t.weight = if i%5 == 0 { 700 } else { 400 }
+        d.layers.push(move t)
+    }
+    app.identify(mut d)
+    d
+}
+
+fn on(mut m: runtime.Model, move msg: app.Msg, mut c: ui.Cmds<app.Msg>) {
+    c = runtime.on(mut m, move msg, std.mem.replace(mut c, ui.Cmds.new<app.Msg>()))
+    let _ = m.take_asks()
+}
+
+fn say(t:str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("bench $t") }
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.sys.HostTelemetry.Live } {
+        let args = std.os.args()
+        if args.len() < 2 { return 2 }
+        let none: Vec<u8> = []
+        let m = runtime.Model.open(.Desktop, none.view_of(), [])
+        let r = ui.app.Runner.open<ui.app.Main, app.Msg>()
+        defer r.close()
+        // Else a quiet window would hold this loop for a minute. A wait that ends does not draw.
+        r.set_idle_wait_ms(50)
+        let watch_s = std.text.parse_u64(args[0]) ?? 4
+        let from:u64 = 0
+        for n in 1..args.len() {
+            let a = args[n]
+            let .Some(c) = read_case(a) else { say("bad case $a"); return 2 }
+            m.state = app.State.new()
+            m.state.doc = app.Board { paper:1,w:390,h:844,name:"Empty",layers:[] }
+            m.state.zoom = 60
+            m.state.cx = 900.0
+            m.state.cy = 422.0
+            r.invalidate(ui.app.MAIN)
+            let start = std.perf.now_ns()
+            let stage:u64 = 0
+            let turns:u64 = 0
+            let last = start
+            let times:Vec<u64> = []
+            let moves = c.zooms || c.pans
+            // Stage 0: the empty canvas settles. 1: the pages are there. 2: everything is drawn again as the measure for "complete".
+            while true {
+                let open = r.next(mut m,
+                    { m, mut sh => sh.window_with(ui.app.MAIN, "words bench", ui.app.WindowSpec {
+                        kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 820.0 }, min: .Some(ui.Size { w: 900.0, h: 600.0 }) }, theme: .Light }) },
+                    { _, m, mut v => runtime.draw(m, mut v) },
+                    { mut m, move x, mut c => on(mut m, move x, mut c) })
+                if !open { return 1 }
+                let now = std.perf.now_ns()
+                turns += 1
+                if stage == 0 && now-start > 1500000000 {
+                    for i in 0..c.pages {
+                        m.state.others.push(app.Frame { id:i+2,x:(i%8+1).to_i32()*430,y:(i/8).to_i32()*900,board:page(from+i*(c.chars/c.pages),c.chars/c.pages,20000) })
+                    }
+                    m.state.next_id = c.pages+2
+                    from += c.chars
+                    say("arrive $a")
+                    stage = 1
+                    turns = 0
+                    last = now
+                    if moves { r.set_idle_wait_ms(1) }
+                    // Pages come with a message, as from the bridge.
+                    let _ = r.send(mut m, ui.app.MAIN, app.Msg.Panel(""), { mut m, move x, mut c => on(mut m, move x, mut c) })
+                }
+                // The same movement twice: in the second round every letter is there already, so it tells what the first left out.
+                if stage == 1 && moves && turns > 0 && turns <= 2*ROUND+1 {
+                    if turns > 1 && turns <= ROUND { times.push(now-last) }
+                    if turns == ROUND+1 { say("moved $a"); m.state.cx = 900.0; m.state.cy = 422.0 }
+                    let k = ((turns-1)%ROUND).to_i32()
+                    let half = ROUND.to_i32()/2
+                    let msg = if c.zooms { app.Msg.Zoom(60+(if k < half { k } else { ROUND.to_i32()-k }),0.0,0.0) } else { app.Msg.Pan(3.3,1.7) }
+                    let _ = r.send(mut m, ui.app.MAIN, move msg, { mut m, move x, mut c => on(mut m, move x, mut c) })
+                    last = now
+                    if turns == 2*ROUND+1 { r.set_idle_wait_ms(50) }
+                }
+                if stage == 1 && now-last > (watch_s*1000000000) { say("again $a"); stage = 2; turns = 0 }
+                if stage == 2 {
+                    if turns > 8 { say("frames ${std.json.encode<Vec<u64>>(times)}"); say("end $a"); break }
+                    r.invalidate(ui.app.MAIN)
+                }
+            }
+        }
+        0
+    }
+}
+

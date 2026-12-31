@@ -1,0 +1,41 @@
+namespace app.tests
+
+fn half(run:str,key:str) -> str { sketch_body(run,key).replace("\"run\":","\"part\":true,\"run\":") }
+
+test "a page still being written shows as drawing, and what is finished takes its place" {
+    let d = blank_desk()
+    deliver(mut d,2,"${item(1,"run",run_body("r-1",1,1,"working","一",two_screens("drawing","waiting")))},${item(2,"sketch",half("r-1","home"))}")
+    let c = app.cells(d.s,0,d.s.link.it.cards.len())
+    assert c[0].art == 0 && c[0].live && !c[0].failed && c[0].name.contains("正在画")
+    deliver(mut d,3,item(3,"sketch",sketch_body("r-1","home")))
+    assert d.s.link.it.sketches.len() == 1 && !d.s.link.it.sketches[0].part
+    deliver(mut d,4,item(4,"run",run_body("r-1",1,1,"working","一",two_screens("ready","drawing"))))
+    let next = app.cells(d.s,0,d.s.link.it.cards.len())
+    assert next[0].art == 0 && !next[0].live && !next[0].name.contains("正在画")
+}
+
+test "half a page is neither offered nor kept once its run stops or fails" {
+    for end in ["stopped","failed"] {
+        let d = blank_desk()
+        deliver(mut d,2,"${item(1,"run",run_body("r-1",1,1,"working","一",two_screens("ready","drawing")))},${item(2,"sketch",sketch_body("r-1","home"))},${item(3,"sketch",half("r-1","done"))}")
+        assert d.s.link.it.sketches.len() == 2
+        deliver(mut d,3,item(4,"run",run_body("r-1",1,1,end,"一",two_screens("ready",if end == "failed" { "failed" } else { "waiting" }))))
+        assert d.s.link.it.sketches.len() == 1 && app.left_over(d.s,d.s.link.it.runs[0]).len() == 1
+        // One that comes late is not taken in any more.
+        deliver(mut d,4,item(5,"sketch",half("r-1","done")))
+        assert d.s.link.it.sketches.len() == 1
+        act(mut d,.Ui(.Keep("r-1")))
+        assert d.s.others.is_empty() && !app.untouched(d.s)
+        let only = blank_desk()
+        deliver(mut only,2,"${item(1,"run",run_body("r-1",1,1,"working","一",two_screens("drawing","waiting")))},${item(2,"sketch",half("r-1","home"))},${item(3,"run",run_body("r-1",1,1,end,"一",two_screens("waiting","waiting")))}")
+        assert only.s.link.it.sketches.is_empty() && app.left_over(only.s,only.s.link.it.runs[0]).is_empty()
+    }
+}
+
+test "a page that failed while others go on loses its half" {
+    let d = blank_desk()
+    deliver(mut d,2,"${item(1,"run",run_body("r-1",1,1,"working","一",two_screens("drawing","drawing")))},${item(2,"sketch",half("r-1","home"))}")
+    deliver(mut d,3,item(3,"run",run_body("r-1",1,1,"working","一",two_screens("failed","drawing"))))
+    let c = app.cells(d.s,0,d.s.link.it.cards.len())
+    assert d.s.link.it.sketches.is_empty() && c[0].failed && !c[0].live
+}

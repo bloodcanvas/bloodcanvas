@@ -1,0 +1,286 @@
+namespace app
+
+// Changes in words.
+
+fn kind_word(k:str) -> str {
+    match k { "text" => "文字", "button" => "按钮", "image" => "图片", "rect" => "矩形", "circle" => "圆形", "ellipse" => "椭圆", "line" => "线条", "path" => "曲线", "icon" => "图标", "group" => "分组", _ => "图层" }
+}
+
+fn quote(t:str) -> str { "「${short(t,48)}」" }
+
+fn layer_title(l:Layer) -> str { if l.text.trim().is_empty() { kind_word(l.kind) } else { "${kind_word(l.kind)}${quote(l.text)}" } }
+
+fn field_word(f:str) -> str {
+    match f {
+        "x" | "y" => "位置", "w" | "h" => "大小", "ink" => "颜色", "text" => "文字", "action" | "target" => "点击动作", "radius" => "圆角"
+        "hidden" => "可见性", "locked" => "锁定", "image" | "preview" => "图片", "parent" => "所在分组"
+        "flow" | "width_mode" | "fixed_w" | "fixed_offset" | "gap" | "padding" => "布局", "opacity" => "不透明度", "stroke" => "描边粗细", "stroke_ink" => "描边颜色"
+        "weight" => "字重", "align" => "对齐", "lines" => "行高", "fit" => "图片填充", "points" => "线条走向", "dash" | "head" | "tail" => "线条样式"
+        "icon" => "图标", "shadow" => "阴影", "ink2" => "渐变颜色", "smooth" => "线条平滑", "area" => "线下填充", "kind" => "类型", "name" => "名称", "paper" => "背景色", "source" => "图表文字", "start" => "流程起点", _ => f.clone()
+    }
+}
+
+fn board_name(p:Project,o:Op) -> str {
+    if !o.frames.is_empty() { return frame_name(o.frames[0].board,o.frame) }
+    let i = frame_at(p.frames,o.frame)
+    if i < p.frames.len() { frame_name(p.frames[i].board,o.frame) } else { "画板 ${o.frame}" }
+}
+
+fn op_layer(p:Project,o:Op) -> str {
+    if !o.layers.is_empty() { return layer_title(o.layers[0]) }
+    let i = frame_at(p.frames,o.frame)
+    if i == p.frames.len() { return "图层" }
+    let k = layer_at(p.frames[i].board,o.layer)
+    if k < p.frames[i].board.layers.len() { layer_title(p.frames[i].board.layers[k]) } else { "已删除的图层" }
+}
+
+fn value_word(p:Project,field:str,t:str) -> str {
+    match field {
+        "ink2" => if t.is_empty() { "无" } else { "#${hex(std.num.parse_u64(t) ?? 0).upper()}" }
+        "ink" | "stroke_ink" | "paper" => "#${hex(std.num.parse_u64(t) ?? 0).upper()}"
+        "hidden" => if t == "true" { "隐藏" } else { "显示" }
+        "smooth" | "area" => if t == "true" { "开" } else { "关" }
+        "locked" => if t == "true" { "锁定" } else { "未锁定" }
+        "opacity" | "lines" => "$t%"
+        "weight" => match t { "400" => "常规", "500" => "中等", "600" => "半粗", "700" => "粗体", _ => t.clone() }
+        "align" => if t == "center" { "居中" } else if t == "right" { "靠右" } else { "靠左" }
+        "image" | "preview" | "points" | "source" => "…"
+        "target" | "start" => { let id = std.num.parse_u64(t) ?? 0; if id == 0 { "无" } else { board_name(p,Op { op:"set",frame:id }) } }
+        "action" => match t { "navigate" => "跳转", "back" => "返回", "reset" => "回到起点", _ => "无" }
+        _ => if t.is_empty() { "空" } else { short(t,48) }
+    }
+}
+
+/// One line for each thing a change did, for whoever wants to see exactly what.
+pub fn op_line(p:Project,o:Op) -> str {
+    match o.op {
+        "frame" => if o.field == "add" { "新建画板${quote(board_name(p,o))}" } else { "删除画板${quote(board_name(p,o))}" }
+        "add" => "添加 ${op_layer(p,o)}"
+        "remove" => "删除 ${op_layer(p,o)}"
+        "order" => "${op_layer(p,o)} 换了前后顺序"
+        _ => {
+            let what = match o.field { "x" => "横坐标", "y" => "纵坐标", "w" => "宽", "h" => "高", "gap" => "间距", "padding" => "内边距", _ => field_word(o.field) }
+            let on = if o.layer == 0 { "" } else if o.field == "text" { "" } else { "${op_layer(p,o)} " }
+            "$on$what：${value_word(p,o.field,o.from)} → ${value_word(p,o.field,o.to)}"
+        }
+    }
+}
+
+fn add_word(mut a:Vec<str>,t:str) {
+    for x in a { if x == t { return } }
+    a.push(t.clone())
+}
+
+fn listed(a:Vec<str>,most:u64) -> str {
+    let out = ""
+    for i in 0..std.num.min(a.len(),most) { if i > 0 { out.push("、") }; out.push(a[i]) }
+    if a.len() > most { out.push("等") }
+    out
+}
+
+// Whether what one board lost is what the other got: from which to which.
+fn went_across(ops:Vec<Op>) -> Option<(u64,u64)> {
+    let from:u64 = 0
+    let to:u64 = 0
+    let lost:Vec<Layer> = []
+    let got:Vec<Layer> = []
+    for o in ops {
+        if o.op == "remove" { if from != 0 && from != o.frame { return .None }; from = o.frame; for l in o.layers { lost.push(l.clone()) } }
+        if o.op == "add" { if to != 0 && to != o.frame { return .None }; to = o.frame; for l in o.layers { got.push(l.clone()) } }
+    }
+    if from == 0 || to == 0 || from == to || lost.len() != got.len() { return .None }
+    for i in 0..lost.len() { if lost[i].kind != got[i].kind || lost[i].text != got[i].text || lost[i].ink != got[i].ink { return .None } }
+    .Some((from,to))
+}
+
+// From here on changed texts are counted: a team takes no more than 2000 bytes, and nobody reads on for ever.
+const MOST_TOLD:u64 = 500
+
+// A text that was changed, from what to what.
+fn text_words(p:Project,o:Op) -> str {
+    let i = frame_at(p.frames,o.frame)
+    let k = if i < p.frames.len() { layer_at(p.frames[i].board,o.layer) } else { 0 }
+    let kind = if i < p.frames.len() && k < p.frames[i].board.layers.len() { p.frames[i].board.layers[k].kind.clone() } else { "text" }
+    let word = if kind == "button" { "按钮文字" } else if kind == "text" { "文字" } else { "${kind_word(kind)}名称" }
+    "$word${quote(o.from)}改为${quote(o.to)}"
+}
+
+// The layers with words first: those are the ones a person knows.
+fn layers_told(does:str,a:Vec<str>) -> str {
+    if a.len() == 1 { return "$does${a[0]}" }
+    let named:Vec<str> = []
+    for t in a { if t.contains("「") { add_word(mut named,t) } }
+    for t in a { if !t.contains("「") { add_word(mut named,t) } }
+    "$does ${a.len()} 个图层：${listed(named,3)}"
+}
+
+// Colours first: they are seen from afar.
+fn fields_told(fields:Vec<str>) -> str {
+    let all:Vec<str> = []
+    for f in fields { if f.contains("颜色") || f == "背景色" { all.push(f.clone()) } }
+    for f in fields { if !f.contains("颜色") && f != "背景色" { all.push(f.clone()) } }
+    listed(all,4)
+}
+
+// Every kind of change on pages that stay, the shortest first. Nothing when there is only one, which has a sentence of its own.
+fn kinds_told(p:Project,ops:Vec<Op>) -> Vec<str> {
+    let texts:Vec<Op> = []
+    for o in ops { if o.op == "set" && o.layer != 0 && o.field == "text" { texts.push(o.clone()) } }
+    let plus:Vec<str> = []
+    let minus:Vec<str> = []
+    let fields:Vec<str> = []
+    let layers:Vec<str> = []
+    let one = ""
+    let boards:Vec<str> = []
+    let order = false
+    let start = ""
+    for o in ops {
+        match o.op {
+            "add" => plus.push(op_layer(p,o))
+            "remove" => minus.push(op_layer(p,o))
+            "order" => order = true
+            "set" => {
+                if o.frame == 0 { start = "把流程起点设为${quote(value_word(p,"start",o.to))}"; continue }
+                let word = field_word(o.field)
+                if o.layer == 0 { add_word(mut boards,word); continue }
+                if o.field == "text" { continue }
+                // Other words take other room. That goes without saying.
+                let written = false
+                for t in texts { if t.frame == o.frame && t.layer == o.layer { written = true } }
+                if written && (word == "位置" || word == "大小" || word == "布局") { continue }
+                add_word(mut fields,word)
+                add_word(mut layers,"${o.frame}/${o.layer}")
+                one = op_layer(p,o)
+            }
+            _ => {}
+        }
+    }
+    let out:Vec<str> = []
+    if !plus.is_empty() { out.push(layers_told("添加",plus)) }
+    if !minus.is_empty() { out.push(layers_told("删除",minus)) }
+    if !layers.is_empty() { out.push("改了${if layers.len() == 1 { one } else { " ${layers.len()} 个图层" }}的${fields_told(fields)}") }
+    if !boards.is_empty() { out.push("改了画板的${fields_told(boards)}") }
+    if order { out.push("调整了图层顺序") }
+    if !start.is_empty() { out.push(start) }
+    let told:u64 = 0
+    let size:u64 = 0
+    for o in texts {
+        if size > MOST_TOLD { break }
+        let t = "把${text_words(p,o)}"
+        size += t.len()
+        told += 1
+        out.push(move t)
+    }
+    let sorted:Vec<str> = []
+    for t in out {
+        let at = sorted.len()
+        while at > 0 && sorted[at-1].len() > t.len() { at -= 1 }
+        sorted.insert(at,t.clone()) catch { _ => break }
+    }
+    if told < texts.len() { sorted.push("另外还改了 ${texts.len()-told} 处文字") }
+    sorted
+}
+
+fn in_a_row(a:Vec<str>) -> str {
+    let out = ""
+    for i in 0..a.len() { if i > 0 { out.push("，") }; out.push(a[i]) }
+    out
+}
+
+/// A change as a sentence without its subject: "把「确认订单」的按钮文字「立即支付」改为「去支付」".
+pub fn tell(ops:Vec<Op>,p:Project) -> str {
+    if ops.is_empty() { return "没有改动" }
+    let added:Vec<str> = []
+    let gone:Vec<str> = []
+    let boards:Vec<u64> = []
+    let layers:Vec<u64> = []
+    let plus:Vec<str> = []
+    let minus:Vec<str> = []
+    let fields:Vec<str> = []
+    let sets:u64 = 0
+    let board_sets:u64 = 0
+    let first = ops[0].clone()
+    for o in ops {
+        if o.op == "frame" { if o.field == "add" { added.push(board_name(p,o)) } else { gone.push(board_name(p,o)) }; continue }
+        if o.frame == 0 { continue }
+        if place_of(boards,o.frame) == boards.len() { boards.push(o.frame) }
+        if o.op == "add" { plus.push(op_layer(p,o)) }
+        else if o.op == "remove" { minus.push(op_layer(p,o)) }
+        else if o.op == "set" {
+            sets += 1
+            add_word(mut fields,field_word(o.field))
+            if o.layer == 0 { board_sets += 1 } else if place_of(layers,o.layer) == layers.len() { layers.push(o.layer) }
+        }
+    }
+    if !added.is_empty() || !gone.is_empty() {
+        let head = if !added.is_empty() && !gone.is_empty() { "新建 ${added.len()} 个画板，删除 ${gone.len()} 个" }
+            else if added.len() == 1 { "新建画板${quote(added[0])}" }
+            else if added.len() > 1 { "新建 ${added.len()} 个画板：${listed(added,3)}" }
+            else if gone.len() == 1 { "删除画板${quote(gone[0])}" }
+            else { "删除 ${gone.len()} 个画板：${listed(gone,3)}" }
+        // What was changed on the other pages. Where the prototype starts follows from the pages.
+        let rest:Vec<Op> = []
+        for o in ops { if o.op != "frame" && o.frame != 0 { rest.push(o.clone()) } }
+        return if rest.is_empty() { head } else { "$head，${tell(rest,p)}" }
+    }
+    if boards.is_empty() { return "把${quote(value_word(p,"start",first.to))}设为流程起点" }
+    if boards.len() == 2 && went_across(ops) is .Some(way) {
+        let (from,to) = way
+        let what = if plus.len() == 1 { plus[0].clone() } else { "${plus.len()} 个图层" }
+        return "把$what从${quote(board_name(p,Op { op:"set",frame:from }))}移到${quote(board_name(p,Op { op:"set",frame:to }))}"
+    }
+    let kinds = kinds_told(p,ops)
+    if boards.len() > 1 {
+        let names:Vec<str> = []
+        for id in boards { names.push(short(board_name(p,Op { op:"set",frame:id }),48)) }
+        return "在 ${boards.len()} 个画板（${listed(names,3)}）${in_a_row(kinds)}"
+    }
+    let at = quote(board_name(p,Op { op:"set",frame:boards[0] }))
+    if kinds.len() > 1 { return "在$at${in_a_row(kinds)}" }
+    if plus.len() == 1 { return "在$at添加${plus[0]}" }
+    if plus.len() > 1 { return "在$at添加 ${plus.len()} 个图层：${listed(plus,2)}" }
+    if minus.len() == 1 { return "从$at删除${minus[0]}" }
+    if minus.len() > 1 { return "从$at删除 ${minus.len()} 个图层：${listed(minus,2)}" }
+    if sets == 0 { return "调整了$at的图层顺序" }
+    if board_sets == sets {
+        if sets == 1 && first.field == "name" { return "把画板${quote(if first.from.is_empty() { "画板 ${first.frame}" } else { first.from.clone() })}改名为${quote(first.to)}" }
+        if fields.len() == 1 && fields[0] == "位置" { return "移动了画板$at" }
+        return "修改了画板$at的${listed(fields,3)}"
+    }
+    let what = if layers.len() == 1 { op_layer(p,Op { op:"set",frame:boards[0],layer:layers[0] }) } else { "${layers.len()} 个图层" }
+    if layers.len() == 1 {
+        for o in ops {
+            if o.op != "set" || o.field != "text" || o.layer == 0 { continue }
+            return "把$at的${text_words(p,o)}"
+        }
+        if sets == 1 && fields[0] != "位置" { return "把$at的${what}的${fields[0]}从 ${value_word(p,first.field,first.from)} 改为 ${value_word(p,first.field,first.to)}" }
+    }
+    if fields.len() == 1 && fields[0] == "位置" { return "移动了$at的$what" }
+    "修改了$at的${what}：${fields_told(fields)}"
+}
+
+pub fn who_text(w:Who) -> str {
+    let me = "我"
+    if w.kind != "ai" { return if w.name.is_empty() { me } else { w.name.clone() } }
+    "${if w.name.is_empty() { "AI" } else { w.name.clone() }} 画的，${if w.r#for.is_empty() { me } else { w.r#for.clone() }}采用"
+}
+
+/// `14:32` for today, `12月28日 14:32` for another day, nothing where no clock was at hand.
+pub fn when_text(at:u64,now:u64,zone:i32) -> str {
+    if at == 0 { return "" }
+    let shift = (zone+1440).to_u64()*60000
+    let t = at+shift
+    let minute = t/60000%1440
+    let clock = "${two(minute/60)}:${two(minute%60)}"
+    // Both are a day ahead, so that a zone west of Greenwich stays above zero.
+    let day = t/86400000
+    if now != 0 && (now+shift)/86400000 == day { return clock }
+    let z = day-1+719468
+    let e = z%146097
+    let y = (e-e/1460+e/36524-e/146096)/365
+    let d = e-(365*y+y/4-y/100)
+    let m = (5*d+2)/153
+    "${if m < 10 { m+3 } else { m-9 }}月${d-(153*m+2)/5+1}日 $clock"
+}
+
+fn two(n:u64) -> str { if n < 10 { "0$n" } else { "$n" } }

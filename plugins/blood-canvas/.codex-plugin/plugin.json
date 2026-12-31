@@ -1,0 +1,30 @@
+{
+  "name": "blood-canvas",
+  "version": "0.1.0",
+  "description": "在对话里设计手机 App 和网页：提交可编辑的页面，由你在 Blood Canvas 编辑器里决定是否采用",
+  "author": {
+    "name": "FastAGI"
+  },
+  "keywords": [
+    "design",
+    "prototype",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "Blood Canvas",
+    "shortDescription": "在对话里设计 App 和网页",
+    "longDescription": "在对话里设计手机 App 和网页：提交可编辑的页面，由你在 Blood Canvas 编辑器里决定是否采用。",
+    "developerName": "FastAGI",
+    "category": "Design",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "做一个夜跑报名的三屏 App",
+      "把选中的按钮改得更醒目"
+    ]
+  }
+}

@@ -1,0 +1,315 @@
+namespace app
+
+// Every menu, the quick actions and the list of shortcuts. All are made of the same items.
+
+pub struct Item { pub text:str,pub say:str = "",pub hint:str = "",pub off:bool = false,pub tick:bool = false,pub line:bool = false,pub stamp:u64 = 0,pub msg:Msg = Msg.Ui(.CloseMenu) }
+
+fn item(t:str,hint:str,move msg:Msg) -> Item { Item { text:t.clone(),hint:hint.clone(),msg:move msg } }
+
+fn item_if(on:bool,t:str,hint:str,move msg:Msg) -> Item { Item { text:t.clone(),hint:hint.clone(),off:!on,msg:move msg } }
+
+fn item_tick(on:bool,t:str,hint:str,move msg:Msg) -> Item { Item { text:t.clone(),hint:hint.clone(),tick:on,msg:move msg } }
+
+fn line() -> Item { Item { text:"",line:true } }
+
+/// What the open menu offers. `w` and `h` are the size of the canvas, for the zoom.
+pub fn menu_items(s:State,w:f32,h:f32) -> Vec<Item> {
+    let n = count(s)
+    match s.shell.it.menu {
+        "main" => {
+            let out = [item("快速操作","⌘K",.Ui(.Menu("ask",0.0,0.0))),line()]
+            if can_undo(s) { out.push(item("撤销","⌘Z",.Undo)) }
+            if can_redo(s) { out.push(item("重做","⇧⌘Z",.Redo)) }
+            if out.len() > 2 { out.push(line()) }
+            for x in move main_items(s) { out.push(move x) }
+            out
+        }
+        "plus" => [item_tick(s.tool.it == "rect","矩形","R",.Tool("rect")),item_tick(s.tool.it == "ellipse","椭圆","O",.Tool("ellipse")),line(),
+            item("按钮","",.Add("button")),item("图标","",.Add("icon")),item("输入框","",.Widget("field")),item("卡片","",.Widget("card")),item("导航栏","",.Widget("nav")),item("列表项","",.Widget("list")),item("底栏","",.Widget("footer")),line(),
+            item("便签","C",.Sticky),item("图片与更多","",.Tab("add"))]
+        "zoom" => [
+            item("放大","+",.Zoom(step_zoom(s.zoom,true),0.0,0.0)),item("缩小","−",.Zoom(step_zoom(s.zoom,false),0.0,0.0)),
+            item("缩放到 100%","⇧0",.Zoom(100,0.0,0.0)),item("适应全部","⇧1",.Fit(w,h,true)),item_if(n > 0 || s.sticky.it != 0,"缩放到所选","⇧2",.FitSelection(w,h)),line(),
+            item_tick(s.snap,"吸附对齐","",.Snap),item_tick(s.tab.it == "prototype","显示跳转连线","",.Ui(.Wires)),line(),
+            item(if s.shell.it.bare { "显示界面" } else { "隐藏界面" },"⌘\\",.Ui(.Bare))]
+        "move" => [item_tick(s.tool.it == "","选择","V",.Tool("")),item_tick(s.tool.it == "hand","平移","H",.Tool("hand"))]
+        "frame" => [item("手机画板  390 × 844","",.Blank(390,844)),item("网页画板  1440 × 900","",.Blank(1440,900)),line(),item("复制当前画板","",.NewBoard(true))]
+        "export" => {
+            let page = item("分享演示网页","",.Publish)
+            page.stamp = 1
+            let project = item("保存项目文件","",.ProjectCopy)
+            project.stamp = 2
+            let code = item("交给编程助手","",.Ui(.ToCode))
+            code.say = "复制一段话，粘贴给 Codex 等"
+            [move code,line(),move page,move project,line(),item("当前画板 SVG","",.Export),item("当前画板 JSON","",.Copy),line(),item("更多导入与批注","",.Tab("files"))]
+        }
+        "context" => context_items(s,w,h)
+        _ => if s.shell.it.menu.starts_with("add-") { plus_items(s,s.shell.it.menu["add-".len()..s.shell.it.menu.len()].clone()) } else if s.shell.it.menu.starts_with("ways-") { ways_items(s) } else { [] }
+    }
+}
+
+fn main_items(s:State) -> Vec<Item> {
+    [item("新设计","⌘N",.Ui(.NewTalk)),item_tick(shelf_open(s),"设计列表","",.Ui(.Shelf(!shelf_open(s)))),line(),item("新建空白项目","",.Ui(.Fresh)),item("打开、导入与批注","",.Tab("files")),item("改动、版本与团队","",.Log(.Open(true))),item("用本机模型生成","",.Tab("ai")),line(),
+        item_tick(s.shell.it.layers,"图层","L",.Ui(.Layers(!s.shell.it.layers))),item_tick(s.shell.it.props,"属性","P",.Ui(.Props(!s.shell.it.props))),item_tick(s.detail,"对话显示每一步","⌃O",.Ui(.Detail)),line(),
+        item("快捷键","⌘/",.Ui(.Menu("keys",0.0,0.0)))]
+}
+
+fn context_items(s:State,w:f32,h:f32) -> Vec<Item> {
+    let n = count(s)
+    let some = !s.shell.it.clip.is_empty()
+    if s.sticky.it != 0 { return [item("缩放到所选","⇧2",.FitSelection(w,h)),item("删除便签","⌫",.Delete)] }
+    if n == 0 {
+        if !s.shell.it.board { return [item_if(some,"粘贴","⌘V",.Ui(.Paste)),line(),item("适应全部","⇧1",.Fit(w,h,true)),item("快速操作","⌘K",.Ui(.Menu("ask",0.0,0.0)))] }
+        let out:Vec<Item> = [item_if(some,"粘贴","⌘V",.Ui(.Paste)),item("全选图层","⌘A",.All),line(),item("复制画板","",.NewBoard(true)),item("重命名","⌘R",.Ui(.RenamePick)),item("写批注","",.Log(.Remarks)),
+            item_if(s.start_id != s.active,"设为流程起点","",.StartHere),item("从这里播放","",.Play(s.active)),line(),item_if(!s.others.is_empty(),"删除画板","",.RemoveBoard)]
+        if !s.doc.source.is_empty() { out.push(line()); out.push(item("重新排版","",.Ui(.Redraw))) }
+        return out
+    }
+    let l = if s.pick < s.doc.layers.len() { s.doc.layers[s.pick].clone() } else { shape("rect",0,0,1,1,0) }
+    let box = n == 1 && l.kind == "group"
+    [item("复制","⌘C",.Ui(.Copy)),item("剪切","⌘X",.Ui(.Cut)),item_if(some,"粘贴","⌘V",.Ui(.Paste)),item("原地复制一份","⌘D",.Duplicate),line(),
+        item("置于顶层","]",.Ui(.Restack(true))),item("置于底层","[",.Ui(.Restack(false))),item("上移一层","⌘]",.Layout("forward",0)),item("下移一层","⌘[",.Layout("backward",0)),line(),
+        item_if(n > 1,"整理对齐","⌃⌥T",.Layout("tidy",0)),
+        item_if(!box,"编组","⌘G",.Ui(.Group)),item_if(box,"解除编组","⇧⌘G",.Layout("ungroup",0)),item("添加自动布局","⇧A",.Layout(flow_guess(s),0)),line(),
+        item(if l.hidden { "显示" } else { "隐藏" },"⇧⌘H",.Style("hidden",0)),item(if l.locked { "解锁" } else { "锁定" },"⇧⌘L",.Style("locked",0)),
+        item_if(n == 1,"写批注","",.Log(.Remarks)),item_if(n == 1 && !l.locked,if l.kind == "text" || l.kind == "button" { "修改文字" } else { "重命名" },"⌘R",.Ui(.RenamePick)),item("删除","⌫",.Delete)]
+}
+
+/// Commands and layers whose name contains what was typed.
+pub fn found(s:State,w:f32,h:f32) -> Vec<Item> {
+    let q = s.shell.it.query.trim().lower()
+    let all:Vec<Item> = []
+    if count(s) > 0 { for x in move context_items(s,w,h) { all.push(move x) } }
+    let more = [item("新设计","⌘N",.Ui(.NewTalk)),item(if shelf_open(s) { "关闭设计列表" } else { "打开设计列表" },"",.Ui(.Shelf(!shelf_open(s)))),item(if s.detail { "对话只显示结果" } else { "对话显示每一步" },"⌃O",.Ui(.Detail)),item("下一句出 3 个方向","",.Ui(.Ways(3))),item("告诉 AI 怎么改","⌘↩",.Ui(.Ask("side"))),item(if s.shell.it.layers { "关闭图层" } else { "图层" },"L",.Ui(.Layers(!s.shell.it.layers))),item(if s.shell.it.props { "关闭属性" } else { "属性" },"P",.Ui(.Props(!s.shell.it.props))),
+        item(if s.shell.it.folded { "展开对话" } else { "收起对话" },"",.Ui(.Folded(!s.shell.it.folded))),item("交给编程助手","",.Ui(.ToCode)),item("导出","",.Ui(.Menu("export",100000.0,56.0))),item("选择工具","V",.Tool("")),item("平移工具","H",.Tool("hand")),item("画矩形","R",.Tool("rect")),item("画椭圆","O",.Tool("ellipse")),item("添加文字","T",.Tool("text")),item("添加按钮","",.Add("button")),
+        item("添加卡片","",.Widget("card")),item("添加输入框","",.Widget("field")),item("添加便签","C",.Sticky),item("新建手机画板","",.Blank(390,844)),item("新建网页画板","",.Blank(1440,900)),
+        item("撤销","⌘Z",.Undo),item("重做","⇧⌘Z",.Redo),item("播放","⌥⌘↩",.Present),item_if(waiting_for(s).len() > 1,"逐个看候选","",.Ui(.Judge("start"))),item("适应全部","⇧1",.Fit(w,h,true)),item("缩放到 100%","⇧0",.Zoom(100,0.0,0.0)),
+        item("隐藏或显示界面","⌘\\",.Ui(.Bare)),item("改动、版本与团队","",.Log(.Open(true))),item("新建空白项目","",.Ui(.Fresh)),item("导出、导入与批注","",.Tab("files")),item("用本机模型生成","",.Tab("ai")),item("快捷键","⌘/",.Ui(.Menu("keys",0.0,0.0)))]
+    for x in move more { all.push(move x) }
+    let out:Vec<Item> = []
+    for x in move all { if !x.line && !x.off && out.len() < 40 && (q.is_empty() || x.text.lower().contains(q)) { out.push(move x) } }
+    if q.is_empty() { return out }
+    find_layers(s.doc,s.active,q,mut out)
+    for f in s.others { find_layers(f.board,f.id,q,mut out) }
+    out
+}
+
+fn find_layers(d:Board,frame:u64,q:str,mut out:Vec<Item>) {
+    if out.len() >= 40 { return }
+    let name = frame_name(d,frame)
+    if name.lower().contains(q) { out.push(item(name,"画板",.Focus(frame))) }
+    for l in d.layers {
+        if out.len() >= 40 { return }
+        if l.text.lower().contains(q) { out.push(item(short(l.text,48),"图层",.Ui(.Pick(frame,l.id,false)))) }
+    }
+}
+
+fn item_height(i:Item) -> f32 { if i.line { MENU_LINE } else if i.say.is_empty() { MENU_ROW } else { MENU_TALL } }
+
+fn menu_size(items:Vec<Item>) -> (f32,f32) {
+    let h = 2.0*MENU_PAD
+    let w = 184.0f32
+    for i in items {
+        h += item_height(i)
+        if !i.line { w = std.num.max(w,std.num.max(fast.width(i.text,MENU_TEXT)+fast.width(i.hint,11.0),fast.width(i.say,11.0)-20.0)+76.0) }
+    }
+    (w,h)
+}
+
+// Under everything a menu shows lies this: a press beside the menu closes it.
+fn behind(mut v:ui.View<Msg>) {
+    let none = v.style(ui.Style { overlay:true })
+    v.row("behind",ui.Box { h:.Fill,style:none }) { mut v => v.on_click(Msg.Ui(.CloseMenu)) }
+    v.describe_label("关闭菜单")
+    v.on_right_click(Msg.Ui(.CloseMenu))
+}
+
+fn menu(mut v:ui.View<Msg>,s:State,w:f32,h:f32) {
+    let items = menu_items(s,w,h)
+    if items.is_empty() { return }
+    let (mw,mh) = menu_size(items)
+    let up = s.shell.it.my > v.height()*0.6 && s.shell.it.menu != "context"
+    let x = std.num.clamp(s.shell.it.mx,4.0,std.num.max(4.0f32,v.width()-mw-4.0))
+    let y = std.num.clamp(if up { s.shell.it.my-mh } else { s.shell.it.my },4.0,std.num.max(4.0f32,v.height()-mh-4.0))
+    if s.shell.it.menu.starts_with("add-") || s.shell.it.menu.starts_with("ways-") { let (bx,by) = box_menu_spot(s,s.shell.it.menu,mw,mh,v.width(),v.height()); x = bx; y = by }
+    behind(mut v)
+    let top = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("menu",ui.Box { h:.Fill,pad:offset(x,y),style:top }) { mut v =>
+        v.col("items",ui.Box { w:.Fixed(mw),h:.Fixed(mh),pad:ui.Insets.all(MENU_PAD),style:arriving(mut v,MENU_ROUND) }) { mut v =>
+            v.key(.Escape,ui.Mods {},Msg.Ui(.CloseMenu))
+            let most:u64 = 0
+            for m in items { if !m.line && !m.off { most += 1 } }
+            v.key(.Down,ui.Mods {},Msg.Ui(.Choose(1,most)))
+            v.key(.Up,ui.Mods {},Msg.Ui(.Choose(-1,most)))
+            let i:u64 = 0
+            // The rows that can be chosen, counted for the arrow keys.
+            let at:u64 = 0
+            for m in move items {
+                let can = !m.line && !m.off
+                if can && at < 9 && m.stamp == 0 { let same = m.msg.clone(); v.key(.Char { ch:49+at.to_u32() },ui.Mods {},move same) }
+                menu_row(mut v,i,can && at == s.shell.it.hi,move m)
+                if can { at += 1 }
+                i += 1
+            }
+        }
+    }
+}
+
+fn menu_row(mut v:ui.View<Msg>,i:u64,lit:bool,move m:Item) {
+    if m.line {
+        v.col_ix(i,ui.Box { h:.Fixed(MENU_LINE),justify:.Center,pad:ui.Insets.xy(8.0,0.0) }) { mut v => rule(mut v,"line") }
+        return
+    }
+    let st = v.style(row_look(lit,!m.off))
+    let ink = if m.off { FAINT } else { INK }
+    let stamp = m.stamp
+    v.row_ix(i,ui.Box { h:.Fixed(item_height(m)),align:.Center,gap:6.0,pad:ui.Insets { left:8.0,top:0.0,right:8.0,bottom:0.0 },style:st }) { mut v =>
+        // The row has all of this in its name.
+        if m.say.is_empty() { words_fill(mut v,"text",m.text,MENU_TEXT,ui.FACE_REGULAR,ink); v.decorative() } else {
+            v.col("both",ui.Box { gap:2.0 }) { mut v =>
+                words(mut v,"text",m.text,MENU_TEXT,ui.FACE_REGULAR,ink)
+                words(mut v,"say",m.say,11.0,ui.FACE_REGULAR,if m.off { FAINT } else { MUTED })
+            }
+            v.decorative()
+        }
+        if !m.hint.is_empty() { words_hug(mut v,"hint",m.hint,11.0,ui.FACE_REGULAR,FAINT); v.decorative() }
+        if m.tick { icon(mut v,"tick","check",16.0,INK) }
+    }
+    v.describe_label("${m.text}${if m.tick { "，已选" } else { "" }}${if m.say.is_empty() { "" } else { "，${m.say}" }}")
+    if m.off { v.describe(ui.DISABLED,""); return }
+    if lit { let same = m.msg.clone(); v.key(.Enter,ui.Mods {},move same) }
+    v.on_click(m.msg)
+    if stamp == 0 { return }
+    // An export gives the project its number, and that comes from the clock of the press.
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind {
+            .Down { button:.Left,.. } => .Send(Msg.Identity(ev.time_ns,stamp == 1))
+            _ => .Pass
+        }
+    }
+}
+
+fn ink_menu(mut v:ui.View<Msg>,s:State) {
+    let key = s.shell.it.menu["ink-".len()..s.shell.it.menu.len()].clone()
+    behind(mut v)
+    let x = if s.shell.it.mx > 0.0 { std.num.clamp(s.shell.it.mx,8.0,std.num.max(8.0f32,v.width()-256.0)) } else { std.num.max(8.0f32,v.width()-pane_width(s,v.width())-256.0) }
+    let y = std.num.clamp(s.shell.it.my,8.0,std.num.max(8.0f32,v.height()-150.0))
+    let ids = chosen(s)
+    let now = if key == "paper" { Option.Some(s.doc.paper) } else { shared_ink(s.doc,ids,key) }
+    let top = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("menu",ui.Box { h:.Fill,pad:offset(x,y),style:top }) { mut v =>
+        let card = arriving(mut v,12.0)
+        v.col("inks",ui.Box { w:.Fixed(248.0),h:.Fixed(104.0),pad:ui.Insets.all(12.0),gap:6.0,style:card }) { mut v =>
+            v.key(.Escape,ui.Mods {},Msg.Ui(.CloseMenu))
+            words(mut v,"name","颜色",11.0,ui.FACE_SEMIBOLD,INK)
+            for r in 0..2 {
+                v.row_ix(r,ui.Box {}) { mut v =>
+                    for k in 0..8 {
+                        let c = r*8+k
+                        let on = now is .Some(n) && n == c
+                        let near = v.style(ui.Style { radius:6.0,hover_bg:tint(0xe4e4e1),pressed_bg:tint(0xd0d0cd) })
+                        let st = v.style(ui.Style { radius:4.0,bg:tint(rgb(c)),border_w:if on { 2.0 } else { 1.0 },border:tint(if on { BLUE } else { 0xd0d0d0 }) })
+                        v.row_ix(c,ui.Box { w:.Fixed(HIT),h:.Fixed(HIT),align:.Center,justify:.Center,style:near }) { mut v =>
+                            v.rect("chip",ui.Box { w:.Fixed(20.0),h:.Fixed(20.0),style:st })
+                            v.on_click(if key == "paper" { Msg.Paper(c) } else { Msg.Ui(.Ink(key.clone(),c)) })
+                        }
+                        v.describe_label(hex(c))
+                    }
+                }
+            }
+        }
+    }
+}
+
+const FOUND:f32 = 32.0
+
+fn ask_menu(mut v:ui.View<Msg>,s:State,w:f32,h:f32) {
+    let items = found(s,w,h)
+    let most = items.len()
+    let hi = if most == 0 { 0 } else { std.num.min(s.shell.it.hi,most-1) }
+    let view:u64 = 9
+    let from = if hi >= view { hi+1-view } else { 0 }
+    behind(mut v)
+    let wide = std.num.min(440.0f32,v.width()-32.0)
+    let tall = 45.0+16.0+FOUND*std.num.clamp(most,1,view).to_f32()
+    let top = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("ask",ui.Box { h:.Fill,pad:offset((v.width()-wide)*0.5,v.height()*0.2),style:top }) { mut v =>
+        let card = arriving(mut v,13.0)
+        v.col("box",ui.Box { w:.Fixed(wide),h:.Fixed(tall),style:card }) { mut v =>
+            v.key(.Escape,ui.Mods {},Msg.Ui(.CloseMenu))
+            let st = v.style(ui.Style { bg:tint(0xffffff),hover_bg:tint(0xffffff),pressed_bg:tint(0xffffff),radius:12.0,font:ui.Font.sized(13.0,ui.FACE_REGULAR),color:tint(if s.shell.it.query.is_empty() { 0x9b9b9b } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(16.0,13.0) })
+            v.field("query","搜索命令或图层",s.shell.it.query,ui.FieldSpec { h:.Fixed(44.0),style:st }) { move t => Msg.Ui(.Query(move t)) }
+            has_keys(mut v)
+            v.on_key(.Down,ui.Mods {},Msg.Ui(.Choose(1,most)))
+            v.on_key(.Up,ui.Mods {},Msg.Ui(.Choose(-1,most)))
+            let list:Vec<(str,str)> = []
+            let i:u64 = 0
+            let msgs:Vec<Msg> = []
+            for m in move found(s,w,h) {
+                if i == hi { v.on_key(.Enter,ui.Mods {},m.msg) }
+                i += 1
+            }
+            for m in move items {
+                list.push((m.text.clone(),m.hint.clone()))
+                msgs.push(m.msg)
+            }
+            rule(mut v,"line")
+            v.col("list",ui.Box { pad:ui.Insets.all(8.0) }) { mut v =>
+                if most == 0 { words(mut v,"none","没有匹配的命令或图层",11.0,ui.FACE_REGULAR,MUTED) }
+                let k:u64 = 0
+                for m in move msgs {
+                    let at = k
+                    k += 1
+                    if at < from || at >= from+view { continue }
+                    let (text,hint) = list[at]
+                    let st = v.style(row_look(at == hi,true))
+                    v.row_ix(at,ui.Box { h:.Fixed(FOUND),align:.Center,pad:ui.Insets.xy(10.0,0.0),style:st }) { mut v =>
+                        words_fill(mut v,"text",text,MENU_TEXT,ui.FACE_REGULAR,INK)
+                        words_hug(mut v,"hint",hint,11.0,ui.FACE_REGULAR,FAINT)
+                    }
+                    v.on_click(move m)
+                    v.describe_label(text)
+                }
+            }
+        }
+    }
+}
+
+fn keys_card(mut v:ui.View<Msg>) {
+    behind(mut v)
+    let one:Vec<(str,str)> = [("选择 / 平移","V / H"),("矩形 / 椭圆","R / O"),("文字 / 便签","T / C"),("加选图层或画板名","⇧ 点击"),("选中组内图层","双击"),("移动 1 / 10","方向键 / ⇧"),("左 / 中 / 右对齐","⌥A / ⌥H / ⌥D"),("顶 / 中 / 底对齐","⌥W / ⌥V / ⌥S"),("整理 / 均分","⌃⌥T / ⌃⌥H ⌃⌥V"),("不透明度","1 – 0"),("平移画布","空格 拖动"),("缩放","⌘ 滚轮 / ⌘+ ⌘−"),("适应全部","⇧1"),("缩放到所选","⇧2"),("缩放到 100%","⇧0"),("新设计","⌘N"),("下一个 / 上一个设计","⌃Tab / ⌃⇧Tab"),("在菜单里直接选","1 – 9")]
+    let two:Vec<(str,str)> = [("快速操作","⌘K"),("告诉 AI 怎么改","⌘↩"),("撤销 / 重做","⌘Z / ⇧⌘Z"),("复制 / 剪切 / 粘贴","⌘C / ⌘X / ⌘V"),("原地复制","⌘D"),("编组 / 解除","⌘G / ⇧⌘G"),("自动布局","⇧A"),("置顶 / 置底","] / ["),("上移 / 下移一层","⌘] / ⌘["),("隐藏 / 锁定","⇧⌘H / ⇧⌘L"),("重命名","⌘R"),("进入 / 选中上一层","↩ / ⇧↩"),("播放","⌥⌘↩"),("图层 / 属性","L / P"),("关闭窗格 / 隐藏界面","⌘\\"),("选模型 / 级别","⇧⌘I / ⇧⌘E"),("对话显示每一步","⌃O"),("采用灰字建议","Tab / →"),("全部快捷键","⌘/ 或 ?")]
+    // As high as the longer column.
+    let tall = 40.0+30.0+26.0*std.num.max(one.len(),two.len()).to_f32()
+    let top = v.style(ui.Style { overlay:true,blocks_input:false })
+    let wide = std.num.min(620.0f32,v.width()-32.0)
+    v.stack("menu",ui.Box { h:.Fill,pad:offset((v.width()-wide)*0.5,std.num.max(8.0f32,(v.height()-tall)*0.5)),style:top }) { mut v =>
+        let card = arriving(mut v,13.0)
+        v.col("keys",ui.Box { w:.Fixed(wide),h:.Fixed(tall),pad:ui.Insets.all(20.0),gap:12.0,style:card }) { mut v =>
+            v.key(.Escape,ui.Mods {},Msg.Ui(.CloseMenu))
+            words(mut v,"name","快捷键",13.0,ui.FACE_SEMIBOLD,INK)
+            v.row("columns",ui.Box { gap:32.0 }) { mut v =>
+                key_column(mut v,"one",one)
+                key_column(mut v,"two",two)
+            }
+        }
+    }
+}
+
+fn key_column(mut v:ui.View<Msg>,key:str,rows:Vec<(str,str)>) {
+    v.col(key,ui.Box { gap:4.0 }) { mut v =>
+        for i in 0..rows.len() {
+            let (name,keys) = rows[i]
+            v.row_ix(i,ui.Box { h:.Fixed(22.0),align:.Center }) { mut v =>
+                words_fill(mut v,"name",name,11.0,ui.FACE_REGULAR,INK)
+                words_hug(mut v,"keys",keys,11.0,ui.FACE_REGULAR,MUTED)
+            }
+        }
+    }
+}
+
+fn menus(mut v:ui.View<Msg>,s:State,w:f32,h:f32) {
+    let m = s.shell.it.menu
+    if m.is_empty() { return }
+    if m == "ask" { ask_menu(mut v,s,w,h) } else if m == "talks" { talks_panel(mut v,s) } else if m.starts_with("models-") { models_panel(mut v,s,m["models-".len()..m.len()].clone()) } else if looks_open(s) { looks_panel(mut v,s) } else if m == "keys" { keys_card(mut v) } else if m == "icons" { icon_menu(mut v,s) } else if m.starts_with("ink-") { ink_menu(mut v,s) } else { menu(mut v,s,w,h) }
+}

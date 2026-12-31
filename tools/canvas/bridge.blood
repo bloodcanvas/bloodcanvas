@@ -1,0 +1,145 @@
+// Compiled in a disposable copy of the app package so validators and the renderer
+// stay identical to the editor. This adapter has no I/O or transaction access.
+namespace app
+
+@derive(std.Json)
+struct CLIRequest {
+    op:str
+    body:str
+    frame:u64 = 0
+    nodes:Vec<u64> = []
+    candidate:str = ""
+    // Local design tools may inspect boards that are not linked from the start yet.
+    drafts:bool = false
+}
+
+@derive(std.Json)
+struct CLIScreen {
+    id:u64
+    name:str
+    w:i32
+    h:i32
+    paper:u64
+    visible:u64
+    nodes:Vec<Layer> = []
+}
+
+@derive(std.Json)
+struct CLIResponse {
+    frames:Vec<CLIScreen> = []
+    palette:Vec<str> = []
+    error:str = ""
+    message:str = ""
+    art:str = ""
+}
+
+fn cli_problem(code:str,detail:str) -> CLIResponse {
+    CLIResponse { error:code.clone(),message:detail.clone() }
+}
+
+fn cli_screen(q:CLIRequest,d:Board,id:u64) -> CLIScreen {
+    let page = CLIScreen { id,name:d.name.clone(),w:d.w,h:d.h,paper:d.paper,visible:0 }
+    for i in 0..d.layers.len() {
+        if !layer_visible(d,i) { continue }
+        if !q.nodes.is_empty() && !delivery_has(q.nodes,d.layers[i].id) { continue }
+        page.visible += 1
+        if q.op == "overview" { continue }
+        let node = d.layers[i].clone()
+        node.locked = !layer_editable(d,i)
+        node.image = ""
+        node.preview.clear()
+        if node.kind != "button" && node.kind != "text" { node.text = "" }
+        if node.action != "navigate" { node.target = 0 }
+        page.nodes.push(move node)
+    }
+    page
+}
+
+fn cli_svg(q:CLIRequest,d:Board) -> str {
+    if q.nodes.is_empty() { return svg(d) }
+    // Keep parent links to inherit opacity, but never render unrequested peers.
+    let subset = d.clone()
+    for i in 0..d.layers.len() {
+        if !delivery_has(q.nodes,d.layers[i].id) && d.layers[i].kind != "group" { subset.layers[i].hidden = true }
+    }
+    svg(subset)
+}
+
+fn cli_scope(q:CLIRequest,d:Board,p:Project) -> CLIResponse {
+    let state = State { doc:d.clone(),active:q.frame,project:p.project.clone(),revision:p.revision }
+    let mask = Selection {}
+    for i in 0..d.layers.len() {
+        if delivery_has(q.nodes,d.layers[i].id) { include_layer(mut mask,i) }
+    }
+    set_bits(mut state,mask)
+    let data = scope_json(state)
+    if data.is_empty() { return cli_problem("OUT_OF_SCOPE","选区内没有可改稿的对象") }
+    CLIResponse { art:move data }
+}
+
+fn cli_page(q:CLIRequest,d:Board,mut response:CLIResponse) -> str {
+    let projected = d.clone()
+    if !q.candidate.is_empty() {
+        let proposal = std.json.decode<ProposalData>(q.candidate) catch { _ => return "无法解析候选稿" }
+        for change in proposal.changes {
+            let at = current_node(d,change.node)
+            if at >= d.layers.len() || !delivery_has(q.nodes,change.node) { return "选区不匹配" }
+            set_proposed(mut projected.layers[at],change)
+        }
+        if !valid(projected) { return "候选画板无效" }
+    }
+    if q.op == "svg" { response.art = cli_svg(q,projected) }
+    else { response.frames.push(cli_screen(q,projected,q.frame)) }
+    ""
+}
+
+fn cli_render(q:CLIRequest) -> CLIResponse {
+    if q.op == "validate" {
+        let why = validate_proposal(q.body,q.candidate)
+        if !why.is_empty() { return cli_problem("INVALID_PROPOSAL",why) }
+        return CLIResponse {}
+    }
+    let p = std.json.decode<Project>(q.body) catch { _ => return cli_problem("INVALID_PROJECT","无法读取项目结构") }
+    if !valid_project(p) { return cli_problem("INVALID_PROJECT","项目校验失败，请检查版本、编号、父级、尺寸和图层边界") }
+    let s = State { project:p.project.clone(),title:p.title.clone(),revision:p.revision,start_id:p.start,active:p.start }
+    for f in p.frames {
+        if f.id == p.start { s.doc = f.board.clone() }
+        else { s.others.push(f.clone()) }
+    }
+    let plan = Delivery {}
+    if q.drafts { for f in p.frames { plan.pages.push(f.id) } }
+    else { plan = delivery_plan(s) }
+    if !plan.error.is_empty() { return cli_problem("BROKEN_LINK",plan.error) }
+    // The editor exports without a dead link. Whoever works with this tool can put it right.
+    if !plan.dead.is_empty() { return cli_problem("BROKEN_LINK",dead_words(plan)) }
+    if q.frame != 0 && !delivery_has(plan.pages,q.frame) { return cli_problem("OUT_OF_SCOPE","指定画板不在可交付范围内") }
+    if q.op == "html" { return CLIResponse { art:html(s) } }
+    let response = CLIResponse {}
+    for i in 0..16 { response.palette.push("#${hex(i)}") }
+    for id in plan.pages {
+        if q.frame != 0 && q.frame != id { continue }
+        for f in p.frames {
+            if f.id != id { continue }
+            if q.op == "scope" { return cli_scope(q,f.board,p) }
+            for node in q.nodes {
+                let at = current_node(f.board,node)
+                if at >= f.board.layers.len() || !layer_visible(f.board,at) {
+                    return cli_problem("OUT_OF_SCOPE","目标图层不可见或不存在")
+                }
+            }
+            if q.op == "svg" || !q.candidate.is_empty() {
+                let error = cli_page(q,f.board,mut response)
+                if !error.is_empty() { return cli_problem("INVALID_PROPOSAL",error) }
+                return response
+            }
+            response.frames.push(cli_screen(q,f.board,id))
+            break
+        }
+    }
+    response
+}
+
+pub fn canvas_cli(request:str) -> str {
+    let q = std.json.decode<CLIRequest>(request) catch { _ => return "{}" }
+    std.json.encode<CLIResponse>(cli_render(q))
+}

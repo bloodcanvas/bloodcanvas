@@ -1,0 +1,163 @@
+namespace app.tests
+
+fn delivery_sample() -> app.State {
+    let source = app.Board { paper:0,name:"流程首页",w:390,h:844,layers:[
+        app.Layer { id:1,kind:"button",text:"继续",x:20,y:720,w:350,h:52,radius:14,ink:3,action:"navigate",target:2 },
+        app.Layer { id:2,kind:"group",x:0,y:0,w:300,h:200,ink:0,hidden:true },
+        app.Layer { id:3,kind:"text",text:"私密子层",parent:2,x:12,y:12,w:264,h:18,ink:1,action:"navigate",target:3 }
+    ],next_id:4 }
+    let linked = app.Board { paper:1,name:"结果",layers:[
+        app.Layer { id:1,kind:"text",text:"确认报名",x:20,y:80,w:240,h:30,ink:0,action:"back" }
+    ],next_id:2 }
+    app.State { doc:linked.clone(),active:2,project:"night-run",revision:17,start_id:1,brief:"私密需求",others:[
+        app.Frame { id:1,x:0,y:0,board:move source },
+        app.Frame { id:3,x:0,y:0,board:app.Board { name:"未连接草稿",paper:1,layers:[] } }
+    ] }
+}
+
+test "delivery only includes reachable visible artwork and offline review tools" {
+    let s = delivery_sample()
+    assert app.delivery_error(s).is_empty()
+    let h = app.html(s)
+    assert h.starts_with("<!doctype html>") && h.contains("确认报名") && h.contains("继续")
+    assert !h.contains("私密子层") && !h.contains("未连接草稿") && !h.contains("私密需求")
+    assert h.contains("night-run") && h.contains("data-revision=\"17\"") && h.contains("导出批注")
+    assert h.contains("Content-Security-Policy") && !h.contains("fetch(")
+}
+
+test "delivery rejects missing start, and duplicate identifiers, and names dangling visible targets" {
+    let s = delivery_sample()
+    s.start_id = 4
+    assert app.html(s).is_empty() && !app.delivery_error(s).is_empty()
+    s.start_id = 1
+    s.others[1].id = 2
+    assert app.html(s).is_empty()
+    s.others[1].id = 3
+    s.others[0].board.layers[0].target = 55
+    // Without the link the two pages are two designs, so the one with the button is looked at.
+    app.activate(mut s,1)
+    assert !app.html(s).is_empty() && !app.html(s).contains("s55") && app.dead_links(s).contains("流程首页「继续」")
+    s.doc.layers[0].target = 2
+    s.doc.layers[2].id = 1
+    assert app.html(s).is_empty()
+}
+
+test "delivery escapes all public strings and refuses malformed image URLs and actions" {
+    let s = delivery_sample()
+    s.doc.name = "</title><script>foo()</script>"
+    s.doc.layers[0].text = "</script><img src=x>"
+    s.project = "\" onload=\"bad()"
+    let h = app.html(s)
+    assert h.contains("&lt;/script&gt;") && !h.contains("<script>foo")
+    // Quotes may stand in the data block, where only "<" could end it.
+    assert !h.replace(handoff_raw(h),"").contains("\" onload=")
+    s.doc.layers[0].action = "javascript:alert(1)"
+    assert app.html(s).is_empty()
+    s.doc.layers[0].action = ""
+    s.doc.layers[0].kind = "image"
+    s.doc.layers[0].image = "data:image/png;base64,abc\" onerror=\"bad"
+    assert app.html(s).is_empty()
+}
+
+test "delivery follows navigation cycles once and excludes hidden interactions" {
+    let s = delivery_sample()
+    s.doc.layers[0].action = "navigate"
+    s.doc.layers[0].target = 1
+    assert app.html(s).split("data-node=\"s2/n1\"").len() == 2
+    s.doc.layers[0].target = 99
+    s.doc.layers[0].hidden = true
+    assert !app.html(s).is_empty()
+}
+
+test "delivery respects opacity and excludes private annotations and stale link metadata" {
+    let s = delivery_sample()
+    s.notes.push(app.Sticky { text:"工作区便签" })
+    s.comments.push(app.Comment { id:"old",frame:2,node:1,x:4,y:5,text:"历史评审" })
+    s.doc.layers[0].target = 99988
+    let file = app.html(s)
+    assert !file.contains("工作区便签") && !file.contains("历史评审") && !file.contains("99988")
+    s.others[0].board.layers[0].opacity = 0
+    assert app.reachable(s,1) && !app.reachable(s,2) && !app.reachable(s,3)
+    assert !app.html(s).contains("确认报名")
+}
+
+test "delivery rejects empty image payloads masquerading as PNG" {
+    let s = delivery_sample()
+    s.doc.layers[0].kind = "image"
+    s.doc.layers[0].image = "data:image/png;base64,iVBORw0KGgo="
+    assert !app.delivery_error(s).is_empty()
+}
+
+test "delivery respects parent opacity of visible descendants" {
+    let s = delivery_sample()
+    s.others[0].board.layers[1].hidden = false
+    s.others[0].board.layers[1].opacity = 50
+    s.others[0].board.layers[2].opacity = 50
+    assert app.html(s).contains("opacity:0.25;")
+}
+
+
+// A coding assistant reads the layers line by line and cuts long lines. What is the same everywhere stands once in the style sheet.
+test "a layer's line says only what differs from the usual" {
+    let s = delivery_sample()
+    s.doc.layers.push(app.Layer { id:2,kind:"text",x:1,y:2,w:90,h:20,ink:0,text:"甲" })
+    s.doc.layers.push(app.Layer { id:3,kind:"text",x:1,y:30,w:90,h:14,ink:0,weight:500,align:"right",opacity:50,text:"乙" })
+    s.doc.layers.push(app.Layer { id:4,kind:"rect",x:1,y:60,w:9,h:9,ink:0 })
+    let page = app.html(s)
+    assert page.contains("class=\"item text\" style=\"left:1px;top:2px;width:90px;height:24px;color:#171822;font-size:20px;font-weight:700;\">甲</p>")
+    assert page.contains("class=\"item text\" style=\"left:1px;top:30px;width:90px;height:16.8px;opacity:0.5;color:#171822;font-size:14px;font-weight:500;text-align:right;\">乙</p>")
+    assert page.contains("class=\"item rect\" style=\"left:1px;top:60px;width:9px;height:9px;background:#171822;\"></div>")
+    assert page.contains(".text,.button{font-family:system-ui,-apple-system,") && page.contains(".text{line-height:1.2;")
+}
+
+test "delivery uses real controls and text elements" {
+    let s = delivery_sample()
+    s.doc.layers.push(app.Layer { id:2,kind:"rect",x:0,y:0,w:9,h:9,ink:0,action:"reset" })
+    s.doc.layers.push(app.Layer { id:3,kind:"text",text:"说明",x:20,y:200,w:90,h:20,ink:0 })
+    let file = app.html(s)
+    assert file.contains("<button type=\"button\" data-node=\"s1/n1\"") && file.contains(">继续</button>")
+    assert file.contains("aria-label=\"交互区域 2\"") && file.contains(">说明</p>")
+    assert file.contains("<h1 id=\"name\"") && !file.contains("role=\"button\"")
+}
+
+test "letters that hang below the line are not cut off" {
+    let file = app.html(delivery_sample())
+    assert file.contains("overflow:hidden") && file.contains("\n.text{box-sizing:content-box;padding-bottom:.25em}")
+}
+
+test "delivery policy allows exactly its own player script" {
+    let file = app.html(delivery_sample())
+    let script = file.split("<script>")[1].split("</script>")[0].clone()
+    let digest = base64(std.crypto.sha256(script))
+    assert file.contains("script-src 'sha256-${digest}'")
+}
+
+fn base64(data:[u8]) -> str {
+    let out = std.bytes.Bytes.zeroed(std.enc.base64_encoded_len(data.len,.Standard))
+    let n = std.enc.base64_encode_into(data,.Standard,mut out)
+    out.to_str() catch { _ => "" }
+}
+
+test "the page carries the project's name, and a file name made of it" {
+    let s = delivery_sample()
+    let page = app.html(s)
+    // Without a name of its own the plain words stay, and the computer picks its plain file name.
+    assert page.contains("<title>Blood Canvas · 离线原型</title>") && page.contains("<html lang=\"zh-CN\"><head>")
+    assert page.contains("\"name\":\"night-run\"")
+    s.title = "登录/注册 <b> \"A&B\""
+    page = app.html(s)
+    assert page.contains("<title>登录/注册 &lt;b&gt; &quot;A&amp;B&quot;</title>") && !page.contains("离线原型</title>")
+    assert page.contains("<html lang=\"zh-CN\" data-file=\"登录-注册 -b- -A-B-.html\"><head>")
+    assert handoff_raw(page).contains("\"id\":\"night-run\",\"name\":\"登录/注册 ")
+}
+
+test "a file can always have the name made of the project's" {
+    assert app.file_name("城市夜跑报名") == "城市夜跑报名.html"
+    assert app.file_name("a/b\\c:d*e?f\"g<h>i|j&k'l\tm") == "a-b-c-d-e-f-g-h-i-j-k-l m.html"
+    assert app.file_name(" ..隐藏. ") == "隐藏.html" && app.file_name("v1.2") == "v1.2.html"
+    for nothing in [""," ","..","///"] { assert app.file_name(nothing).is_empty() }
+    let long = ""
+    for _ in 0..100 { long.push("长") }
+    let name = app.file_name(long)
+    assert name.ends_with(".html") && name.len() <= 255 && name.starts_with("长长")
+}

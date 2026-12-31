@@ -1,0 +1,53 @@
+erDiagram
+  用户 ||--o{ 订单 : 下单
+  用户 ||--o{ 收货地址 : 拥有
+  订单 ||--|{ 订单明细 : 包含
+  商品 ||--o{ 订单明细 : 被购买
+  商品 }o--|| 分类 : 属于
+  订单 ||--o| 支付单 : 对应
+  订单 }o--|| 收货地址 : 寄往
+  订单 ||--o{ 物流 : 发货
+  用户 {
+    bigint id PK
+    varchar(20) phone UK "手机号"
+    varchar(64) nickname
+    timestamp created_at
+  }
+  订单 {
+    bigint id PK
+    bigint user_id FK
+    bigint address_id FK
+    decimal total "应付金额"
+    tinyint status "0 待支付 1 已支付"
+  }
+  订单明细 {
+    bigint id PK
+    bigint order_id FK
+    bigint product_id FK
+    int quantity
+    decimal price "下单时单价"
+  }
+  商品 {
+    bigint id PK
+    bigint category_id FK
+    varchar(128) title
+    decimal price
+    int stock
+  }
+  分类 {
+    int id PK
+    varchar(32) name
+  }
+  支付单 {
+    bigint id PK
+    varchar(64) trade_no UK
+    tinyint channel "微信 / 支付宝"
+  }
+  收货地址 {
+    bigint id PK
+    varchar(255) detail
+  }
+  物流 {
+    bigint id PK
+    varchar(32) carrier
+  }

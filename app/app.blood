@@ -1,0 +1,318 @@
+namespace app
+
+@derive(std.Json)
+pub struct State {
+    pub editing:fast.Live<bool> = fast.Live.new()
+    pub pending_edits:fast.Live<Vec<Proposal>> = fast.Live.new()
+    pub applied_ids:Vec<str> = []
+    pub exported_scope:fast.Live<str> = fast.Live.new()
+    pub reserve:u64 = 1
+    pub plan:fast.Live<Vec<PlannedPage>> = fast.Live.new()
+    pub plan_web:fast.Live<bool> = fast.Live.new()
+    pub plan_start:fast.Live<u64> = fast.Live.new()
+    pub plan_id:fast.Live<str> = fast.Live.new()
+    pub plan_wait:fast.Live<bool> = fast.Live.new()
+    pub width_input:fast.Live<str> = fast.Live.new()
+    pub height_input:fast.Live<str> = fast.Live.new()
+    pub file_host:fast.Live<bool> = fast.Live.new()
+    pub wire:fast.Live<Vec<ui.DragEvent>> = fast.Live.new()
+    pub confirm_remove:fast.Live<bool> = fast.Live.new()
+    pub serial:fast.Live<u64> = fast.Live.new()
+    pub jobs:fast.Live<Vec<Candidate>> = fast.Live.new()
+    pub changes:fast.Live<Vec<Patch>> = fast.Live.new()
+    pub compare:fast.Live<bool> = fast.Live.new()
+    pub project:str = "local"
+    pub revision:u64 = 0
+    pub start_id:u64 = 1
+    pub comments:Vec<Comment> = []
+    pub extra:fast.Live<Vec<u64>> = fast.Live.new()
+    pub play:fast.Live<u64> = fast.Live.new()
+    pub path:fast.Live<Vec<u64>> = fast.Live.new()
+    pub tour:fast.Live<Tour> = fast.Live.new()
+    pub tab:fast.Live<str> = fast.Live.new()
+    pub import_kind:fast.Live<str> = fast.Live.new()
+    pub doc: Board = Board { paper:1,layers:[] }
+    pub pick: u64 = 2
+    pub brief: str = "ORBIT"
+    pub notes:Vec<Sticky> = []
+    pub sticky:fast.Live<u64> = fast.Live.new()
+    pub board_scroll:fast.Scroll = fast.Scroll {}
+    pub active:u64 = 1
+    pub next_id:u64 = 2
+    pub others:Vec<Frame> = []
+    pub bx:i32 = 0
+    pub by:i32 = 0
+    pub cx:f32 = 240.0
+    pub cy:f32 = 300.0
+    pub zoom:i32 = 100
+    pub snap:bool = true
+    pub mask:fast.Live<u64> = fast.Live.new()
+    pub panel:fast.Live<str> = fast.Live.new()
+    pub tool:fast.Live<str> = fast.Live.new()
+    pub space:fast.Live<bool> = fast.Live.new()
+    pub gesture:fast.Live<Vec<Gesture>> = fast.Live.new()
+    pub touch:fast.Live<Touch> = fast.Live.new()
+    pub past: fast.Live<Vec<Step>> = fast.Live.new()
+    pub future: fast.Live<Vec<Step>> = fast.Live.new()
+    pub attic: fast.Live<Attic> = fast.Live.new()
+    pub draft: fast.Live<Vec<Board>> = fast.Live.new()
+    pub busy: fast.Live<bool> = fast.Live.new()
+    pub note: fast.Live<str> = fast.Live.new()
+    pub link:fast.Live<Link> = fast.Live.new()
+    pub inbox_home:str = ""
+    pub inbox_at:u64 = 0
+    pub inbox_done:Vec<u64> = []
+    pub outbox:Vec<Outcome> = []
+    pub inbox_from:Vec<Origin> = []
+    pub inbox_else:Vec<Place> = []
+    // The conversation as it was, for the next start.
+    pub said:Vec<ChatMessage> = []
+    pub ended:Vec<Run> = []
+    pub landed:Vec<Landed> = []
+    // What was offered to do next, see next_row.
+    pub offers:Vec<str> = []
+    // The conversation with every step, or each run as one line.
+    pub detail:bool = false
+    // What stands in the box, or in line behind what is drawn, for the next start.
+    pub words:str = ""
+    // The list of designs: 0 as it suits, 1 open, 2 closed.
+    pub shelf:u64 = 0
+    pub shell:fast.Live<Shell> = fast.Live.new()
+    pub title:str = ""
+    pub side:f32 = 340.0
+    // The panes at the right: how wide, and the share of the first where there are several.
+    pub right:f32 = 264.0
+    pub split:f32 = 0.45
+    pub me:str = ""
+    pub log:Vec<Entry> = []
+    pub log_seq:u64 = 0
+    pub log_zone:i32 = 0
+    pub versions:Vec<Version> = []
+    pub boards:Vec<Board> = []
+    pub log_view:fast.Live<LogView> = fast.Live.new()
+    // The models the person chose, none for the bridge's own choice, and whether several draw the same.
+    pub with:Vec<With> = []
+    // The level the person chose last, also while a model is chosen that lacks it.
+    pub with_level:str = ""
+    // The assistants that were ready here once, so that one whose sign-in ended is not taken for a new one.
+    // The service the kept key is for. The key itself is never here, see key.blood.
+    pub key_service:str = ""
+    pub signed:Vec<str> = []
+    pub versus:bool = false
+    // Who drew which design stays hidden until one is taken, see rivals.blood.
+    pub blind:bool = false
+    // Whether finished pages are looked at and put right, see recheck.blood.
+    pub checks:bool = false
+    // The style asked for, see looks.blood. Empty leaves it to the assistant.
+    pub style:str = ""
+    // The open conversation, empty for a new one, and the pages assistants made.
+    pub talk:str = ""
+    pub made:Vec<Made> = []
+    pub team:Team = Team {}
+    pub team_view:fast.Live<TeamView> = fast.Live.new()
+    // Goes on with every message that can bring new words, see whole.blood.
+    pub turn:fast.Live<u64> = fast.Live.new()
+}
+
+pub enum Msg {
+    Device(fast.Answer), Generate, Brief(str), Compose(u64), Accept, Cancel, Copy, Export, Paste, Prompt
+    Select(u64), Drag(ui.DragEvent), Add(str), Delete, Duplicate, Raise, Lower, Undo, Redo
+    ScopeAt(u64), ExportScope, ReviewProposal(str), ToggleChange(u64), AcceptChanges, RejectChanges
+    Plan(bool), PlanEdit(u64,str,str), PlanMove(u64,i32), PlanAdd, PlanDelete(u64), PlanStart(u64), PlanCancel, PlanConfirm, PlanLocal
+    Blank(i32,i32), CanvasSize(i32,i32), Style(str,i32), Widget(str), Dimension(bool,str), SetSize, ToggleRemove
+    Nudge(i32,i32), Layout(str,i32), Leaf(u64), Hotspot(i32,i32), Identity(u64,bool), Wire(ui.DragEvent)
+    Sample(bool), Design(bool), Retry(u64), Adopt(u64), StopModels, Compare(bool), Refine, ApplyPatch, DropPatch
+    OpenFile(str), ProjectCopy, LoadProject(str), Reviews(str), Locate(u64), Resolve(u64), Import(str), Publish
+    Reset, Play(u64), Present, Back, Follow(u64), Link(str,u64), StartHere, Tab(str), Rename(str)
+    Panel(str), ScrollBoards(fast.Scroll), Sticky, WriteNote(str), NoteColor(u64), FitSelection(f32,f32)
+    Zoom(i32,f32,f32), Pan(f32,f32), Fit(f32,f32,bool), Tool(str), Snap, Space(bool)
+    NewBoard(bool), RemoveBoard, Focus(u64), Pointer(ui.DragEvent,bool,bool,bool), All
+    Paint(u64), Paper(u64), Edit(str), Size(i32,i32)
+    Canvas(ui.InputEvent,ui.Id), Write(str), WriteEnd(ui.Id)
+    BridgeTick(u64), Reconnect, Say(str), SendChat, ScrollChat(f64,bool)
+    SeeItem(u64), TakeItem(u64), DropItem(u64), CloseItem
+    Ui(Act), Log(LogAct), Tour(Move)
+}
+
+pub fn State.new() -> State {
+    let d = compose("ORBIT",0)
+    identify(mut d)
+    State { doc:move d }
+}
+pub fn begin(mut s: State, start: fast.Start, mut fx: fast.Fx<Msg>) {
+    for a in start.args {
+        if a == "--canvas-files" { s.file_host.it = true }
+        if a == "--canvas-server" { s.link.it.own = true }
+        if a.starts_with("--canvas-bridge=") { s.link.it.port = std.num.parse_u64(a["--canvas-bridge=".len()..a.len()]) ?? 0 }
+    }
+    if !start.restored {
+        set_empty(mut s)
+        s.brief = "城市夜跑报名，深色背景，主按钮醒目"
+    }
+    s.log_view.it.untimed = s.log_seq
+    s.zoom = bound(s.zoom,1,800)
+    if !valid(s.doc) { s.doc = compose("ORBIT",0) }
+    identify(mut s.doc)
+    for i in 0..s.others.len() { identify(mut s.others[i].board) }
+    s.link.it.messages = s.said.clone()
+    s.link.it.runs = s.ended.clone()
+    recall_taken(mut s)
+    s.shell.it.next = s.offers.clone()
+    s.link.it.text = short_text(s.words)
+    compose_log(mut s)
+    ask_state(mut s,mut fx)
+}
+pub fn look(s: State, e: fast.Env) -> fast.Env { fast.Env { theme:.Light,..e } }
+
+fn bound(x:i32, low:i32, high:i32) -> i32 { if x < low { low } else if x > high { high } else { x } }
+
+pub fn on(mut s: State, move msg: Msg, mut fx: fast.Fx<Msg>) {
+    take_message(mut s,move msg,mut fx)
+    keep_words(mut s)
+    if s.offers != s.shell.it.next { s.offers = s.shell.it.next.clone() }
+}
+
+fn take_message(mut s: State, move msg: Msg, mut fx: fast.Fx<Msg>) {
+    if shape_answer(msg) { return }
+    count_turn(mut s,msg)
+    if time_answer(mut s,msg) { return }
+    // Where the keyboard goes ends nothing and says nothing.
+    if msg is .Ui(.Writing(on)) { writes(mut s,on); return }
+    let rev = s.revision
+    let menu = s.shell.it.menu.clone()
+    let done = shell_before(mut s,msg)
+    // Before the message itself, which may know a better place.
+    if to_canvas(s,msg,menu) { fx.ui.focus(page_id()) }
+    if moves_view(msg) { view_moves(mut s,mut fx) }
+    log_change(mut s,rev,Who { name:s.me.clone() },"",mut fx)
+    if done { tidy_history(mut s); return }
+    let kind = shell_kind(msg)
+    let by = author(s,msg)
+    let word = log_word(mut s,msg)
+    let now = s.revision
+    let hand = !by_itself(msg)
+    let taken = if msg is .TakeItem(seq) { seq } else { 0 }
+    let undone = msg is .Undo
+    perform(mut s,move msg,mut fx)
+    // Whoever picks or changes something looks at that, so what is drawn next leaves the view alone.
+    if kind == 1 || kind == 3 || (hand && s.revision != now) { s.link.it.follow = false }
+    review_goes_on(mut s,taken,undone,mut fx)
+    log_change(mut s,now,move by,word,mut fx)
+    shell_after(mut s,kind,mut fx)
+    tidy_history(mut s)
+}
+
+fn perform(mut s: State, move msg: Msg, mut fx: fast.Fx<Msg>) {
+    if bridge_action(mut s,msg,mut fx) { return }
+    if !(msg is .Edit(_)) { s.editing.it = false }
+    if msg is .Ui(a) {
+        if !occupied(s) { s.note.it = ""; ui_action(mut s,a,mut fx) }
+        return
+    }
+    if msg is .Log(a) {
+        if occupied(s) { s.note.it = "请先结束当前操作" } else { s.note.it = ""; log_action(mut s,a,mut fx) }
+        return
+    }
+    if planner_action(mut s,msg,mut fx) { return }
+    if model_answer(mut s,msg) { return }
+    if s.busy.it { await_design(mut s,msg); return }
+    // Letting go of a press that began nothing leaves what was said about it.
+    if !(msg is .Canvas(e,_) && s.gesture.it.is_empty() && !(e.kind is .Down { .. })) { s.note.it = "" }
+    if !s.draft.it.is_empty() { settle_draft(mut s,msg); return }
+    if !(msg is .ToggleRemove) { s.confirm_remove.it = false }
+    if !s.gesture.it.is_empty() {
+        match msg { .Canvas(_,_) | .Pointer(_,_,_,_) | .Drag(_) | .Space(_) => {}, _ => return }
+    }
+    if !s.wire.it.is_empty() && !(msg is .Wire(_)) { return }
+    if msg is .Add(_) || msg is .Duplicate || msg is .Widget(_) || msg is .Layout(_,_) {
+        s.doc.next_id = std.num.max(s.reserve,s.doc.next_id)
+    }
+    if handle_project(mut s,msg,mut fx) { return }
+    if msg is .Wire(ev) { wire(mut s,ev); return }
+    if msg is .ScopeAt(t) {
+        name_project(mut s,t)
+        let _ = proposal_action(mut s,Msg.ExportScope,mut fx)
+        return
+    }
+    if proposal_action(mut s,msg,mut fx) { return }
+    if model_action(mut s,msg,mut fx) { return }
+    if edit_action(mut s,msg) { return }
+    if s.sticky.it != 0 && (msg is .Delete || msg is .WriteNote(_) || msg is .NoteColor(_)) {
+        edit_note(mut s,msg)
+        return
+    }
+    match move msg {
+        .Panel(name) => s.panel.it = move name
+        .ScrollBoards(at) => s.board_scroll = at
+        .Sticky => { add_note(mut s); s.panel.it = ""; s.tab.it = "" }
+        .FitSelection(w,h) => fit_selection(mut s,w,h)
+        .Select(j) => {
+            if s.tool.it == "multi" { toggle(mut s,j) } else { choose(mut s,j) }
+        }
+        .All => select_all(mut s)
+        .Drag(ev) => drag(mut s,ev,Keys {})
+        .Pointer(ev,add,pan,opt) => drag(mut s,ev,Keys { add,pan,free:opt })
+        .Canvas(e,at) => on_canvas(mut s,e,at,mut fx)
+        .Write(t) => type_words(mut s,t)
+        .WriteEnd(at) => stop_typing(mut s,at,mut fx)
+        .Duplicate => duplicate(mut s)
+        .Space(down) => {
+            s.space.it = down
+            if s.gesture.it.is_empty() { wear(mut s,if down { "hand" } else { "" },mut fx) }
+        }
+        .Tool(t) => {
+            if t == "rect" || t == "ellipse" { s.panel.it = ""; s.note.it = "在画板内拖绘，Esc 退出" }
+            if t == "text" { s.panel.it = ""; s.note.it = "点在画板里开始打字，Esc 退出" }
+            s.tool.it = move t
+        }
+        .Snap => s.snap = !s.snap
+        .Zoom(z,x,y) => zoom(mut s,z,x,y)
+        .Pan(x,y) => { s.cx += x*100.0/s.zoom.to_f32(); s.cy += y*100.0/s.zoom.to_f32() }
+        .Fit(w,h,all) => fit(mut s,w,h,all)
+        .Focus(id) => { s.panel.it = ""; s.sticky.it = 0; activate(mut s,id); if place_shown(s) { frame_change(mut s) } else { center(mut s) } }
+        .NewBoard(copy) => { new_board(mut s,copy); s.panel.it = "" }
+        .RemoveBoard => {
+            if s.others.is_empty() { s.note.it = "至少保留一个画板"; return }
+            let old = checkpoint(s)
+            let removing = s.active
+            drop_board(mut s,0)
+            if s.start_id == removing { s.start_id = s.active }
+            record(mut s,move old)
+            center(mut s)
+        }
+        .Brief(t) => s.brief = move t
+        .Generate => {
+            if s.brief.trim().is_empty() || s.brief.len() > MOST_BRIEF { s.note.it = "请输入简短的设计需求"; return }
+            s.busy.it = true
+            fx.http(design_call(s.brief))
+        }
+        .Compose(k) => {
+            if s.brief.trim().is_empty() || s.brief.len() > 24 || s.brief.contains("\n") || s.brief.contains("\r") { s.note.it = "标题请用 1–24 字节"; return }
+            let d = compose(s.brief,k)
+            if valid(d) { s.draft.it.push(move d) } else { s.note.it = "请用单行标题" }
+        }
+        .Undo => step_history(mut s,false)
+        .Redo => step_history(mut s,true)
+        .Copy => save_as(mut s,mut fx,"board",std.json.encode<Board>(s.doc))
+        .Prompt => {
+            fx.clip("根据需求「${s.brief}」重新设计海报。先构思视觉理念，再只输出一个 JSON，沿用所附结构。画布 480×600，坐标从左上起，最多 256 层，底层在前，整数尺寸且不越界。kind 为 rect、circle (w=h)、text (h 是字号 8–160，text 为单行文字)。paper 和 ink 是色号 0–7 对应 171822 fffcf2 354bff d4ff42 ff5935 ffb5ca 00775f 88dfff。当前画板 ${std.json.encode<Board>(s.doc)}")
+            s.note.it = "已复制需求和画板，发给 AI"
+        }
+        .Export => save_as(mut s,mut fx,"svg",svg(s.doc))
+        .Paste => { s.import_kind.it = ""; fx.paste() }
+        .Device(.Pasted { text }) => {
+            s.note.it = "画板 JSON 无效"
+            if text.len() > MOST_BODY { return }
+            let d = std.json.decode<Board>(text) catch { _ => return }
+            if valid(d) { s.draft.it.push(move d); s.note.it = "" }
+        }
+        .Device(.No { .. }) => s.note.it = "无法读取剪贴板"
+        .Add(k) => add_layer(mut s,k,mut fx)
+        .Paper(c) => {
+            let before = s.doc.clone()
+            remember(mut s,move before)
+            s.doc.paper = c
+        }
+        other => edit_layer(mut s,move other)
+    }
+}

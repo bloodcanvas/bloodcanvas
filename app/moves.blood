@@ -1,0 +1,237 @@
+namespace app
+
+// The everyday moves with several things at once: even gaps, tidying up, one step up or down, boards moved together.
+
+// The keys of a chord on the canvas, as Figma has them. The system sends the letter without what Option makes of it.
+fn chord(s:State,ch:u32,m:ui.Mods) -> Option<Msg> {
+    if m.cmd && !m.opt && !m.ctrl {
+        if ch == 61 || ch == 43 { return .Some(Msg.Zoom(step_zoom(s.zoom,true),0.0,0.0)) }
+        if ch == 45 { return .Some(Msg.Zoom(step_zoom(s.zoom,false),0.0,0.0)) }
+        if count(s) > 0 && !m.shift && ch == 93 { return .Some(Msg.Layout("forward",0)) }
+        if count(s) > 0 && !m.shift && ch == 91 { return .Some(Msg.Layout("backward",0)) }
+        return .None
+    }
+    if !m.opt || m.cmd || m.shift || count(s) == 0 { return .None }
+    let op = if m.ctrl {
+        match ch { 104 => "distribute-x", 118 => "distribute-y", 116 => "tidy", _ => "" }
+    } else {
+        match ch { 97 => "left", 104 => "center", 100 => "right", 119 => "top", 118 => "middle", 115 => "bottom", _ => "" }
+    }
+    if op.is_empty() { .None } else { .Some(Msg.Layout(op,0)) }
+}
+
+// 1 to 9 are tenths of the opacity and 0 is all of it. An open menu takes them for its rows.
+fn opacity_key(s:State,text:str) -> Option<Msg> {
+    if count(s) == 0 || !s.shell.it.menu.is_empty() || text.len() != 1 || text.byte(0) < 48 || text.byte(0) > 57 { return .None }
+    let n = (text.byte(0)-48).to_i32()
+    .Some(Msg.Ui(.Put("opacity",if n == 0 { 100 } else { n*10 })))
+}
+
+// ---- tidying up ----
+
+fn middle_of(move all:Vec<i32>) -> i32 {
+    if all.is_empty() { return 0 }
+    all.sort()
+    std.num.max(0,all[all.len()/2])
+}
+
+// Rows of layers from top to bottom, each from left to right. Two are in one row when half of the lower one is beside the other.
+fn in_rows(d:Board,ids:Vec<u64>) -> Vec<Vec<u64>> {
+    let all = ids.clone()
+    sort_axis(d,mut all,false)
+    let rows:Vec<Vec<u64>> = []
+    for i in all {
+        let l = d.layers[i]
+        let n = rows.len()
+        if n > 0 {
+            let f = d.layers[rows[n-1][0]]
+            let shared = std.num.min(f.y+f.h,l.y+l.h)-std.num.max(f.y,l.y)
+            if 2*shared >= std.num.min(f.h,l.h) { rows[n-1].push(i); continue }
+        }
+        rows.push([i])
+    }
+    for k in 0..rows.len() {
+        let row = rows[k].clone()
+        sort_axis(d,mut row,true)
+        rows[k] = move row
+    }
+    rows
+}
+
+fn tidy_up(mut d:Board,ids:Vec<u64>) -> bool {
+    if ids.len() < 2 { return false }
+    let rows = in_rows(d,ids)
+    let across:Vec<i32> = []
+    let down:Vec<i32> = []
+    let most:u64 = 0
+    let left = d.w
+    for k in 0..rows.len() {
+        most = std.num.max(most,rows[k].len())
+        left = std.num.min(left,d.layers[rows[k][0]].x)
+        for j in 1..rows[k].len() { let a = d.layers[rows[k][j-1]]; across.push(d.layers[rows[k][j]].x-a.x-a.w) }
+        if k > 0 {
+            let end:i32 = 0
+            for i in rows[k-1] { end = std.num.max(end,d.layers[i].y+d.layers[i].h) }
+            let start = d.h
+            for i in rows[k] { start = std.num.min(start,d.layers[i].y) }
+            down.push(start-end)
+        }
+    }
+    let gx = middle_of(move across)
+    let gy = middle_of(move down)
+    // In a grid the columns are as wide as their widest part.
+    let wide:Vec<i32> = []
+    for c in 0..most {
+        let w:i32 = 0
+        if rows.len() > 1 { for r in rows { if c < r.len() { w = std.num.max(w,d.layers[r[c]].w) } } }
+        wide.push(w)
+    }
+    let y = d.layers[rows[0][0]].y
+    for i in rows[0] { y = std.num.min(y,d.layers[i].y) }
+    for r in rows {
+        let high:i32 = 0
+        for i in r { high = std.num.max(high,d.layers[i].h) }
+        let x = left
+        for c in 0..r.len() {
+            let i = r[c]
+            let w = d.layers[i].w
+            // One row lines up along its middle, a grid along its upper edges.
+            shift_tree(mut d,i,x,if rows.len() == 1 { y+(high-d.layers[i].h)/2 } else { y })
+            x += std.num.max(w,wide[c])+gx
+        }
+        y += high+gy
+    }
+    true
+}
+
+// ---- one step up or down ----
+
+// Past the next layer in the same group that crosses the selection, or simply the next one.
+fn step_order(mut d:Board,ids:Vec<u64>,up:bool) -> Selection {
+    let roots = Selection {}
+    for i in ids { include_layer(mut roots,i) }
+    let m = descendants(d,roots)
+    let n = d.layers.len()
+    let edge = if up { ids[ids.len()-1] } else { ids[0] }
+    let parent = d.layers[edge].parent
+    let to:u64 = 256
+    let next:u64 = 256
+    for k in 0..n {
+        let j = if up { k } else { n-1-k }
+        if (up && j <= edge) || (!up && j >= edge) || contains_layer(m,j) || d.layers[j].parent != parent { continue }
+        if next == 256 { next = j }
+        if spans(d.layers[j],d.layers[edge]) { to = j; break }
+    }
+    if to == 256 { to = next }
+    if to == 256 { return roots }
+    // What belongs to a group stays with it.
+    let one = Selection {}
+    include_layer(mut one,to)
+    let family = descendants(d,one)
+    let first = to
+    let last = to
+    for j in 0..n { if contains_layer(family,j) { first = std.num.min(first,j); last = std.num.max(last,j) } }
+    let out:Vec<Layer> = []
+    let now = Selection {}
+    for j in 0..n+1 {
+        if (up && j == last+1) || (!up && j == first) {
+            for i in 0..n { if contains_layer(m,i) { if contains_layer(roots,i) { include_layer(mut now,out.len()) }; out.push(d.layers[i].clone()) } }
+        }
+        if j < n && !contains_layer(m,j) { out.push(d.layers[j].clone()) }
+    }
+    d.layers = move out
+    now
+}
+
+// ---- even gaps while dragging ----
+
+// Where the moved box would leave the same gap as its neighbours do. `at` and `size` lie along the axis.
+fn even_gap(s:State,m:Selection,a:Bounds,upright:bool,mut best:Magnet) -> Vec<Guide> {
+    let out:Vec<Guide> = []
+    let low = if upright { a.y } else { a.x }
+    let high = if upright { a.b } else { a.r }
+    let size = high-low
+    let side = if upright { (a.x,a.r) } else { (a.y,a.b) }
+    // Start and end of everything beside the box, in order.
+    let row:Vec<(i32,i32)> = []
+    for i in 0..s.doc.layers.len() {
+        let t = snap_target(s,m,i) ?? continue
+        let (p,q) = if upright { (t.x,t.r) } else { (t.y,t.b) }
+        if q <= side.0 || p >= side.1 { continue }
+        let one = if upright { (t.y,t.b) } else { (t.x,t.r) }
+        // What the box lies in is no neighbour.
+        if one.0 <= low && one.1 >= high { continue }
+        row.push(one)
+    }
+    row.sort()
+    let extent = if upright { s.doc.h } else { s.doc.w }
+    let line = nearest((side.0+side.1).to_f32()*0.5)
+    let gaps:Vec<(i32,i32)> = []
+    for k in 0..row.len() {
+        let (p,q) = row[k]
+        let tries:Vec<(i32,(i32,i32),i32)> = []
+        if k+1 < row.len() && row[k+1].0-q > size { let free = row[k+1].0-q-size; if free%2 == 0 { tries.push((q+free/2,(row[k+1].0-free/2,row[k+1].0),free/2)) } }
+        if k > 0 && p > row[k-1].1 { let g = p-row[k-1].1; tries.push((q+g,(row[k-1].1,p),g)) }
+        if k+1 < row.len() && row[k+1].0 > q { let g = row[k+1].0-q; tries.push((p-g-size,(q,row[k+1].0),g)) }
+        for (to,other,g) in tries {
+            let by = to-low
+            if to < 0 || to+size > extent || by.abs() > best.limit || g <= 0 { continue }
+            let clear = true
+            for (u,v) in row { if u < to+size && v > to { clear = false } }
+            if !clear { continue }
+            best.delta = by
+            best.line = -1
+            best.limit = by.abs()-1
+            // The gap beside the box: after what is before it, or before what follows.
+            let mine = if to >= q { (q,to) } else { (to+size,p) }
+            gaps = [mine,other]
+        }
+    }
+    for (u,v) in gaps { out.push(guide_line(line,u,v,upright,v-u)) }
+    out
+}
+
+// ---- boards together ----
+
+@derive(Copy)
+struct Spot { id:u64,x:i32,y:i32 }
+
+fn stands(s:State,ids:Vec<u64>) -> Vec<Spot> {
+    let out:Vec<Spot> = []
+    for id in ids {
+        if id == s.active { out.push(Spot { id,x:s.bx,y:s.by }) }
+        for f in s.others { if f.id == id { out.push(Spot { id,x:f.x,y:f.y }) } }
+    }
+    out
+}
+
+fn put_boards(mut s:State,all:Vec<Spot>,dx:i32,dy:i32) {
+    for p in all {
+        if p.id == s.active { s.bx = p.x+dx; s.by = p.y+dy }
+        for i in 0..s.others.len() { if s.others[i].id == p.id { s.others[i].x = p.x+dx; s.others[i].y = p.y+dy } }
+    }
+}
+
+// The boards stand in their new place already. Undo brings all of them back at once.
+fn record_boards(mut s:State,all:Vec<Spot>,dx:i32,dy:i32) {
+    if all.len() == 1 && all[0].id == s.active {
+        record(mut s,Step { frame:Frame { id:s.active,x:all[0].x,y:all[0].y,board:s.doc.clone() } })
+        return
+    }
+    put_boards(mut s,all,0,0)
+    let old = checkpoint(s)
+    put_boards(mut s,all,dx,dy)
+    record(mut s,move old)
+}
+
+fn nudge_boards(mut s:State,dx:i32,dy:i32) {
+    let all = stands(s,some_pages(s))
+    if all.is_empty() { return }
+    put_boards(mut s,all,dx,dy)
+    // Only another press for the same boards goes on. The zero sets them apart from chosen layers.
+    let same:Vec<u64> = [0]
+    for p in all { same.push(p.id) }
+    if s.touch.it.nudged == s.revision && s.touch.it.nudged_pick == same { s.revision += 1 } else { record_boards(mut s,all,dx,dy) }
+    s.touch.it.nudged = s.revision
+    s.touch.it.nudged_pick = move same
+}

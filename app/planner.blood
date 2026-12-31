@@ -1,0 +1,215 @@
+namespace app
+
+pub fn planned_call(brief:str,plan:Vec<PlannedPage>,start:u64,web:bool,model:str,variant:u64,id:str) -> fast.Call {
+    let platform = if web { "桌面网页" } else { "手机应用" }
+    let direction = if variant%2 == 0 { "hero 主视觉，优先使用 night 或 ink" } else { "cards 信息卡，优先使用 blue 或 forest" }
+    let prompt = "为${platform}确定视觉方向。不要重写页面和文案。方案优先用 $direction。night 是暗底荧光绿，ink 是暗底冰蓝，blue 是浅底蓝，forest 是浅底绿。intent 用一句简短的话说明选择理由。只输出 JSON。需求 ${std.json.encode<str>(brief)}。起点是第 ${start+1} 页。已确认的页面数据 ${std.json.encode<Vec<PlannedPage>>(plan)}"
+    let schema = "{\"type\":\"object\",\"properties\":{\"intent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":40},\"layout\":{\"enum\":[\"hero\",\"cards\"]},\"palette\":{\"enum\":[\"night\",\"blue\",\"forest\",\"ink\"]}},\"required\":[\"intent\",\"layout\",\"palette\"],\"additionalProperties\":false}"
+    direction_call(prompt,schema,model,id,180)
+}
+
+pub fn planned_generated(bytes:[u8],plan:Vec<PlannedPage>,start:u64,web:bool,first:u64) -> Vec<Board> {
+    if !valid_pages(plan) || start >= plan.len() { return [] }
+    let p = decode_direction(bytes) ?? return []
+    // Even if a model returns extra fields, it cannot rewrite accepted copy or links.
+    p.pages = plan.clone()
+    draw_plan(p,web,first,false,start)
+}
+
+pub fn planned_summary(plan:Vec<PlannedPage>,start:u64) -> str {
+    if start >= plan.len() { return "" }
+    let out = ""
+    for k in 0..plan.len() {
+        if k != 0 { out.push(" → ") }
+        out.push(plan[(start+k)%plan.len()].name)
+    }
+    out
+}
+
+fn start_planner(mut s:State,web:bool,mut fx:fast.Fx<Msg>) {
+    if s.busy.it || !s.gesture.it.is_empty() || !s.wire.it.is_empty() || !s.draft.it.is_empty() { return }
+    if s.brief.trim().is_empty() || s.brief.len() > MOST_BRIEF { s.note.it = "请先填写简短需求"; return }
+    s.serial.it += 1
+    s.plan_web.it = web
+    s.plan_start.it = 0
+    s.plan.it = sample_plan(s.brief,web,0).pages.clone()
+    s.plan_id.it = "outline-${s.serial.it}"
+    s.plan_wait.it = true
+    s.note.it = "正在生成计划，编辑会保留当前内容"
+    fx.http(plan_call(s.brief,web,"qwen2.5:1.5b",0,s.plan_id.it,true))
+}
+
+fn receive_outline(mut s:State,id:str,bytes:[u8]) -> bool {
+    if !id.starts_with("outline-") { return false }
+    if !s.plan_wait.it || id != s.plan_id.it || s.plan.it.is_empty() { return true }
+    s.plan_wait.it = false
+    s.note.it = "模型未返回有效计划，可编辑本地草稿"
+    if decode_direction(bytes) is .Some(p) && valid_pages(p.pages) {
+        s.plan.it = p.pages.clone()
+        s.serial.it += 1
+        s.note.it = "已生成计划，请核对文案和页面顺序"
+    }
+    true
+}
+
+fn confirm_plan(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !valid_pages(s.plan.it) || s.plan_start.it >= s.plan.it.len() {
+        s.note.it = "请补齐各栏并检查字数"
+        return
+    }
+    s.jobs.it.clear()
+    s.serial.it += 1
+    for i in 0..2 {
+        let model = if i == 0 { "qwen2.5:1.5b" } else { "translategemma:4b" }
+        s.jobs.it.push(Candidate { id:"",web:s.plan_web.it,source:model.clone(),brief:s.brief.clone(),
+            first:s.next_id,plan:s.plan.it.clone(),start:s.plan_start.it })
+        launch(mut s,i,mut fx)
+    }
+    s.plan.it.clear()
+    s.plan_id.it = ""
+    s.tab.it = "ai"
+    s.note.it = "两份候选稿正在生成"
+}
+
+fn local_plan(mut s:State) {
+    let plan = s.plan.it.clone()
+    let web = s.plan_web.it
+    let start = s.plan_start.it
+    if plan.is_empty() {
+        if s.jobs.it.is_empty() { return }
+        for job in s.jobs.it { if job.pending || !job.pages.is_empty() { return } }
+        let job = s.jobs.it[0]
+        plan = job.plan.clone()
+        start = job.start
+        web = job.web
+    }
+    if !valid_pages(plan) || start >= plan.len() { s.note.it = "请补齐各栏并检查字数"; return }
+    let p = UIPlan { intent:"本地模板",pages:move plan,layout:if web { "cards" } else { "hero" },palette:if web { "blue" } else { "night" } }
+    let first = s.next_id
+    let pages = draw_plan(p,web,first,false,start)
+    if pages.is_empty() { s.note.it = "当前计划无法生成，请检查内容"; return }
+    s.plan_wait.it = false
+    s.plan_id.it = ""
+    s.plan.it.clear()
+    s.jobs.it.clear()
+    add_flow(mut s,pages,first,start)
+}
+
+fn planner_action(mut s:State,msg:Msg,mut fx:fast.Fx<Msg>) -> bool {
+    match msg {
+        .Device(.Http { id,status,body }) => {
+            if status == 200 { return receive_outline(mut s,id,body) }
+            return receive_outline(mut s,id,[])
+        }
+        .Device(.No { name,.. }) => return receive_outline(mut s,name,[])
+        .Device(_) => return false
+        .Plan(web) => {
+            if s.plan.it.is_empty() { start_planner(mut s,web,mut fx) }
+            return true
+        }
+        .PlanLocal => { local_plan(mut s); return true }
+        _ => {}
+    }
+    let n = s.plan.it.len()
+    if n == 0 { return false }
+    // A user action wins over a late reply. Never replace a draft after its first edit.
+    s.plan_wait.it = false
+    s.note.it = ""
+    match msg {
+        .PlanCancel => { s.plan.it.clear(); s.plan_id.it = "" }
+        .PlanConfirm => confirm_plan(mut s,mut fx)
+        .PlanEdit(i,key,value) => {
+            if i >= n || value.len() > 256 { return true }
+            match key {
+                "name" => s.plan.it[i].name = value.clone()
+                "title" => s.plan.it[i].title = value.clone()
+                "subtitle" => s.plan.it[i].subtitle = value.clone()
+                "button" => s.plan.it[i].button = value.clone()
+                _ => {}
+            }
+        }
+        .PlanStart(i) => if i < n { s.plan_start.it = i }
+        .PlanAdd => {
+            if n >= 8 { s.note.it = "最多八页"; return true }
+            s.plan.it.push(page_copy("页面 ${n+1}","新标题","补充说明","继续"))
+        }
+        .PlanDelete(i) => {
+            if n <= 1 { s.note.it = "至少保留一页"; return true }
+            if i >= n { return true }
+            for k in (i+1)..n { s.plan.it[k-1] = s.plan.it[k].clone() }
+            let _ = s.plan.it.pop() catch { _ => return true }
+            if i < s.plan_start.it || s.plan_start.it >= n-1 { s.plan_start.it -= 1 }
+            s.serial.it += 1
+        }
+        .PlanMove(i,dir) => {
+            if i >= n || (i == 0 && dir < 0) || (i+1 >= n && dir > 0) || dir == 0 { return true }
+            let j = if dir > 0 { i+1 } else { i-1 }
+            let page = s.plan.it[i].clone()
+            s.plan.it[i] = s.plan.it[j].clone()
+            s.plan.it[j] = move page
+            if s.plan_start.it == i { s.plan_start.it = j }
+            else if s.plan_start.it == j { s.plan_start.it = i }
+            s.serial.it += 1
+        }
+        _ => {}
+    }
+    true
+}
+
+fn plan_field(mut v:ui.View<Msg>,e:fast.Env,i:u64,key:str,caption:str,value:str,limit:u64) {
+    v.col(key,ui.Box { gap:5.0 }) { mut v =>
+        let color:u32 = if valid_copy(value,limit) { 0x5b677e } else { 0xb3342f }
+        label(mut v,"$caption  ·  ${limit} 字内",12.0,color)
+        fast.field(mut v,e,"value",caption,value) { move t => Msg.PlanEdit(i,key.clone(),move t) }
+    }
+}
+
+pub fn planner_view(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let narrow = v.width() < 720.0
+    let inset = if narrow { 12.0 } else { 32.0 }
+    let surface = fill(mut v,0xf3f5f9)
+    let paper = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0xffffff,1.0)),radius:14.0 })
+    v.col("planner",ui.Box { h:.Fill,pad:e.safe,style:surface,align:.Center }) { mut v =>
+        whole_frame(mut v,s,e,0)
+        v.key(.Escape,ui.Mods {},.PlanCancel)
+        v.col("body",ui.Box { h:.Fill,max_w:1060.0,pad:ui.Insets.all(inset),gap:14.0 }) { mut v =>
+            let kind = if s.plan_web.it { "Web" } else { "手机" }
+            label(mut v,"$kind 页面计划    ${s.plan.it.len()} / 8",22.0,0x171822)
+            label(mut v,if s.note.it.is_empty() { "按顺序前进，最后回到起点" } else { s.note.it.clone() },13.0,0x354bff)
+            v.scroll("pages",ui.Box { h:.Fill,gap:12.0 }) { mut v =>
+                for i in 0..s.plan.it.len() {
+                    let p = s.plan.it[i]
+                    v.col("page-${s.serial.it}-$i",ui.Box { pad:ui.Insets.all(14.0),gap:10.0,style:paper }) { mut v =>
+                        v.row("order",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                            label(mut v,"0${i+1}",16.0,0x171822)
+                            let active = i == s.plan_start.it
+                            btn(mut v,"start",if active { "起点" } else { "设起点" },active,.PlanStart(i))
+                            btn(mut v,"up","上移",false,.PlanMove(i,-1))
+                            btn(mut v,"down","下移",false,.PlanMove(i,1))
+                            btn(mut v,"delete","删除",false,.PlanDelete(i))
+                        }
+                        if narrow {
+                            plan_field(mut v,e,i,"name","页面名",p.name,12)
+                            plan_field(mut v,e,i,"title","标题",p.title,18)
+                            plan_field(mut v,e,i,"subtitle","副标题",p.subtitle,32)
+                            plan_field(mut v,e,i,"button","主按钮",p.button,10)
+                        } else {
+                            v.row("fields",ui.Box { gap:10.0 }) { mut v =>
+                                plan_field(mut v,e,i,"name","页面名",p.name,12)
+                                plan_field(mut v,e,i,"title","标题",p.title,18)
+                                plan_field(mut v,e,i,"subtitle","副标题",p.subtitle,32)
+                                plan_field(mut v,e,i,"button","主按钮",p.button,10)
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("actions",ui.Box { gap:8.0 }) { mut v =>
+                tap(mut v,"cancel","放弃",false,.PlanCancel)
+                tap(mut v,"add","＋ 页面",false,.PlanAdd)
+                tap(mut v,"local","离线创建",false,.PlanLocal)
+                tap(mut v,"confirm",if narrow { "比稿" } else { "确认并比稿" },true,.PlanConfirm)
+            }
+        }
+    }
+}

@@ -1,0 +1,178 @@
+namespace engine
+
+/// Ten px a character and twenty a line, wrapped at the given width.
+fn ruler(n: Node, wrap: Option<f64>) -> Size {
+    let full = n.text.len().to_f64() * 10.0
+    let .Some(w) = wrap else { return Size { w: full, h: 20.0 } }
+    if w < 10.0 { return Size { w: full, h: 20.0 } }
+    Size { w: std.f64.min(full, w), h: std.f64.ceil(full / (std.f64.floor(w / 10.0) * 10.0)) * 20.0 }
+}
+
+fn laid(s: Scene) -> LayoutResult { layout(s) { n, wrap => ruler(n, wrap) } }
+
+fn spot(s: Scene, l: LayoutResult, n: u64) -> Rect {
+    let .Some(p) = l.find(s, id(n)) else { return Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 } }
+    p.rect
+}
+
+fn r4(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+
+fn stack(n: u64, w: f64, h: f64, auto: AutoLayout) -> Node { Node { layout: auto, ..frame(n, 0.0, 0.0, w, h) } }
+
+/// Frame 1 with 20x10, 30x40 and 10x10 boxes 2, 3 and 4.
+fn three(auto: AutoLayout) -> Scene {
+    let s = Scene.new()
+    put(mut s, 0, stack(1, 200.0, 100.0, auto))
+    put(mut s, 1, box(2, 77.0, 77.0, 20.0, 10.0))
+    put(mut s, 1, box(3, 0.0, 0.0, 30.0, 40.0))
+    put(mut s, 1, box(4, 0.0, 0.0, 10.0, 10.0))
+    s
+}
+
+fn set(mut s: Scene, n: u64, move prop: Prop) {
+    let ok = (try commit(mut s, [.Set { id: id(n), prop: move prop }])).is_ok()
+    assert ok
+}
+
+test "free children stay at their own x and y" {
+    let s = sample()
+    let l = laid(s)
+    assert spot(s, l, 2) == r4(10.0, 10.0, 50.0, 50.0)
+    let .Some(p) = l.find(s, id(5)) else { assert false; return }
+    assert p.world.apply(Point {}) == Point { x: 120.0, y: 120.0 }
+    assert p.bounds == r4(120.0, 120.0, 40.0, 20.0)
+}
+
+test "a row uses padding, gap and start alignment" {
+    let s = three(AutoLayout { flow: .Row, gap: 5.0, top: 1.0, right: 2.0, bottom: 3.0, left: 4.0 })
+    let l = laid(s)
+    assert spot(s, l, 2) == r4(4.0, 1.0, 20.0, 10.0)
+    assert spot(s, l, 3) == r4(29.0, 1.0, 30.0, 40.0)
+    assert spot(s, l, 4) == r4(64.0, 1.0, 10.0, 10.0)
+}
+
+test "a column stacks downwards" {
+    let s = three(AutoLayout { flow: .Column, gap: 5.0, top: 1.0, left: 4.0 })
+    let l = laid(s)
+    assert spot(s, l, 3) == r4(4.0, 16.0, 30.0, 40.0)
+    assert spot(s, l, 4) == r4(4.0, 61.0, 10.0, 10.0)
+}
+
+test "main and cross alignment" {
+    // The boxes and gaps take 70 of 200 across.
+    let s = three(AutoLayout { flow: .Row, gap: 5.0, main: .Center, cross: .Center })
+    let l = laid(s)
+    assert spot(s, l, 2) == r4(65.0, 45.0, 20.0, 10.0)
+    set(mut s, 1, .Layout(AutoLayout { flow: .Row, gap: 5.0, main: .End, cross: .End }))
+    l = laid(s)
+    assert spot(s, l, 4) == r4(190.0, 90.0, 10.0, 10.0)
+    set(mut s, 1, .Layout(AutoLayout { flow: .Row, gap: 5.0, main: .SpaceBetween }))
+    l = laid(s)
+    assert spot(s, l, 2).x == 0.0
+    assert spot(s, l, 3).x == 90.0
+    assert spot(s, l, 4).x == 190.0
+}
+
+test "space between never overlaps children that don't fit" {
+    let s = three(AutoLayout { flow: .Row, main: .SpaceBetween })
+    set(mut s, 1, .Size { w: 30.0, h: 10.0 })
+    assert spot(s, laid(s), 3).x == 20.0
+}
+
+test "hug wraps the children and nests" {
+    let s = Scene.new()
+    put(mut s, 0, Node { width: .Hug, height: .Hug, ..stack(1, 1.0, 1.0, AutoLayout { flow: .Column, gap: 2.0, left: 3.0, right: 3.0 }) })
+    put(mut s, 1, Node { width: .Hug, height: .Hug, ..stack(2, 1.0, 1.0, AutoLayout { flow: .Row, gap: 4.0, top: 1.0 }) })
+    put(mut s, 2, box(3, 0.0, 0.0, 10.0, 20.0))
+    put(mut s, 2, box(4, 0.0, 0.0, 30.0, 5.0))
+    put(mut s, 1, box(5, 0.0, 0.0, 6.0, 7.0))
+    let l = laid(s)
+    assert spot(s, l, 2) == r4(3.0, 0.0, 44.0, 21.0)
+    assert spot(s, l, 1) == r4(0.0, 0.0, 50.0, 30.0)
+}
+
+test "a free container hugs to its furthest child" {
+    let s = Scene.new()
+    put(mut s, 0, Node { width: .Hug, height: .Hug, ..frame(1, 0.0, 0.0, 1.0, 1.0) })
+    put(mut s, 1, box(2, 10.0, 20.0, 5.0, 5.0))
+    put(mut s, 1, box(3, 2.0, 2.0, 40.0, 1.0))
+    assert spot(s, laid(s), 1) == r4(0.0, 0.0, 42.0, 25.0)
+}
+
+test "fill children share what is left on both axes" {
+    let s = three(AutoLayout { flow: .Row, gap: 5.0, top: 10.0, bottom: 10.0, left: 10.0, right: 10.0 })
+    set(mut s, 2, .Sizing { width: .Fill, height: .Fill })
+    set(mut s, 4, .Sizing { width: .Fill, height: .Fixed })
+    let l = laid(s)
+    // 200 less 20 padding, 10 gaps and the fixed 30 leaves 140 for two.
+    assert spot(s, l, 2) == r4(10.0, 10.0, 70.0, 80.0)
+    assert spot(s, l, 3) == r4(85.0, 10.0, 30.0, 40.0)
+    assert spot(s, l, 4) == r4(120.0, 10.0, 70.0, 10.0)
+    set(mut s, 1, .Size { w: 20.0, h: 5.0 })
+    l = laid(s)
+    assert spot(s, l, 2) == r4(10.0, 10.0, 0.0, 0.0)
+}
+
+test "fill inside a hugging column takes the widest child's width" {
+    let s = three(AutoLayout { flow: .Column })
+    set(mut s, 1, .Sizing { width: .Hug, height: .Fixed })
+    set(mut s, 2, .Sizing { width: .Fill, height: .Fixed })
+    let l = laid(s)
+    assert spot(s, l, 1).w == 30.0
+    assert spot(s, l, 2).w == 30.0
+}
+
+test "text takes the measured size and wraps at the width it is given" {
+    let s = Scene.new()
+    put(mut s, 0, Node { height: .Hug, ..stack(1, 50.0, 1.0, AutoLayout { flow: .Column }) })
+    put(mut s, 1, Node { kind: .Text, text: "abcdefgh", width: .Fill, height: .Hug, ..box(2, 0.0, 0.0, 1.0, 1.0) })
+    put(mut s, 1, Node { kind: .Text, text: "abc", width: .Hug, height: .Hug, ..box(3, 0.0, 0.0, 1.0, 1.0) })
+    let l = laid(s)
+    assert spot(s, l, 2) == r4(0.0, 0.0, 50.0, 40.0)
+    assert spot(s, l, 3) == r4(0.0, 40.0, 30.0, 20.0)
+    assert spot(s, l, 1).h == 60.0
+}
+
+test "a measure that isn't a number counts as nothing" {
+    let s = Scene.new()
+    put(mut s, 0, Node { kind: .Text, text: "a", width: .Hug, height: .Hug, ..box(1, 0.0, 0.0, 1.0, 1.0) })
+    let l = layout(s) { _, _ => Size { w: std.f64.NAN, h: -5.0 } }
+    assert spot(s, l, 1) == r4(0.0, 0.0, 0.0, 0.0)
+}
+
+test "hidden children take no room and have no place" {
+    let s = three(AutoLayout { flow: .Row, gap: 5.0 })
+    set(mut s, 2, .Hidden(true))
+    let l = laid(s)
+    assert spot(s, l, 3).x == 0.0
+    assert l.find(s, id(2)).is_none()
+}
+
+test "rotation turns a node and its children around its centre" {
+    let s = Scene.new()
+    put(mut s, 0, Node { rotation: 90.0, ..frame(1, 100.0, 100.0, 40.0, 20.0) })
+    put(mut s, 1, box(2, 0.0, 0.0, 10.0, 10.0))
+    let l = laid(s)
+    let .Some(p) = l.find(s, id(1)) else { assert false; return }
+    assert p.bounds == r4(110.0, 90.0, 20.0, 40.0)
+    let .Some(q) = l.find(s, id(2)) else { assert false; return }
+    assert q.bounds == r4(120.0, 90.0, 10.0, 10.0)
+}
+
+test "layout leaves the document alone and knows when it is stale" {
+    let s = three(AutoLayout { flow: .Row })
+    let before = s.encode()
+    let l = laid(s)
+    assert s.encode() == before
+    assert l.fits(s)
+    set(mut s, 2, .Clip(true))
+    assert !l.fits(s)
+}
+
+test "a deep tree doesn't use up the stack" {
+    let s = Scene.new()
+    for i in 1..5000 { put(mut s, i - 1, Node { width: .Hug, height: .Hug, ..frame(i, 1.0, 1.0, 1.0, 1.0) }) }
+    put(mut s, 4999, box(5000, 0.0, 0.0, 10.0, 10.0))
+    let l = laid(s)
+    assert spot(s, l, 1).w == 5008.0
+}

@@ -1,0 +1,397 @@
+namespace app
+
+// Who changed what. A change is worked out from two versions of the project, so no edit has to report itself,
+// and it carries the old values, so each one can be put back alone.
+
+@derive(std.Json)
+pub struct Who {
+    /// `user`, or `ai` for work an assistant made. `for` is then the person who took it.
+    pub kind:str = "user"
+    pub id:str = "me"
+    pub name:str = ""
+    pub r#for:str = ""
+    pub run:str = ""
+}
+
+/// `set`: a field of a layer, of a board (`layer` 0) or of the project (`frame` 0 too).
+/// `add`, `remove`, `order`: a layer, where `from` and `to` name the layer right under it, 0 for none.
+/// `frame`: a whole board, with `field` `add` or `remove`.
+/// `note`: a remark, with `field` `write`, or `settle` for the one named in `from`. No part of the artwork.
+@derive(std.Json)
+pub struct Op {
+    pub op:str
+    pub frame:u64
+    pub layer:u64 = 0
+    pub field:str = ""
+    pub from:str = ""
+    pub to:str = ""
+    pub layers:Vec<Layer> = []
+    pub frames:Vec<Frame> = []
+    pub notes:Vec<Comment> = []
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub id:str
+    pub seq:u64
+    pub base:u64 = 0
+    /// Milliseconds since 1970, or 0 where the platform doesn't tell the time.
+    pub at:u64 = 0
+    pub by:Who = Who {}
+    pub label:str = ""
+    pub ops:Vec<Op> = []
+    /// Too big to keep, so it can't be put back alone.
+    pub cut:bool = false
+    /// Another project was opened. What came before belongs to that one.
+    pub load:bool = false
+    pub size:u64 = 0
+    /// Places where a person's later work stayed instead.
+    pub held:u64 = 0
+    /// Takes back or does again what this seat did.
+    pub undo:bool = false
+}
+
+@derive(std.Json)
+struct Kept { id:u64,x:i32,y:i32,board:u64 }
+
+/// A named state of the project. The boards lie in `State.boards`, so versions share those that are the same.
+@derive(std.Json)
+pub struct Version {
+    pub id:u64
+    pub name:str
+    pub at:u64 = 0
+    pub by:Who = Who {}
+    pub start:u64
+    frames:Vec<Kept>
+}
+
+const MOST_ENTRIES:u64 = 400
+const MOST_LOG:u64 = 1500000
+const MOST_ENTRY:u64 = 500000
+const MOST_VERSIONS:u64 = 20
+const MOST_BOARDS:u64 = 1500000
+
+/// Everything of a layer but its id, by the names the project file uses.
+pub fn layer_fields() -> [str;37] {
+    ["kind","x","y","w","h","ink","text","action","target","radius","hidden","locked","image","preview","parent",
+        "flow","width_mode","fixed_w","fixed_offset","gap","padding","opacity","stroke","stroke_ink","weight","align","lines","fit","points","dash","head","tail","icon","shadow","ink2","smooth","area"]
+}
+
+fn board_fields() -> [str;7] { ["name","x","y","w","h","paper","source"] }
+
+fn layer_text(l:Layer,field:str) -> str {
+    match field {
+        "kind" => l.kind.clone(), "x" => "${l.x}", "y" => "${l.y}", "w" => "${l.w}", "h" => "${l.h}"
+        "ink" => "${l.ink}", "text" => l.text.clone(), "action" => l.action.clone(), "target" => "${l.target}"
+        "radius" => "${l.radius}", "hidden" => "${l.hidden}", "locked" => "${l.locked}", "image" => l.image.clone()
+        "preview" => std.json.encode<Vec<u32>>(l.preview), "parent" => "${l.parent}", "flow" => l.flow.clone()
+        "width_mode" => l.width_mode.clone(), "fixed_w" => "${l.fixed_w}", "fixed_offset" => "${l.fixed_offset}"
+        "gap" => "${l.gap}", "padding" => "${l.padding}", "opacity" => "${l.opacity}", "stroke" => "${l.stroke}"
+        "stroke_ink" => "${l.stroke_ink}", "weight" => "${l.weight}", "align" => l.align.clone(), "lines" => "${l.lines}"
+        "fit" => l.fit.clone(), "points" => std.json.encode<Vec<i32>>(l.points), "dash" => "${l.dash}"
+        "head" => l.head.clone(), "tail" => l.tail.clone(), "icon" => l.icon.clone(), "shadow" => "${l.shadow}"
+        "ink2" => if l.ink2 is .Some(c) { "$c" } else { "" }
+        "smooth" => "${l.smooth}", "area" => "${l.area}"
+        _ => ""
+    }
+}
+
+fn whole(t:str) -> i32 { std.num.clamp(std.num.parse_i64(t) ?? 0,-10000000,10000000).to_i32() }
+
+fn put_layer(mut l:Layer,field:str,t:str) {
+    match field {
+        "kind" => l.kind = t.clone(), "x" => l.x = whole(t), "y" => l.y = whole(t), "w" => l.w = whole(t), "h" => l.h = whole(t)
+        "ink" => l.ink = std.num.parse_u64(t) ?? 0, "text" => l.text = t.clone(), "action" => l.action = t.clone(), "target" => l.target = std.num.parse_u64(t) ?? 0
+        "radius" => l.radius = whole(t), "hidden" => l.hidden = t == "true", "locked" => l.locked = t == "true", "image" => l.image = t.clone()
+        "preview" => l.preview = std.json.decode<Vec<u32>>(t) catch { _ => return }
+        "parent" => l.parent = std.num.parse_u64(t) ?? 0, "flow" => l.flow = t.clone()
+        "width_mode" => l.width_mode = t.clone(), "fixed_w" => l.fixed_w = whole(t), "fixed_offset" => l.fixed_offset = whole(t)
+        "gap" => l.gap = whole(t), "padding" => l.padding = whole(t), "opacity" => l.opacity = whole(t), "stroke" => l.stroke = whole(t)
+        "stroke_ink" => l.stroke_ink = std.num.parse_u64(t) ?? 0, "weight" => l.weight = whole(t), "align" => l.align = t.clone(), "lines" => l.lines = whole(t)
+        "fit" => l.fit = t.clone(), "points" => l.points = std.json.decode<Vec<i32>>(t) catch { _ => return }
+        "dash" => l.dash = t == "true", "head" => l.head = t.clone(), "tail" => l.tail = t.clone()
+        "icon" => l.icon = t.clone(), "shadow" => l.shadow = whole(t), "ink2" => l.ink2 = if t.is_empty() { .None } else { .Some(std.num.parse_u64(t) ?? 0) }
+        "smooth" => l.smooth = t == "true", "area" => l.area = t == "true"
+        _ => {}
+    }
+}
+
+fn board_text(f:Frame,field:str) -> str {
+    match field {
+        "name" => f.board.name.clone(), "x" => "${f.x}", "y" => "${f.y}", "w" => "${f.board.w}", "h" => "${f.board.h}"
+        "paper" => "${f.board.paper}", "source" => f.board.source.clone()
+        _ => ""
+    }
+}
+
+fn put_board(mut f:Frame,field:str,t:str) {
+    match field {
+        "name" => f.board.name = t.clone(), "x" => f.x = whole(t), "y" => f.y = whole(t), "w" => f.board.w = whole(t), "h" => f.board.h = whole(t)
+        "paper" => f.board.paper = std.num.parse_u64(t) ?? 0, "source" => f.board.source = t.clone()
+        _ => {}
+    }
+}
+
+fn same_layer(a:Layer,b:Layer) -> bool {
+    a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.ink == b.ink && a.text == b.text && a.kind == b.kind && a.parent == b.parent
+        && a.action == b.action && a.target == b.target && a.radius == b.radius && a.hidden == b.hidden && a.locked == b.locked
+        && a.flow == b.flow && a.width_mode == b.width_mode && a.fixed_w == b.fixed_w && a.fixed_offset == b.fixed_offset
+        && a.gap == b.gap && a.padding == b.padding && a.opacity == b.opacity && a.stroke == b.stroke && a.stroke_ink == b.stroke_ink
+        && a.weight == b.weight && a.align == b.align && a.lines == b.lines && a.fit == b.fit && a.points == b.points && a.dash == b.dash
+        && a.head == b.head && a.tail == b.tail && a.icon == b.icon && a.shadow == b.shadow && a.ink2 == b.ink2 && a.image == b.image && a.preview == b.preview && a.smooth == b.smooth && a.area == b.area
+}
+
+// ---- comparing ----
+
+fn place_of(ids:Vec<u64>,id:u64) -> u64 {
+    for i in 0..ids.len() { if ids[i] == id { return i } }
+    ids.len()
+}
+
+fn frame_at(fs:Vec<Frame>,id:u64) -> u64 {
+    for i in 0..fs.len() { if fs[i].id == id { return i } }
+    fs.len()
+}
+
+// The layers that can stay where they are while the others move around them: the longest run already in order.
+fn steady(now:Vec<u64>,old:Vec<u64>) -> Vec<u64> {
+    let at:Vec<u64> = []
+    let ids:Vec<u64> = []
+    for id in now { let k = place_of(old,id); if k < old.len() { at.push(k); ids.push(id) } }
+    let len:Vec<u64> = []
+    let prev:Vec<u64> = []
+    let best:u64 = 0
+    for i in 0..at.len() {
+        len.push(1)
+        prev.push(at.len())
+        for j in 0..i { if at[j] < at[i] && len[j]+1 > len[i] { len[i] = len[j]+1; prev[i] = j } }
+        if len[i] > len[best] { best = i }
+    }
+    let out:Vec<u64> = []
+    let i = best
+    while i < at.len() { out.push(ids[i]); i = prev[i] }
+    out
+}
+
+fn compare_frame(a:Frame,b:Frame,mut out:Vec<Op>) {
+    for f in board_fields() {
+        let from = board_text(a,f)
+        let to = board_text(b,f)
+        if from != to { out.push(Op { op:"set",frame:b.id,field:f.clone(),from,to }) }
+    }
+    let old:Vec<u64> = []
+    let now:Vec<u64> = []
+    for l in a.board.layers { old.push(l.id) }
+    for l in b.board.layers { now.push(l.id) }
+    let still = old == now
+    let work:Vec<u64> = []
+    if !still {
+        for l in a.board.layers {
+            if place_of(now,l.id) < now.len() { work.push(l.id); continue }
+            let under = if work.is_empty() { 0 } else { work[work.len()-1] }
+            out.push(Op { op:"remove",frame:b.id,layer:l.id,from:"$under",layers:[l.clone()] })
+        }
+    }
+    let stay = if still { [] } else { steady(now,work) }
+    for i in 0..b.board.layers.len() {
+        let l = b.board.layers[i]
+        let k = if still { i } else { place_of(old,l.id) }
+        if k < old.len() {
+            let was = a.board.layers[k]
+            if !same_layer(was,l) {
+                for f in layer_fields() { compare_field(b.id,was,l,f,mut out) }
+            }
+        }
+        if still || place_of(stay,l.id) < stay.len() { continue }
+        let under = if i == 0 { 0 } else { now[i-1] }
+        if k < old.len() {
+            let from = under_of(work,l.id)
+            if from == under { continue }
+            let _ = work.remove(place_of(work,l.id)) catch { _ => return }
+            out.push(Op { op:"order",frame:b.id,layer:l.id,from:"$from",to:"$under" })
+        } else { out.push(Op { op:"add",frame:b.id,layer:l.id,to:"$under",layers:[l.clone()] }) }
+        let at = if under == 0 { 0 } else { place_of(work,under)+1 }
+        work.insert(std.num.min(at,work.len()),l.id) catch { _ => return }
+    }
+}
+
+fn under_of(ids:Vec<u64>,id:u64) -> u64 {
+    let k = place_of(ids,id)
+    if k == 0 || k == ids.len() { 0 } else { ids[k-1] }
+}
+
+fn compare_field(frame:u64,a:Layer,b:Layer,field:str,mut out:Vec<Op>) {
+    let from = layer_text(a,field)
+    let to = layer_text(b,field)
+    if from != to { out.push(Op { op:"set",frame,layer:b.id,field:field.clone(),from,to }) }
+}
+
+/// What turns `a` into `b`. The camera, the selection, notes and review comments are not part of it.
+pub fn compare_projects(a:Project,b:Project) -> Vec<Op> {
+    let out:Vec<Op> = []
+    let ids:Vec<u64> = []
+    for f in b.frames { ids.push(f.id) }
+    ids.sort()
+    for id in ids {
+        let f = b.frames[frame_at(b.frames,id)]
+        let i = frame_at(a.frames,id)
+        if i == a.frames.len() { out.push(Op { op:"frame",frame:f.id,field:"add",frames:[f.clone()] }) }
+        else { compare_frame(a.frames[i],f,mut out) }
+    }
+    if a.start != b.start { out.push(Op { op:"set",frame:0,field:"start",from:"${a.start}",to:"${b.start}" }) }
+    for f in a.frames { if frame_at(b.frames,f.id) == b.frames.len() { out.push(Op { op:"frame",frame:f.id,field:"remove",frames:[f.clone()] }) } }
+    out
+}
+
+/// The artwork as text, the same for everyone who has the same artwork. Counters for new ids are left out.
+pub fn art_text(p:Project) -> str {
+    let ids:Vec<u64> = []
+    for f in p.frames { ids.push(f.id) }
+    ids.sort()
+    let out = "${p.start}"
+    for id in ids {
+        let f = p.frames[frame_at(p.frames,id)].clone()
+        f.board.next_id = 1
+        out.push("\n")
+        out.push(std.json.encode<Frame>(f))
+    }
+    out
+}
+
+// ---- doing and putting back ----
+
+fn insert_above(mut d:Board,l:Layer,under:u64) {
+    let i = layer_at(d,under)
+    // The layer it lay on may be gone by now. Then it goes to the front, on every machine alike.
+    let at = if under == 0 { 0 } else if i < d.layers.len() { i+1 } else { d.layers.len() }
+    d.layers.insert(at,l.clone()) catch { _ => return }
+    if l.id >= d.next_id { d.next_id = l.id+1 }
+}
+
+fn layer_under(d:Board,i:u64) -> u64 { if i == 0 { 0 } else { d.layers[i-1].id } }
+
+/// Answers false when there is nothing left it could change.
+pub fn apply_op(mut p:Project,o:Op) -> bool {
+    if o.op == "note" { return false }
+    if o.op == "set" && o.frame == 0 {
+        if o.field == "start" { p.start = std.num.parse_u64(o.to) ?? p.start }
+        return true
+    }
+    let i = frame_at(p.frames,o.frame)
+    if o.op == "frame" {
+        if o.field == "add" {
+            if i < p.frames.len() || o.frames.is_empty() { return false }
+            p.frames.push(o.frames[0].clone())
+            if o.frame >= p.next_id { p.next_id = o.frame+1 }
+        } else {
+            if i == p.frames.len() || p.frames.len() == 1 { return false }
+            let _ = p.frames.remove(i) catch { _ => return false }
+        }
+        return true
+    }
+    if i == p.frames.len() { return false }
+    if o.op == "set" && o.layer == 0 { put_board(mut p.frames[i],o.field,o.to); return true }
+    let k = layer_at(p.frames[i].board,o.layer)
+    let n = p.frames[i].board.layers.len()
+    if o.op == "add" {
+        if k < n || o.layers.is_empty() { return false }
+        insert_above(mut p.frames[i].board,o.layers[0],std.num.parse_u64(o.to) ?? 0)
+        return true
+    }
+    if k >= n { return false }
+    match o.op {
+        "set" => put_layer(mut p.frames[i].board.layers[k],o.field,o.to)
+        "remove" => { let _ = p.frames[i].board.layers.remove(k) catch { _ => return false } }
+        "order" => {
+            let l = p.frames[i].board.layers.remove(k) catch { _ => return false }
+            insert_above(mut p.frames[i].board,l,std.num.parse_u64(o.to) ?? 0)
+        }
+        _ => return false
+    }
+    true
+}
+
+pub enum Took { Back, Already, Kept }
+
+/// Puts one thing back, unless it no longer is what this change made of it.
+pub fn revert_op(mut p:Project,o:Op) -> Took {
+    let back = Op { op:o.op.clone(),frame:o.frame,layer:o.layer,field:o.field.clone(),from:o.to.clone(),to:o.from.clone() }
+    if o.op == "set" && o.frame == 0 {
+        if "${p.start}" != o.to { return if "${p.start}" == o.from { .Already } else { .Kept } }
+        let id = std.num.parse_u64(o.from) ?? 0
+        if frame_at(p.frames,id) == p.frames.len() { return .Kept }
+        p.start = id
+        return .Back
+    }
+    let i = frame_at(p.frames,o.frame)
+    if o.op == "frame" {
+        if o.frames.is_empty() { return .Kept }
+        if o.field == "add" {
+            if i == p.frames.len() { return .Already }
+            let changed:Vec<Op> = []
+            compare_frame(o.frames[0],p.frames[i],mut changed)
+            if !changed.is_empty() || p.frames.len() == 1 { return .Kept }
+            back.field = "remove"
+        } else {
+            if i < p.frames.len() { return .Already }
+            back.field = "add"
+            back.frames = o.frames.clone()
+        }
+        return if apply_op(mut p,back) { .Back } else { .Kept }
+    }
+    if i == p.frames.len() { return .Kept }
+    let d = p.frames[i].board.clone()
+    let k = layer_at(d,o.layer)
+    let there = k < d.layers.len()
+    match o.op {
+        "set" => {
+            if o.layer != 0 && !there { return .Kept }
+            let now = if o.layer == 0 { board_text(p.frames[i],o.field) } else { layer_text(d.layers[k],o.field) }
+            if now != o.to { return if now == o.from { .Already } else { .Kept } }
+        }
+        "add" => {
+            if !there { return .Already }
+            if o.layers.is_empty() || !same_layer(d.layers[k],o.layers[0]) { return .Kept }
+            back.op = "remove"
+        }
+        "remove" => {
+            if there { return .Already }
+            back.op = "add"
+            back.layers = o.layers.clone()
+        }
+        _ => if !there || "${layer_under(d,k)}" != o.to { return .Kept }
+    }
+    if apply_op(mut p,back) { .Back } else { .Kept }
+}
+
+/// Puts a whole change back. Answers how much went back, and how much stays because it was changed since.
+pub fn revert_ops(mut p:Project,ops:Vec<Op>) -> (u64,u64) {
+    let done:u64 = 0
+    let kept:u64 = 0
+    for i in 0..ops.len() {
+        match revert_op(mut p,ops[ops.len()-1-i]) { .Back => done += 1, .Kept => kept += 1, .Already => {} }
+    }
+    if done > 0 { tidy_project(mut p) }
+    (done,kept)
+}
+
+// Two changes that are each fine can together leave a layer over the edge, or inside a group that is gone.
+fn tidy_project(mut p:Project) {
+    for i in 0..p.frames.len() {
+        let ids:Vec<u64> = []
+        for l in p.frames[i].board.layers { ids.push(l.id) }
+        let w = p.frames[i].board.w
+        let h = p.frames[i].board.h
+        for l in mut p.frames[i].board.layers {
+            if l.parent != 0 && place_of(ids,l.parent) == ids.len() { l.parent = 0 }
+            if l.x >= 0 && l.y >= 0 && l.w <= w-l.x && l.h <= h-l.y { continue }
+            l.w = bound(l.w,1,w)
+            l.h = bound(l.h,1,h)
+            if l.kind == "circle" { l.w = std.num.min(l.w,l.h); l.h = l.w }
+            l.x = bound(l.x,0,w-l.w)
+            l.y = bound(l.y,0,h-l.h)
+        }
+    }
+    if frame_at(p.frames,p.active) == p.frames.len() { p.active = p.frames[0].id }
+    if frame_at(p.frames,p.start) == p.frames.len() { p.start = p.frames[0].id }
+}

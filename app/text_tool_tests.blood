@@ -1,0 +1,112 @@
+namespace app.tests
+
+// The text tool: a press on a board, and the keyboard is in the words at once.
+
+fn letters_in(mut r:Rig,t:str) { input_of(mut r.p,.Commit { text:t.clone() }) }
+
+// The canvas has the keyboard, as after any press on it.
+fn blank_rig() -> Rig {
+    let r = rig([boxed(300,300,40,40)])
+    click(mut r,on_screen(r,50.0,560.0),0)
+    r
+}
+
+fn text_at(mut r:Rig,x:f32,y:f32) { letter(mut r,116,0); click(mut r,on_screen(r,x,y),0) }
+
+test "T picks a tool, and a press on a board starts words there" {
+    let r = blank_rig()
+    letter(mut r,116,0)
+    assert r.p.s.tool.it == "text" && r.p.s.doc.layers.len() == 1
+    let was = done(r.p.s)
+    click(mut r,on_screen(r,100.0,200.0),0)
+    assert r.p.s.tool.it.is_empty() && r.p.w.focused() == app.typing_id()
+    // Nothing is in the design before the first letter.
+    assert done(r.p.s) == was && r.p.s.past.it.is_empty()
+    letters_in(mut r,"确认")
+    letters_in(mut r,"报名")
+    let l = r.p.s.doc.layers[1].clone()
+    assert l.kind == "text" && l.text == "确认报名" && l.x == 100 && l.y < 200 && l.y+l.h > 200 && l.w > 60
+    assert r.p.s.past.it.len() == 1 && r.p.w.focused() == app.typing_id() && app.valid(r.p.s.doc)
+    key(mut r,ui.engine.HOST_KEY_ESCAPE,0)
+    assert app.typing_layer(r.p.s) == 256 && r.p.s.pick == 1 && app.count(r.p.s) == 1
+    tell(mut r.p,.Undo)
+    assert done(r.p.s) == was
+}
+
+test "words left empty leave no layer and no undo step" {
+    for letters in [false,true] {
+        for escape in [true,false] {
+            let r = blank_rig()
+            let was = done(r.p.s)
+            let told = r.p.s.log.len()
+            text_at(mut r,100.0,200.0)
+            if letters {
+                letters_in(mut r,"A")
+                assert r.p.s.doc.layers.len() == 2
+                key(mut r,ui.engine.HOST_KEY_BACKSPACE,0)
+                assert r.p.w.focused() == app.typing_id()
+            }
+            // Either Escape, or a press on another layer, which is picked by it.
+            if escape { key(mut r,ui.engine.HOST_KEY_ESCAPE,0) } else { click(mut r,on_screen(r,320.0,320.0),0) }
+            assert done(r.p.s) == was && r.p.s.past.it.is_empty() && r.p.s.log.len() == told
+            assert app.count(r.p.s) == if escape { 0 } else { 1 }
+            assert r.p.w.focused() == app.page_id()
+            letters_in(mut r,"v")
+            assert r.p.s.doc.layers.len() == 1
+        }
+    }
+}
+
+test "a text tool put down again leaves the design alone" {
+    let r = blank_rig()
+    letter(mut r,116,0)
+    key(mut r,ui.engine.HOST_KEY_ESCAPE,0)
+    assert r.p.s.tool.it.is_empty()
+    click(mut r,on_screen(r,100.0,200.0),0)
+    assert app.count(r.p.s) == 0 && r.p.s.doc.layers.len() == 1 && r.p.w.focused() == app.page_id()
+}
+
+test "words on a dark ground are light" {
+    let r = rig([boxed(100,100,200,100)])
+    r.p.s.doc.layers[0].ink = 0
+    click(mut r,on_screen(r,50.0,560.0),0)
+    text_at(mut r,150.0,150.0)
+    letters_in(mut r,"A")
+    assert r.p.s.doc.layers[1].ink == 1
+    key(mut r,ui.engine.HOST_KEY_ESCAPE,0)
+    text_at(mut r,100.0,400.0)
+    letters_in(mut r,"B")
+    assert r.p.s.doc.layers[2].ink == 0
+}
+
+test "the text button in the bar picks the same tool" {
+    let p = sample_pane()
+    press_id(mut p,ui.key("studio").child("desk").child("stage").child("tools").child("bar").child("text"))
+    assert p.s.tool.it == "text" && p.s.past.it.is_empty()
+}
+
+test "drawing beside every board says what to do" {
+    for t in ["rect","text"] {
+        let r = blank_rig()
+        tell(mut r.p,.Tool(t.clone()))
+        click(mut r,on_screen(r,-60.0,200.0),0)
+        assert r.p.s.doc.layers.len() == 1 && r.p.s.tool.it == t && r.p.s.note.it.contains("新建画板")
+    }
+}
+
+test "news from a colleague leaves the words about to be typed" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut a,.Tool("text"))
+    app.place_text(mut a.s,20.0,200.0)
+    act(mut b,.Select(2))
+    act(mut b,.Nudge(5,0))
+    settle(mut b,mut h)
+    settle(mut a,mut h)
+    let n = a.s.doc.layers.len()
+    act(mut a,.Write("你好"))
+    assert a.s.doc.layers.len() == n+1 && a.s.doc.layers[n].text == "你好"
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert art(a) == art(b)
+}

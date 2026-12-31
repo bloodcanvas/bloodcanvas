@@ -1,0 +1,410 @@
+namespace app
+
+// The log of changes, and the named versions.
+
+/// Who does what `msg` asks for. Taken before it is done, while the candidate is still there.
+fn author(s:State,msg:Msg) -> Who {
+    let me = Who { name:s.me.clone() }
+    let from = if msg is .TakeItem(seq) { seq } else if msg is .AcceptChanges { open_item(s) } else { 0 }
+    if from != 0 {
+        let i = card_index(s,from)
+        let run = if i < s.link.it.cards.len() { s.link.it.cards[i].maker.clone() } else { "" }
+        // Pages know their run, a change of pages that are there knows who made it.
+        if i < s.link.it.cards.len() && run.is_empty() { run = s.link.it.cards[i].run.clone() }
+        return Who { kind:"ai",id:"agent",name:maker_name(s,run),r#for:s.me.clone(),run }
+    }
+    let name = match msg {
+        .AcceptChanges => "外部助手"
+        .Adopt(i) if i < s.jobs.it.len() => "本机 ${s.jobs.it[i].source}"
+        .ApplyPatch => "本机 Qwen"
+        .Accept if s.log_view.it.drawn => "本机 Qwen"
+        _ => return me
+    }
+    Who { kind:"ai",id:"local",name:name.clone(),r#for:s.me.clone() }
+}
+
+fn frame_now(s:State,id:u64) -> Option<Frame> {
+    if s.active == id { return .Some(frame(s,s.doc.clone())) }
+    for f in s.others { if f.id == id { return .Some(f.clone()) } }
+    .None
+}
+
+fn is_load(s:State,k:Step) -> bool {
+    k.action == "load" && !k.snapshot.is_empty() && (k.snapshot[0].project != s.project || s.project == "local")
+}
+
+// What happened since `k` was put aside for undo.
+fn step_ops(s:State,k:Step) -> Vec<Op> {
+    if !k.snapshot.is_empty() { return if is_load(s,k) { [] } else { compare_projects(k.snapshot[0],project_data(s)) } }
+    if k.frame.id == 0 { return [] }
+    if k.action == "restore" { return [Op { op:"frame",frame:k.frame.id,field:"remove",frames:[k.frame.clone()] }] }
+    let .Some(now) = frame_now(s,k.frame.id) else { return [] }
+    if k.action == "remove" { return [Op { op:"frame",frame:now.id,field:"add",frames:[now.clone()] }] }
+    let out:Vec<Op> = []
+    compare_frame(k.frame,now,mut out)
+    out
+}
+
+fn steps_ops(s:State,from:u64) -> Vec<Op> {
+    let out:Vec<Op> = []
+    let seen:Vec<u64> = []
+    for i in from..s.past.it.len() {
+        let id = s.past.it[i].frame.id
+        let all = !s.past.it[i].snapshot.is_empty()
+        if (!all && (id == 0 || place_of(seen,id) < seen.len())) || (all && i > from) { continue }
+        for o in step_ops(s,s.past.it[i]) { out.push(o.clone()) }
+        if all { return out }
+        seen.push(id)
+    }
+    out
+}
+
+// Whether the edits from there on are all of the same board, so that another one like it can join them.
+fn one_board(s:State,from:u64) -> bool {
+    for i in from..s.past.it.len() {
+        if !s.past.it[i].snapshot.is_empty() || s.past.it[i].action != "edit" || s.past.it[i].frame.id != s.past.it[from].frame.id { return false }
+    }
+    s.past.it[from].frame.id != 0
+}
+
+fn only_moves(ops:Vec<Op>) -> bool {
+    for o in ops { if o.op != "set" || o.layer == 0 || (o.field != "x" && o.field != "y") { return false } }
+    !ops.is_empty()
+}
+
+fn same_layers(a:Vec<Op>,b:Vec<Op>) -> bool {
+    let x:Vec<u64> = []
+    let y:Vec<u64> = []
+    for o in a { if place_of(x,o.layer) == x.len() { x.push(o.layer) } }
+    for o in b { if place_of(y,o.layer) == y.len() { y.push(o.layer) } }
+    if x.len() != y.len() { return false }
+    for id in x { if place_of(y,id) == y.len() { return false } }
+    true
+}
+
+fn log_index(s:State,id:u64) -> u64 {
+    for k in 0..s.log.len() { let i = s.log.len()-1-k; if s.log[i].seq == id { return i } }
+    s.log.len()
+}
+
+// The last change went on: another letter, or one more press of an arrow key.
+fn go_on(mut s:State) {
+    let ops:Vec<Op> = []
+    let i = s.log.len()
+    if s.log_view.it.several != 0 && !s.past.it.is_empty() {
+        i = log_index(s,s.log_view.it.several)
+        if i == s.log.len() { return }
+        ops = step_ops(s,s.past.it[s.past.it.len()-1])
+    } else {
+        if s.log_view.it.base.is_empty() { return }
+        let was = s.log_view.it.base[0].clone()
+        i = log_index(s,s.log_view.it.base_seq)
+        let .Some(now) = frame_now(s,was.id) else { return }
+        if i == s.log.len() { return }
+        compare_frame(was,now,mut ops)
+    }
+    if ops.is_empty() { let _ = s.log.remove(i) catch { _ => return }; s.log_view.it.base.clear(); s.log_view.it.several = 0; return }
+    s.log[i].label = tell(ops,boards_of(s,ops))
+    s.log[i].size = std.json.encode<Vec<Op>>(ops).len()
+    s.log[i].ops = move ops
+}
+
+pub fn stub() -> Project { Project { schema:1,project:"",revision:0,start:0,active:0,next_id:1,frames:[],notes:[],comments:[] } }
+
+// For words only the boards a change touches are needed, not a copy of everything.
+fn boards_of(s:State,ops:Vec<Op>) -> Project {
+    let p = stub()
+    for o in ops {
+        let id = if o.frame != 0 { o.frame } else { std.num.parse_u64(o.to) ?? 0 }
+        if o.op != "frame" && frame_at(p.frames,id) == p.frames.len() { if frame_now(s,id) is .Some(f) { p.frames.push(f.clone()) } }
+        for t in [o.from.clone(),o.to.clone()] {
+            if o.field != "target" { break }
+            let to = std.num.parse_u64(t) ?? 0
+            if frame_at(p.frames,to) == p.frames.len() { if frame_now(s,to) is .Some(f) { p.frames.push(f.clone()) } }
+        }
+    }
+    p
+}
+
+/// Called once for each message. `rev` and `by` are from before it.
+fn log_change(mut s:State,rev:u64,move by:Who,word:str,mut fx:fast.Fx<Msg>) {
+    let fresh = s.log_view.it.fresh
+    let said = std.mem.take(mut s.log_view.it.said)
+    s.log_view.it.fresh = 0
+    if s.revision == rev { return }
+    if fresh == 0 && word.is_empty() { go_on(mut s); return }
+    // One message may put several states aside, such as a value for a paragraph and its lines. The oldest counts.
+    let n = if word.is_empty() { fresh } else { 1 }
+    let back = word == "撤销"
+    let len = if back { s.future.it.len() } else { s.past.it.len() }
+    if len == 0 { return }
+    let from = len-std.num.min(n,len)
+    let load = is_load(s,if back { s.future.it[from] } else { s.past.it[from] })
+    let ops = if back { step_ops(s,s.future.it[from]) } else { steps_ops(s,from) }
+    if ops.is_empty() && !load { return }
+    if s.team.on && !load && word.is_empty() && said.is_empty() { own_ids(mut s,mut ops) }
+    let plain = word.is_empty() && said.is_empty() && !load && one_board(s,from)
+    let last = s.log.len()
+    if plain && by.kind == "user" && !s.log_view.it.base.is_empty() && last > 0 && s.log[last-1].seq == s.log_view.it.base_seq
+        && s.log_view.it.base[0].id == ops[0].frame && s.log[last-1].by.kind == "user" && only_moves(ops) && only_moves(s.log[last-1].ops) && same_layers(ops,s.log[last-1].ops) {
+        go_on(mut s)
+        return
+    }
+    let label = if load { if untouched(s) { "新建了空白项目" } else { "打开了项目${if s.title.is_empty() { "" } else { quote(s.title) }}，${s.others.len()+1} 个画板" } }
+        else if !said.is_empty() { move said } else { tell(ops,boards_of(s,ops)) }
+    if !word.is_empty() { label = "$word：$label" }
+    s.log_seq += 1
+    let size = std.json.encode<Vec<Op>>(ops).len()
+    let cut = size > MOST_ENTRY
+    s.log.push(Entry { id:if s.team.on { "s${s.team.seat}-${s.log_seq}" } else { "c-${s.log_seq}" },seq:s.log_seq,base:s.log_seq-1,by:move by,label,cut,load,undo:s.team.on && s.team_view.it.turn != 0,size:if cut { 0 } else { size },ops:if cut { [] } else { move ops } })
+    s.log_view.it.base.clear()
+    s.log_view.it.several = if word.is_empty() && n == 1 && !load && !s.past.it[from].snapshot.is_empty() { s.log_seq } else { 0 }
+    if plain { s.log_view.it.base.push(s.past.it[from].frame.clone()); s.log_view.it.base_seq = s.log_seq }
+    if load { tell_gone(mut s,mut fx); leave_team(mut s) } else if s.team.on { note_turn(mut s,s.log_seq) }
+    trim_log(mut s)
+    ask_time(mut s,mut fx)
+}
+
+fn trim_log(mut s:State) {
+    let total:u64 = 0
+    for e in s.log { total += e.size+200 }
+    while s.log.len() > MOST_ENTRIES || (total > MOST_LOG && s.log.len() > 1) {
+        let e = s.log.remove(0) catch { _ => return }
+        total -= e.size+200
+    }
+}
+
+// An app has no clock of its own. The hosts of Blood Canvas answer this name, others say it is missing.
+const CLOCK:str = "bc-now"
+
+fn ask_time(mut s:State,mut fx:fast.Fx<Msg>) {
+    if s.log_view.it.no_clock || s.log_view.it.asked { return }
+    s.log_view.it.asked = true
+    fx.asset(CLOCK)
+}
+
+/// The time came. Everything still without one happened just now.
+fn time_answer(mut s:State,msg:Msg) -> bool {
+    match msg {
+        .Device(.Asset { name,bytes }) if name == CLOCK => {
+            s.log_view.it.asked = false
+            let t = std.text.from_utf8_slice(bytes) catch { _ => return true }
+            let parts = t.trim().split(" ")
+            let ms = std.num.parse_u64(parts[0]) ?? 0
+            if ms == 0 || ms > 9007199254740991 { s.log_view.it.no_clock = true; return true }
+            if parts.len() > 1 { s.log_zone = std.num.clamp(std.num.parse_i64(parts[1]) ?? 0,-900,900).to_i32() }
+            s.log_view.it.now = ms
+            for e in mut s.log { if e.at == 0 && e.seq > s.log_view.it.untimed { e.at = ms } }
+            for c in mut s.comments { if c.at == 0 && c.home.is_empty() && c.id.starts_with("mine-") { c.at = ms } }
+            for v in mut s.versions { if v.at == 0 && v.id > s.log_view.it.untimed { v.at = ms } }
+            true
+        }
+        .Device(.No { name,.. }) if name == CLOCK => { s.log_view.it.asked = false; s.log_view.it.no_clock = true; true }
+        _ => false
+    }
+}
+
+// ---- what the panel does ----
+
+/// What the panel remembers until the app closes.
+@derive(std.Default)
+pub struct LogView {
+    pub open:bool
+    /// `versions`, `remarks`, `team`, or nothing for the changes.
+    pub page:str
+    pub remarks:RemarkView
+    pub pick:u64
+    pub more:u64
+    pub name:str
+    pub now:u64
+    // Edits put aside for undo while one message was handled, and what that message says of itself.
+    pub fresh:u64
+    said:str
+    // The board as it was before the last change, for as long as that change can go on.
+    base:Vec<Frame>
+    base_seq:u64
+    /// The entry of a change to several boards that goes on with the next key.
+    several:u64
+    // The design waiting to be applied was drawn by a model.
+    drawn:bool
+    asked:bool
+    no_clock:bool
+    // Everything up to here is from an earlier run, and its time is not now.
+    pub untimed:u64
+}
+
+pub enum LogAct { Open(bool), Page(str), Remarks, Remark(str), Post, OpenRemark(str,bool), Answer(str), Reply, Settle(str), Code(str), Invite, Join, Leave, Pick(u64), More, Revert(u64), Name(str), Keep, Return(u64), Drop(u64) }
+
+/// What `on` needs to know before a message is handled.
+fn log_word(mut s:State,msg:Msg) -> str {
+    if msg is .Device(.Http { id,.. }) && id == "local-design" { s.log_view.it.drawn = true }
+    else if msg is .Compose(_) || msg is .Paste || msg is .Import(_) || msg is .OpenFile(_) { s.log_view.it.drawn = false }
+    if s.team.on { "" } else if msg is .Undo { "撤销" } else if msg is .Redo { "重做" } else { "" }
+}
+
+fn log_action(mut s:State,a:LogAct,mut fx:fast.Fx<Msg>) {
+    match a {
+        .Open(on) => { s.log_view.it.open = on; s.log_view.it.more = 0; if on { s.shell.it.top = "log" }; if on { ask_time(mut s,mut fx) } }
+        .Page(t) => { s.log_view.it.page = t.clone(); ask_time(mut s,mut fx) }
+        .Remarks | .Remark(_) | .Post | .OpenRemark(_,_) | .Answer(_) | .Reply | .Settle(_) => remark_action(mut s,a,mut fx)
+        .Code(t) => if t.len() <= 400 { s.team_view.it.code = t.clone() }
+        .Invite => {
+            s.shell.it.started = true
+            s.log_view.it.open = true
+            s.log_view.it.page = "team"
+            s.shell.it.top = "log"
+            fx.ui.focus(ui.key("studio").child("log").child("card").child("team-body").child("code"))
+        }
+        .Join => join_team(mut s,mut fx)
+        .Leave => { tell_gone(mut s,mut fx); leave_team(mut s); s.note.it = "已离开团队，画布保留现在的样子" }
+        .More => s.log_view.it.more += 60
+        .Name(t) => {
+            let old = s.log_view.it.name.clone()
+            if t.len() > MOST_VERSION { s.note.it = "名称太长，已截短" }
+            // Taken from what was just put in, so that the rest of the name stays as it was.
+            s.log_view.it.name = if t.len() > MOST_VERSION { less_typed(old,t,t.len()-MOST_VERSION) } else { t.clone() }
+        }
+        .Pick(seq) => {
+            if s.log_view.it.pick == seq { s.log_view.it.pick = 0; return }
+            s.log_view.it.pick = seq
+            show_change(mut s,seq)
+        }
+        .Revert(seq) => { let _ = revert_change(mut s,seq,"还原") }
+        .Keep => if keep_version(mut s) { ask_time(mut s,mut fx) }
+        .Return(id) => return_to(mut s,id)
+        .Drop(id) => {
+            for i in 0..s.versions.len() { if s.versions[i].id == id { let _ = s.versions.remove(i) catch { _ => return }; break } }
+            sweep_boards(mut s)
+        }
+    }
+}
+
+// Goes to the board of a change, and selects the layer if it is still there.
+fn show_change(mut s:State,seq:u64) {
+    let i = log_index(s,seq)
+    if i == s.log.len() { return }
+    for o in s.log[i].ops.clone() {
+        if o.frame == 0 || !has_frame(s,o.frame) { continue }
+        if s.active != o.frame { let _ = to_frame(mut s,o.frame) } else { center(mut s) }
+        let k = if o.layer == 0 { 256 } else { layer_at(s.doc,o.layer) }
+        choose(mut s,if k < s.doc.layers.len() { k } else { 256 })
+        return
+    }
+}
+
+/// Whether a change belongs to the project that is open, and is whole.
+pub fn can_revert(s:State,i:u64) -> bool {
+    if s.log[i].ops.is_empty() { return false }
+    for k in i..s.log.len() { if s.log[k].load { return false } }
+    true
+}
+
+fn plain_label(t:str) -> str {
+    for w in ["撤销：","重做：","还原："] { if t.starts_with(w) { return t[w.len()..t.len()].clone() } }
+    t.clone()
+}
+
+fn revert_change(mut s:State,seq:u64,word:str) -> bool {
+    let i = log_index(s,seq)
+    if i == s.log.len() || !can_revert(s,i) { s.note.it = "这处修改不能单独$word"; return false }
+    let old = checkpoint(s)
+    let p = old.snapshot[0].clone()
+    let ops = if s.team.on && word != "还原" { only_mine(s,i) } else { s.log[i].ops.clone() }
+    let left = s.log[i].ops.len()-ops.len()
+    let (done,stayed) = revert_ops(mut p,ops)
+    let kept = stayed+left
+    if done == 0 { s.note.it = if kept > 0 { "这里后来又改过，已保留后来的内容" } else { "已经是原来的样子" }; return false }
+    if !valid_project(p) { s.note.it = "${word}后画板放不下，没有改动"; return false }
+    s.log_view.it.said = "$word：${if word == "还原" { s.log[i].label.clone() } else { plain_label(s.log[i].label) }}"
+    let x = s.cx
+    let y = s.cy
+    let _ = restore_project(mut s,p)
+    s.cx = x
+    s.cy = y
+    record(mut s,move old)
+    show_change(mut s,seq)
+    s.note.it = if kept > 0 { "已$word $done 处，另有 $kept 处后来改过，已保留" } else if word == "还原" { "已还原，可撤销" } else { "" }
+    true
+}
+
+fn boards_size(s:State) -> u64 {
+    let n:u64 = 0
+    for d in s.boards { n += std.json.encode<Board>(d).len() }
+    n
+}
+
+/// Bytes of a version's name, 32 Chinese characters.
+const MOST_VERSION:u64 = 96
+
+fn keep_version(mut s:State) -> bool {
+    let name = s.log_view.it.name.trim().clone()
+    if name.is_empty() { name = "版本 ${s.versions.len()+1}" }
+    if !good_words(name) { s.note.it = "版本名称太长"; return false }
+    if s.versions.len() >= MOST_VERSIONS { s.note.it = "最多保留 $MOST_VERSIONS 个版本，请先删掉一个"; return false }
+    let p = project_data(s)
+    let known:Vec<str> = []
+    for d in s.boards { known.push(std.json.encode<Board>(d)) }
+    let before = s.boards.len()
+    let frames:Vec<Kept> = []
+    for f in p.frames {
+        let t = std.json.encode<Board>(f.board)
+        let at = known.len()
+        for i in 0..known.len() { if known[i] == t { at = i; break } }
+        if at == known.len() { known.push(move t); s.boards.push(f.board.clone()) }
+        frames.push(Kept { id:f.id,x:f.x,y:f.y,board:at })
+    }
+    if boards_size(s) > MOST_BOARDS {
+        s.boards.truncate(before)
+        s.note.it = "版本占用的空间已满，请删掉旧版本，或导出项目另存"
+        return false
+    }
+    s.log_seq += 1
+    s.versions.push(Version { id:s.log_seq,name:name.clone(),by:Who { name:s.me.clone() },start:p.start,frames:move frames })
+    s.log_view.it.name = ""
+    s.note.it = "已保存版本${quote(name)}"
+    true
+}
+
+// Drops the boards no version uses any more.
+fn sweep_boards(mut s:State) {
+    let boards:Vec<Board> = []
+    let to:Vec<u64> = []
+    for i in 0..s.boards.len() {
+        let used = false
+        for v in s.versions { for f in v.frames { if f.board == i { used = true } } }
+        to.push(boards.len())
+        if used { boards.push(s.boards[i].clone()) }
+    }
+    s.boards = move boards
+    for v in mut s.versions { for f in mut v.frames { if f.board < to.len() { f.board = to[f.board] } } }
+}
+
+// Going back is a change like any other: it can be undone, and nothing leaves the log.
+fn return_to(mut s:State,id:u64) {
+    for v in s.versions.clone() {
+        if v.id != id { continue }
+        let old = checkpoint(s)
+        let p = old.snapshot[0].clone()
+        let frames:Vec<Frame> = []
+        for f in v.frames {
+            if f.board >= s.boards.len() { s.note.it = "版本已损坏"; return }
+            let d = s.boards[f.board].clone()
+            let i = frame_at(p.frames,f.id)
+            // Ids are never used twice.
+            if i < p.frames.len() { d.next_id = std.num.max(d.next_id,p.frames[i].board.next_id) }
+            p.reserve = std.num.max(p.reserve,d.next_id)
+            if f.id >= p.next_id { p.next_id = f.id+1 }
+            frames.push(Frame { id:f.id,x:f.x,y:f.y,board:move d })
+        }
+        p.frames = move frames
+        p.start = v.start
+        if frame_at(p.frames,p.active) == p.frames.len() { p.active = v.start }
+        if !valid_project(p) { s.note.it = "版本已损坏"; return }
+        if compare_projects(old.snapshot[0],p).is_empty() { s.note.it = "现在就是这个版本"; return }
+        let _ = restore_project(mut s,p)
+        record(mut s,move old)
+        s.log_view.it.said = "回到版本${quote(v.name)}"
+        s.note.it = "已回到版本${quote(v.name)}，可撤销"
+        return
+    }
+}

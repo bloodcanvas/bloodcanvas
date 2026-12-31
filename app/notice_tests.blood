@@ -1,0 +1,189 @@
+namespace app.tests
+
+// Tests for places where the code could be broken and no other test noticed. Found by breaking it on purpose.
+
+/// Another value for a field than the one it has, written the way the project file does.
+fn other_value(was:str,field:str) -> str {
+    if was == "true" { return "false" }
+    if was == "false" { return "true" }
+    if was.starts_with("[") { return "[1,2]" }
+    if field == "ink2" { return "3" }
+    let n = std.num.parse_i64(was) catch { _ => return "other" }
+    if n == 7 { "9" } else { "7" }
+}
+
+test "each field of a layer is kept, compared and put back by itself" {
+    let p = order_project()
+    for f in app.layer_fields() {
+        let q = p.clone()
+        let i = app.frame_at(q.frames,q.start)
+        let was = q.frames[i].board.layers[2].clone()
+        let to = other_value(app.layer_text(was,f),f)
+        app.put_layer(mut q.frames[i].board.layers[2],f,to)
+        let now = q.frames[i].board.layers[2].clone()
+        assert "$f ${app.layer_text(now,f)}" == "$f $to"
+        assert "$f ${app.same_layer(was,now)}" == "$f false"
+        let ops = app.compare_projects(p,q)
+        assert ops.len() == 1 && ops[0].field == f
+        let (done,kept) = app.revert_ops(mut q,ops)
+        assert "$f $done $kept" == "$f 1 0"
+        assert app.layer_text(q.frames[i].board.layers[2],f) == app.layer_text(was,f)
+    }
+}
+
+test "a change that somebody went on with is not put back over the later work" {
+    let s = app.State.new()
+    send(mut s,.Select(2))
+    send(mut s,.Edit("第一次"))
+    let seq = s.log[s.log.len()-1].seq
+    send(mut s,.Select(1))
+    send(mut s,.Select(2))
+    send(mut s,.Edit("第二次"))
+    let was = done(s)
+    send(mut s,.Log(.Revert(seq)))
+    assert done(s) == was && s.note.it == "这里后来又改过，已保留后来的内容"
+}
+
+/// Puts one value over a limit. False when there is no such limit.
+fn too_much(mut d:app.Board,n:u64) -> bool {
+    let most = app.MOST_SIDE
+    let long = "a".repeat(app.MOST_WORDS+1)
+    match n {
+        0 => d.w = most+1
+        1 => d.h = 0
+        2 => d.name = long
+        3 => d.name = "两\n行"
+        4 => d.layers[0].opacity = 101
+        5 => d.layers[0].opacity = 0-1
+        6 => d.layers[0].radius = most+1
+        7 => d.layers[0].radius = 0-1
+        8 => d.layers[0].stroke = most+1
+        9 => d.layers[0].stroke = 0-1
+        10 => d.layers[0].gap = most+1
+        11 => d.layers[0].gap = 0-1
+        12 => d.layers[0].padding = most+1
+        13 => d.layers[0].padding = 0-1
+        14 => d.layers[0].fixed_w = most+1
+        15 => d.layers[0].fixed_offset = most+1
+        16 => d.layers[0].fixed_offset = 0-most-1
+        17 => d.layers[0].x = 0-1
+        18 => d.layers[0].y = d.h
+        19 => d.layers[0].w = d.w+1
+        20 => d.layers[0].h = 0
+        21 => d.layers[0].text = long
+        22 => d.layers[0].text = "两\n行"
+        23 => d.layers[0].kind = "video"
+        24 => d.layers[0].width_mode = "auto"
+        25 => d.layers[0].weight = 300
+        26 => d.layers[0].align = "up"
+        27 => d.layers[0].lines = 301
+        28 => d.layers[0].shadow = 4
+        29 => d.layers[0].ink = 16
+        30 => d.layers[0].stroke_ink = 16
+        31 => d.layers[0].parent = 99
+        32 => d.paper = 16
+        33 => d.layers[1].h = 161
+        34 => d.layers[1].h = 7
+        _ => return false
+    }
+    true
+}
+
+test "a board with any value over its limit is turned away" {
+    let d = app.Board { paper:1,w:480,h:600,layers:[boxed(0,0,100,100),app.shape("text",0,200,300,24,1)] }
+    app.identify(mut d)
+    assert app.valid(d)
+    d.layers[0].opacity = 100
+    d.layers[0].radius = app.MOST_SIDE
+    d.layers[1].h = 160
+    assert app.valid(d)
+    let n:u64 = 0
+    let taken = ""
+    for k in 0..100u64 {
+        let b = d.clone()
+        if !too_much(mut b,k) { break }
+        n += 1
+        if app.valid(b) { taken.push(" $k") }
+    }
+    assert n == 35 && taken == ""
+}
+
+test "in a team the links of new pages lead to those pages, for everyone" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    deliver(mut a,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    act(mut a,.TakeItem(1))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    for d in [a.s.clone(),b.s.clone()] {
+        let links:u64 = 0
+        let boards:Vec<app.Frame> = [app.frame(d,d.doc.clone())]
+        for f in d.others { boards.push(f.clone()) }
+        for f in boards { for l in f.board.layers { if l.action == "navigate" { links += 1; assert app.has_frame(d,l.target) && l.target != f.id } } }
+        assert links == 2
+    }
+    assert art(a) == art(b)
+}
+
+test "[always] a locked layer stays as it is" (seed:u64) {
+    let r = std.rand.seeded(seed)
+    let changed = ""
+    for _ in 0..40 {
+        let s = any_design(mut r)
+        if s.doc.layers.is_empty() { continue }
+        let i = r.below(s.doc.layers.len())
+        s.doc.layers[i].locked = true
+        let was = std.json.encode<app.Layer>(s.doc.layers[i])
+        let id = s.doc.layers[i].id
+        let page = s.active
+        send(mut s,.Select(i))
+        // Links are asked for more often than chance would: only few of the edits are one.
+        let m = if r.below(4) == 0 { app.Msg.Link(pick(mut r,["back","reset"]),0) } else { any_edit(s,mut r) }
+        // These are about the page, or are how a layer is unlocked.
+        if m is .CanvasSize(_,_) || m is .RemoveBoard || m is .Style(_,_) { continue }
+        send(mut s,move m)
+        if s.active != page { continue }
+        let k = app.layer_at(s.doc,id)
+        let now = if k < s.doc.layers.len() { std.json.encode<app.Layer>(s.doc.layers[k]) } else { "gone" }
+        if now != was { changed.push("\n$was\n$now ${if s.log.is_empty() { "" } else { s.log[s.log.len()-1].label.clone() }}") }
+    }
+    assert changed == ""
+}
+
+test "undo leaves a layer alone that somebody else worked on, also when it looks as it did" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut a,.Add("button"))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    let i = b.s.doc.layers.len()-1
+    let id = b.s.doc.layers[i].id
+    let ink = b.s.doc.layers[i].ink
+    act(mut b,.Select(i))
+    act(mut b,.Paint(if ink == 4 { 5 } else { 4 }))
+    act(mut b,.Paint(ink))
+    settle(mut b,mut h)
+    settle(mut a,mut h)
+    act(mut a,.Undo)
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert app.layer_at(a.s.doc,id) < a.s.doc.layers.len() && art(a) == art(b)
+}
+
+test "two changes that meet leave no layer inside a group that is gone" {
+    let p = order_project()
+    let group = app.shape("rect",10,10,100,100,1)
+    group.kind = "group"
+    group.id = 900
+    let child = app.shape("rect",20,20,40,40,1)
+    child.id = 901
+    child.parent = 900
+    let f = p.frames[0].id
+    let add = app.Shared { id:"s1-1",by:app.Who { name:"小林" },label:"改动",ops:[app.Op { op:"add",frame:f,layer:900,to:"0",layers:[group] }] }
+    let into = app.Shared { id:"s1-2",by:app.Who { name:"小林" },label:"改动",ops:[app.Op { op:"add",frame:f,layer:901,to:"900",layers:[child] }] }
+    let away = app.Shared { id:"s2-1",by:app.Who { name:"小林" },label:"改动",ops:[app.Op { op:"remove",frame:f,layer:900 }] }
+    assert app.merge_change(mut p,add).len() == 1 && app.merge_change(mut p,into).len() == 1
+    assert app.merge_change(mut p,away).len() == 1
+    let k = app.layer_at(p.frames[0].board,901)
+    assert k < p.frames[0].board.layers.len() && p.frames[0].board.layers[k].parent == 0
+}

@@ -1,0 +1,147 @@
+namespace app
+
+// Who else is in the team's project right now: people and the assistants that work for them, on which page
+// and at which layers. It is told every two seconds and never kept. How it looks is in actors.blood.
+
+@derive(std.Json)
+pub struct MateHelper { pub agent:str,pub name:str = "",pub frame:u64 = 0,pub layers:Vec<u64> = [] }
+
+@derive(std.Json)
+pub struct Here { pub seat:u64,pub name:str,pub frame:u64 = 0,pub layers:Vec<u64> = [],pub helpers:Vec<MateHelper> = [] }
+
+@derive(std.Json)
+struct Standing { room:str,seat:u64,frame:u64,layers:Vec<u64>,helpers:Vec<MateHelper> }
+
+@derive(std.Json)
+struct Gone { room:str,seat:u64,gone:bool }
+
+const HEARTBEAT:u64 = 2
+
+/// The assistants at work for this person, once for each place.
+fn my_helpers(s:State) -> Vec<MateHelper> {
+    let out:Vec<MateHelper> = []
+    for i in 0..s.link.it.runs.len() {
+        if !at_work(s,i) || out.len() >= 12 { continue }
+        let r = s.link.it.runs[i]
+        let h = MateHelper { agent:r.by.agent.clone(),name:short(r.by.model,40) }
+        for a in s.link.it.asked { if a.run == r.run && !a.ended { h.frame = a.about.frame; h.layers = a.about.ids.clone() } }
+        let known = false
+        for o in out { if o.agent == h.agent && o.name == h.name && o.frame == h.frame { known = true } }
+        if !known { out.push(move h) }
+    }
+    out
+}
+
+fn tell_place(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.team.on || s.team.seq < s.team.until || !s.team_view.it.here_call.is_empty() { return }
+    let ids:Vec<u64> = []
+    for i in chosen(s) { ids.push(s.doc.layers[i].id) }
+    let p = std.json.encode<Standing>(Standing { room:s.team.room.clone(),seat:s.team.seat,frame:s.active,layers:move ids,helpers:my_helpers(s) })
+    s.team_view.it.silent += 1
+    if p == s.team_view.it.place && s.team_view.it.silent < HEARTBEAT { return }
+    s.team_view.it.silent = 0
+    s.team_view.it.here_call = bridge_call(mut s,"team-here","POST","/v1/team/here",p,8000,mut fx)
+    s.team_view.it.place = move p
+}
+
+/// Says goodbye, so that nobody waits for the silence to tell.
+fn tell_gone(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.team.on || !s.link.it.online { return }
+    let g = std.json.encode<Gone>(Gone { room:s.team.room.clone(),seat:s.team.seat,gone:true })
+    let _ = bridge_call(mut s,"team-gone","POST","/v1/team/here",g,8000,mut fx)
+}
+
+fn forget_mates(mut s:State) {
+    s.team_view.it.online.clear()
+    s.team_view.it.here.clear()
+    s.team_view.it.turn_seen = 0
+    s.team_view.it.place = ""
+}
+
+/// Everybody but this window.
+pub fn others_here(s:State) -> Vec<Here> {
+    let out:Vec<Here> = []
+    if !s.team.on { return out }
+    for m in s.team_view.it.here { if m.seat != s.team.seat { out.push(m.clone()) } }
+    out
+}
+
+fn person(m:Here) -> Actor { Actor { id:"seat-${m.seat}",name:short(m.name,24),letter:person_letter(m.name),color:person_ink(m.name) } }
+
+fn helper_of(m:Here,h:MateHelper) -> Actor {
+    let a = actor_of(By { agent:h.agent.clone(),model:h.name.clone() })
+    a.id = "seat-${m.seat}-${h.agent}"
+    a.name = "${short(m.name,24)}的 ${a.name}"
+    a
+}
+
+/// Tags for the canvas: a frame round what somebody chose, only the name at a page.
+fn mates_at(s:State,mut out:Vec<Presence>) {
+    for m in others_here(s) {
+        let d = board_of(s,m.frame) ?? continue
+        let some:Vec<u64> = []
+        for id in m.layers { if layer_at(d,id) < d.layers.len() { some.push(id) } }
+        let quiet = some.is_empty()
+        if ground_of(s,m.frame,some) is .Some(at) { out.push(Presence { who:person(m),doing:"",at,quiet }) }
+        for h in m.helpers { if ground_of(s,h.frame,h.layers) is .Some(at) { out.push(Presence { who:helper_of(m,h),doing:"正在改",at }) } }
+    }
+}
+
+/// Everybody once, also when they have two windows open.
+fn mates_in(s:State,mut out:Vec<Mate>) {
+    let names:Vec<str> = []
+    for m in others_here(s) {
+        if m.name == s.me || place_of_word(names,m.name) < names.len() { continue }
+        names.push(m.name.clone())
+        out.push(Mate { who:person(m),state:"here" })
+    }
+}
+
+/// Goes to the page somebody is on, and to what they chose there.
+fn visit_mate(mut s:State,id:str) -> bool {
+    for m in others_here(s) {
+        if id != "seat-${m.seat}" { continue }
+        if !has_frame(s,m.frame) { s.note.it = "${m.name}所在的画板还没有同步过来"; return true }
+        let _ = to_frame(mut s,m.frame)
+        if ground_of(s,m.frame,m.layers) is .Some(at) { fit_row(mut s,at.x,at.y,at.r,at.b,false) }
+        return true
+    }
+    false
+}
+
+fn mate_place(s:State,m:Here) -> str {
+    let d = board_of(s,m.frame) ?? return ""
+    short(frame_name(d,m.frame),24)
+}
+
+fn mate_rows(mut v:ui.View<Msg>,s:State) {
+    let mates = others_here(s)
+    v.scroll("mates",ui.Box { h:.Fill,gap:2.0 }) { mut v =>
+        v.row("me",ui.Box { h:.Fixed(HIT),align:.Center,gap:8.0,pad:ui.Insets.xy(4.0,0.0) }) { mut v =>
+            person_mark(mut v,s.me)
+            words(mut v,"name","${short(s.me,24)}（我）",12.0,ui.FACE_REGULAR,INK)
+        }
+        for m in mates {
+            let st = v.style(ui.Style { radius:6.0,hover_bg:tint(SOFT) })
+            v.col("mate-${m.seat}",ui.Box { style:st }) { mut v =>
+                v.on_click(.Ui(.Visit("seat-${m.seat}",0.0,0.0)))
+                v.row("who",ui.Box { h:.Fixed(HIT),align:.Center,gap:8.0,pad:ui.Insets.xy(4.0,0.0) }) { mut v =>
+                    person_mark(mut v,m.name)
+                    words(mut v,"name",short(m.name,24),12.0,ui.FACE_REGULAR,INK)
+                    words(mut v,"at",mate_place(s,m),11.0,ui.FACE_REGULAR,MUTED)
+                }
+                for i in 0..m.helpers.len() {
+                    let h = m.helpers[i]
+                    v.row_ix(i,ui.Box { h:.Fixed(20.0),pad:ui.Insets { left:32.0 } }) { mut v => words(mut v,"h","${actor_of(By { agent:h.agent.clone(),model:h.name.clone() }).name} 正在做",11.0,ui.FACE_REGULAR,MUTED) }
+                }
+            }
+            v.describe_label("${m.name}，点按前往")
+        }
+    }
+}
+
+fn person_mark(mut v:ui.View<Msg>,name:str) {
+    v.stack("mark",ui.Box { w:.Fixed(20.0),h:.Fixed(20.0),style:v.style(ui.Style { radius:10.0,bg:tint(person_ink(name)) }) }) { mut v =>
+        let _ = v.paint_text(person_letter(name),ui.PaintText { at:ui.Rect.new(0.0,3.0,20.0,14.0),color:ui.Color.from_rgb(0xffffff,1.0),font:ui.Font.aligned(10.0,ui.FACE_SEMIBOLD,.Center) })
+    }
+}

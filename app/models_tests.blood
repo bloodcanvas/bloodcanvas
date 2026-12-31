@@ -1,0 +1,211 @@
+namespace app.tests
+
+const TWO:str = "\"agents\":[{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":true,\"models\":[{\"id\":\"c-max\",\"name\":\"C Max\",\"levels\":[\"low\",\"high\"],\"level\":\"low\"}]},{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":true,\"models\":[{\"id\":\"neon\",\"name\":\"Gemini 4 Neon\",\"levels\":[\"low\",\"medium\",\"high\"],\"level\":\"low\"},{\"id\":\"pro\",\"name\":\"Gemini 4 Pro\",\"levels\":[\"medium\"],\"level\":\"medium\"},{\"id\":\"mini\",\"name\":\"Mini\",\"levels\":[],\"level\":\"\"}]},{\"id\":\"claude\",\"name\":\"Claude Code\",\"ready\":false,\"why\":\"没有找到命令\",\"models\":[]}]"
+const TALKS:str = "\"sessions\":[{\"id\":\"s-1\",\"title\":\"二手相机\",\"agents\":[\"agy\",\"codex\"],\"busy\":true,\"at\":1800000000000},{\"id\":\"s-2\",\"title\":\"夜跑\",\"agents\":[\"codex\"],\"busy\":false,\"at\":1700000000000}]"
+
+fn rich_desk() -> Desk {
+    let d = desk()
+    let _ = reply(mut d,"/v1/state",HELLO.replace("\"busy\":false","\"busy\":false,$TWO,$TALKS"))
+    let _ = reply(mut d,"/v1/sync",DONE)
+    act(mut d,.Select(999))
+    d
+}
+
+fn said(mut d:Desk,t:str) -> str {
+    act(mut d,.Say(t.clone()))
+    act(mut d,.SendChat)
+    if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    take_call(mut d,"/v1/chat").body.clone()
+}
+
+test "without a choice the bridge decides, and a chosen model and level go with the words" {
+    let d = rich_desk()
+    assert d.s.link.it.rich && d.s.link.it.helpers.len() == 3 && app.with_now(d.s).is_empty()
+    assert !said(mut d,"画一页").contains("\"with\"")
+    d = rich_desk()
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    act(mut d,.Ui(.Model("agy","neon")))
+    assert d.s.shell.it.menu.is_empty()
+    act(mut d,.Ui(.Level("high")))
+    let body = said(mut d,"画一页")
+    assert body.contains("\"with\":[{\"agent\":\"agy\",\"model\":\"neon\",\"level\":\"high\"}]") && body.contains("\"session\":\"\"")
+}
+
+test "an assistant that is not there keeps its letter, in grey" {
+    let (letter,color) = app.tag_look("off:claude")
+    assert letter == "C" && color == 0xa8a8a4
+}
+
+test "only levels the model has can be chosen, in words for people" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Model("agy","pro")))
+    act(mut d,.Ui(.Level("high")))
+    assert app.with_now(d.s)[0].level == "medium" && app.level_name("medium") == "均衡" && app.level_name("xhigh") == "最仔细"
+    act(mut d,.Ui(.Model("agy","mini")))
+    let (levels,_) = app.levels_now(d.s)
+    assert levels.is_empty()
+}
+
+test "up to three models draw the same request, one direction each" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Versus(true)))
+    act(mut d,.Ui(.Model("agy","neon")))
+    act(mut d,.Ui(.Model("codex","c-max")))
+    act(mut d,.Ui(.Model("agy","pro")))
+    act(mut d,.Ui(.Model("agy","mini")))
+    assert app.with_now(d.s).len() == 3 && d.s.note.it.contains("3")
+    act(mut d,.Ui(.Model("agy","pro")))
+    assert app.with_now(d.s).len() == 2 && app.ways_of(d.s) == 2
+    let body = said(mut d,"画一页")
+    assert body.contains("\"directions\":2") && body.contains("neon") && body.contains("c-max")
+    // One place is changed by one model.
+    let one = rich_desk()
+    one.s.with = d.s.with.clone()
+    one.s.versus = true
+    act(mut one,.Select(1))
+    let change = said(mut one,"大一点")
+    assert change.contains("\"directions\":1") && !change.contains("c-max")
+    act(mut d,.Ui(.Versus(false)))
+    assert app.with_now(d.s).len() == 1
+}
+
+test "a model that is gone is not sent, and the choice is kept for next time" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Model("codex","c-max")))
+    let saved = std.json.encode<app.State>(d.s)
+    assert (fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new()).with[0].model == "c-max"
+    d.s.with = [app.With { agent:"codex",model:"old",level:"low" }]
+    assert app.with_now(d.s).is_empty()
+    d.s.with = [app.With { agent:"claude",model:"",level:"" }]
+    assert app.with_now(d.s).is_empty()
+}
+
+// What the bridge says before an assistant has listed its models.
+const UNREAD:str = "\"agents\":[{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":true,\"models\":[{\"id\":\"\",\"name\":\"默认\",\"levels\":[],\"level\":\"\"}]}]"
+
+test "a kept choice is shown and sent while the list of models is still being read" {
+    let d = desk()
+    d.s.with = [app.With { agent:"agy",model:"neon",level:"high" }]
+    // Nothing is known of any assistant yet.
+    assert app.with_now(d.s).len() == 1
+    let _ = reply(mut d,"/v1/state",HELLO.replace("\"busy\":false","\"busy\":false,$UNREAD,$TALKS"))
+    let _ = reply(mut d,"/v1/sync",DONE)
+    act(mut d,.Select(999))
+    assert app.with_now(d.s).len() == 1 && app.with_words(d.s,app.with_now(d.s)) == "neon"
+    let (levels,now) = app.levels_now(d.s)
+    assert levels.len() == 1 && now == "high" && !app.with_now(d.s).is_empty()
+    assert said(mut d,"画一页").contains("\"with\":[{\"agent\":\"agy\",\"model\":\"neon\",\"level\":\"high\"}]")
+    // The list is there: its name for the model, or the bridge's choice when the model is gone.
+    app.read_helpers(mut d.s,std.bytes.of_str("{$TWO,$TALKS}"))
+    assert app.with_words(d.s,app.with_now(d.s)) == "Gemini 4 Neon"
+    d.s.with[0].model = "old"
+    assert app.with_now(d.s).is_empty() && app.with_words(d.s,app.with_now(d.s)) == "自动"
+}
+
+test "every conversation has its own words, and switching stops nothing" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Talk("s-1")))
+    let one = "{\"role\":\"user\",\"text\":\"相机的话\",\"session\":\"s-1\"}"
+    let two = "{\"role\":\"user\",\"text\":\"夜跑的话\",\"session\":\"s-2\"}"
+    let run = run_body("r-1",1,1,"working","相机",two_screens("drawing","waiting")).replace("\"error\"","\"session\":\"s-1\",\"error\"")
+    deliver(mut d,3,"${item(1,"message",one)},${item(2,"message",two)},${item(3,"run",run)}")
+    assert d.s.link.it.log[0].text == "相机的话" && app.batch_shown(d.s,"b-1",true) && app.talk_title(d.s) == "二手相机"
+    act(mut d,.Ui(.Talk("s-2")))
+    assert d.s.link.it.log[0].text == "夜跑的话" && !app.batch_shown(d.s,"b-1",true)
+    assert waiting(d,"/v1/stop") == 0 && app.ghost_rows(d.s).len() == 1
+    assert said(mut d,"再来").contains("\"session\":\"s-2\"")
+}
+
+test "the first words of a new conversation give it its number" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Talk("s-1")))
+    act(mut d,.Ui(.Talk("")))
+    assert app.talk_title(d.s) == "新设计" && d.s.link.it.log.is_empty()
+    act(mut d,.Say("一"))
+    act(mut d,.SendChat)
+    if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    act(mut d,.Say("二"))
+    act(mut d,.SendChat)
+    let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\"],\"session\":\"s-9\"}")
+    assert d.s.talk == "s-9"
+    assert take_call(mut d,"/v1/chat").body.contains("\"session\":\"s-9\"")
+    act(mut d,.Ui(.DropTalk("s-2")))
+    let gone = take_call(mut d,"/v1/session").body.clone()
+    assert gone.contains("s-2") && gone.contains("\"gone\":true") && d.s.link.it.talks.len() == 1
+}
+
+test "replies, directions, pages and the history say which model made them" {
+    let by = "\"by\":{\"agent\":\"agy\",\"model\":\"Gemini 4 Neon\",\"level\":\"low\",\"seconds\":51}"
+    let d = blank_desk()
+    let run = run_body("r-1",1,1,"done","一",two_screens("ready","ready")).replace("\"error\"","$by,\"error\"")
+    deliver(mut d,3,"${item(1,"message","{\"role\":\"agent\",\"text\":\"画好了\",$by}")},${item(2,"screens",run_screens("r-1","scr-1"))},${item(3,"run",run)}")
+    assert d.s.link.it.log[0].foot == "Gemini 4 Neon · 快 · 51 秒"
+    act(mut d,.TakeItem(2))
+    assert d.s.made.len() == 2 && d.s.made[0].by.model == "Gemini 4 Neon" && app.has_frame(d.s,d.s.made[1].frame)
+    assert d.s.log[d.s.log.len()-1].by.name == "反重力 Gemini 4 Neon"
+    let saved = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(d.s))) ?? app.State.new()
+    assert saved.made.len() == 2
+}
+
+test "the conversations answer real presses at every size" {
+    for size in [(1440.0f32,900.0f32),(1040.0,720.0)] {
+        let (w,h) = size
+        let p = pane_of(rich_desk().s,w,h)
+        press_id(mut p,ui.key("studio").child("desk").child("side").child("talk"))
+        press_id(mut p,ui.key("studio").child("talks").child("card").child("list").child("talk-1"))
+        assert p.s.talk == "s-2" && p.s.shell.it.menu.is_empty()
+    }
+}
+
+fn talk_of(d:Desk,id:str) -> str {
+    for t in d.s.link.it.talks { if t.id == id { return t.title.clone() } }
+    ""
+}
+
+test "a conversation is renamed in the list and keeps its name until the bridge knows it" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Menu("talks",0.0,0.0)))
+    act(mut d,.Ui(.NameTalk("s-2")))
+    assert d.s.shell.it.text == "夜跑" && d.s.shell.it.menu == "talks"
+    act(mut d,.Ui(.Type("talk/s-2","  城市 \"夜跑\"  ")))
+    act(mut d,.Ui(.Enter("talk/s-2")))
+    // The list stays open, the other one and the open conversation are as they were.
+    assert d.s.shell.it.menu == "talks" && d.s.shell.it.key.is_empty() && d.s.talk.is_empty()
+    assert talk_of(d,"s-2") == "城市 \"夜跑\"" && talk_of(d,"s-1") == "二手相机"
+    assert d.calls.len() > 0 && waiting(d,"/v1/session") == 1
+    // An answer from before does not bring the old name back.
+    app.read_helpers(mut d.s,std.bytes.of_str(HELLO.replace("\"busy\":false","\"busy\":false,$TWO,$TALKS")))
+    assert talk_of(d,"s-2") == "城市 \"夜跑\""
+    let sent = reply(mut d,"/v1/session",DONE).body.clone()
+    assert sent.contains("\"id\":\"s-2\"") && sent.contains("城市 \\\"夜跑\\\"") && !sent.contains("gone")
+}
+
+test "Escape and an empty name leave a conversation as it is, and a refused name comes back" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Menu("talks",0.0,0.0)))
+    act(mut d,.Ui(.NameTalk("s-2")))
+    act(mut d,.Ui(.Type("talk/s-2","别的")))
+    act(mut d,.Ui(.Cancel))
+    assert talk_of(d,"s-2") == "夜跑" && d.s.shell.it.menu == "talks"
+    act(mut d,.Ui(.NameTalk("s-2")))
+    act(mut d,.Ui(.Type("talk/s-2","   ")))
+    act(mut d,.Ui(.Enter("talk/s-2")))
+    assert talk_of(d,"s-2") == "夜跑" && waiting(d,"/v1/session") == 0
+    act(mut d,.Ui(.NameTalk("s-2")))
+    act(mut d,.Ui(.Type("talk/s-2","别的")))
+    act(mut d,.Ui(.CloseMenu))
+    assert talk_of(d,"s-2") == "别的" && d.s.shell.it.menu.is_empty()
+    lose(mut d,"/v1/session")
+    assert talk_of(d,"s-2") == "夜跑" && d.s.note.it.contains("没有改名")
+}
+
+test "the name is typed where it stood in the list" {
+    let p = sample_pane()
+    let d = rich_desk()
+    p.s.link.it = d.s.link.it.clone()
+    tell(mut p,.Ui(.Menu("talks",0.0,0.0)))
+    tell(mut p,.Ui(.NameTalk("s-2")))
+    present(mut p)
+    assert p.w.rect_of(app.talks_id().child("name").child("input")) is .Some(_)
+    assert !app.glyph("pencil").is_empty()
+}

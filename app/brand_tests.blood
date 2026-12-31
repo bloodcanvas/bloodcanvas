@@ -1,0 +1,12 @@
+namespace app.tests
+
+test "a model carries the mark of who makes it, whichever assistant offers it" {
+    assert app.model_mark("agy","Gemini 4 Neon") == "gemini"
+    assert app.model_mark("agy","Claude Opus 5.5") == "claude"
+    assert app.model_mark("codex","GPT-6.3-Astra") == "openai"
+    assert app.model_mark("pi","something else") == "pi" && app.model_mark("claude-code","") == "claude"
+}
+
+test "an assistant nobody knows has no mark, so it keeps its letter" {
+    assert app.has_mark("agy") && app.has_mark("codex") && !app.has_mark("") && !app.has_mark("other")
+}

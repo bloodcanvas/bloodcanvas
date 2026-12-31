@@ -1,0 +1,132 @@
+namespace app.tests
+
+// Pages of one design. `links` are pairs of the pages' numbers, counted from 1.
+fn design_of(names:Vec<str>,links:Vec<(u64,u64)>) -> (Vec<app.Board>,Vec<u64>) {
+    let pages:Vec<app.Board> = []
+    let ids:Vec<u64> = []
+    for i in 0..names.len() {
+        let d = app.Board { paper:1,name:names[i].clone(),layers:[app.Layer { id:1,kind:"text",text:"${names[i]}的内容",x:20,y:80,w:240,h:30,ink:0 }] }
+        for (from,to) in links { if from == i+1 { d.layers.push(button_to(to)) } }
+        app.identify(mut d)
+        pages.push(move d)
+        ids.push(i+1)
+    }
+    (pages,ids)
+}
+
+/// A console of three pages, one of which nothing leads to, and then a parcel app of two.
+fn two_designs() -> app.State {
+    let s = app.State { others:[] }
+    let (pages,ids) = design_of(["任务","运行记录","空状态"],[(1,2),(2,1)])
+    assert app.add_group(mut s,pages,ids,0)
+    app.note_taken(mut s,"screens/one",[app.Card { seq:1,id:"one",intent:"" }],3,0)
+    let (more,these) = design_of(["查快递","物流"],[(1,2),(2,1)])
+    assert app.add_group(mut s,more,these,0)
+    app.note_taken(mut s,"screens/two",[app.Card { seq:2,id:"two",intent:"" }],2,0)
+    s
+}
+
+test "an export holds the design that is looked at, from its first page" {
+    let s = two_designs()
+    let parcel = s.start_id
+    assert app.html(s).contains("查快递的内容") && !app.html(s).contains("任务的内容")
+    send(mut s,.Focus(parcel-2))
+    assert s.doc.name == "运行记录"
+    let h = app.html(s)
+    assert h.contains("任务的内容") && h.contains("运行记录的内容") && !h.contains("查快递的内容")
+    assert h.contains("\"start\":\"s${parcel-3}\"") && app.code_words(s,"/a").contains("从「任务」开始")
+    assert app.left_out(s) == s.others.len()-1
+    // Looking changes nothing that is kept.
+    assert s.start_id == parcel
+}
+
+test "a page that nothing leads to stays with the design it was taken with" {
+    let s = two_designs()
+    let parcel = s.start_id
+    send(mut s,.Focus(parcel-1))
+    assert s.doc.name == "空状态" && app.html(s).contains("任务的内容")
+    send(mut s,.Focus(parcel-3))
+    send(mut s,.StartHere)
+    send(mut s,.Focus(parcel-1))
+    assert app.html(s).contains("任务的内容") && !app.html(s).contains("空状态的内容")
+}
+
+test "a start that the person chose holds in its own design" {
+    let s = two_designs()
+    let parcel = s.start_id
+    send(mut s,.Focus(parcel+1))
+    send(mut s,.StartHere)
+    send(mut s,.Focus(parcel))
+    assert app.html(s).contains("\"start\":\"s${parcel+1}\"")
+}
+
+test "a blank board does not take the place of the design" {
+    let s = two_designs()
+    send(mut s,.NewBoard(false))
+    assert s.doc.layers.is_empty() && app.html(s).contains("查快递的内容")
+}
+
+test "the player shows the design that is looked at, and goes back to its first page" {
+    let s = two_designs()
+    let parcel = s.start_id
+    send(mut s,.Focus(parcel-2))
+    send(mut s,.Present)
+    assert s.play.it == parcel-3 && app.tour_pages(s).len() == 2
+    send(mut s,.Follow(parcel-2))
+    send(mut s,.Reset)
+    assert s.play.it == parcel-3
+    send(mut s,.Play(0))
+    send(mut s,.Focus(parcel+1))
+    send(mut s,.Present)
+    assert s.play.it == parcel
+}
+
+test "a design of one page is given away while it is looked at" {
+    let s = app.State { others:[] }
+    let (one,first) = design_of(["录屏官网"],[])
+    assert app.add_group(mut s,one,first,0)
+    let site = s.active
+    let (two,second) = design_of(["查快递"],[])
+    assert app.add_group(mut s,two,second,0)
+    send(mut s,.Focus(site))
+    assert app.html(s).contains("录屏官网的内容") && !app.html(s).contains("查快递的内容")
+}
+
+test "with several designs the file is named after the project and the page it begins with" {
+    let s = two_designs()
+    s.title = "定时任务后台"
+    assert app.html(s).contains("<title>定时任务后台 · 查快递</title>") && app.html(s).contains(" data-file=\"定时任务后台 · 查快递.html\"")
+    send(mut s,.Focus(s.start_id-2))
+    assert app.html(s).contains("<title>定时任务后台 · 任务</title>")
+    // The end of a long name does not push the page out.
+    s.title = "名".repeat(66)
+    assert app.html(s).contains(" · 任务.html\"")
+    s.title = ""
+    assert app.html(s).contains("<title>任务</title>")
+}
+
+test "one design keeps the name of the project, also beside a blank board" {
+    let s = app.State { others:[] }
+    let (pages,ids) = design_of(["任务","运行记录","空状态"],[(1,2)])
+    assert app.add_group(mut s,pages,ids,0)
+    app.note_taken(mut s,"screens/one",[app.Card { seq:1,id:"one",intent:"" }],3,0)
+    s.title = "定时任务后台"
+    send(mut s,.NewBoard(false))
+    assert app.html(s).contains("<title>定时任务后台</title>")
+}
+
+test "a button that leads nowhere is named, also when its page is left out" {
+    let s = delivery_sample()
+    s.others[0].board.layers[0].target = 55
+    // The open page is a design of its own without that link.
+    assert app.html(s).contains("确认报名") && !app.html(s).contains("流程首页")
+    assert app.dead_links(s).contains("流程首页「继续」")
+    send(mut s,.Publish)
+    assert s.note.it.contains("流程首页「继续」")
+    // On its own page it is named once.
+    app.activate(mut s,1)
+    assert app.dead_links(s).contains("1 处") && app.dead_links(s).contains("流程首页「继续」")
+    // What nobody sees leads nowhere either, and is not worth a word.
+    s.doc.layers[0].hidden = true
+    assert app.dead_links(s).is_empty()
+}

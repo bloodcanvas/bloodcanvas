@@ -1,0 +1,320 @@
+namespace app.tests
+
+const SHOPS:str = "\"services\":[{\"id\":\"deepseek\",\"name\":\"DeepSeek\",\"page\":\"https://platform.deepseek.com/api_keys\"},{\"id\":\"kimi\",\"name\":\"Kimi\",\"page\":\"https://platform.moonshot.cn/console/api-keys\"},{\"id\":\"qwen\",\"name\":\"通义千问\",\"page\":\"https://bailian.console.aliyun.com\"},{\"id\":\"zhipu\",\"name\":\"智谱\",\"page\":\"https://open.bigmodel.cn\"},{\"id\":\"minimax\",\"name\":\"MiniMax\",\"page\":\"https://platform.minimaxi.com\"},{\"id\":\"openai\",\"name\":\"OpenAI\",\"page\":\"https://platform.openai.com/api-keys\"},{\"id\":\"gemini\",\"name\":\"Gemini\",\"page\":\"https://aistudio.google.com/apikey\"},{\"id\":\"openrouter\",\"name\":\"OpenRouter\",\"page\":\"https://openrouter.ai/keys\"}]"
+const NO_KEY:str = "\"service\":\"\",\"ready\":false,\"checking\":false,\"failed\":\"\",\"say\":\"\""
+const HAS_KEY:str = "\"service\":\"deepseek\",\"ready\":true,\"checking\":false,\"failed\":\"\",\"say\":\"\""
+// Not a key of anybody.
+const SAMPLE:str = "test-not-a-key-123"
+
+// The Mac as the bridge tells it. `others`: neither Codex nor the other one is there, or both work.
+fn keyed(others:bool,fields:str) -> str {
+    let ready = fields.contains("\"ready\":true")
+    let old = "{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":$others,\"state\":\"${if others { "ready" } else { "missing" }}\",\"why\":\"${if others { "" } else { "没有安装" }}\",\"models\":[]},{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":$others,\"state\":\"${if others { "ready" } else { "missing" }}\",\"why\":\"${if others { "" } else { "没有安装" }}\",\"models\":[]}"
+    let own = "{\"id\":\"builtin\",\"name\":\"内置\",\"ready\":$ready,\"state\":\"${if ready { "ready" } else { "key" }}\",\"why\":\"${if ready { "" } else { "还没有填密钥" }}\",\"models\":[${if ready { "{\"id\":\"ds-chat\",\"name\":\"DeepSeek Chat\",\"levels\":[\"low\",\"high\"],\"level\":\"low\"},{\"id\":\"ds-think\",\"name\":\"DeepSeek Think\",\"levels\":[],\"level\":\"\"}" } else { "" }}]}"
+    let need = if others || ready { "" } else { ",\"need\":{\"state\":\"missing\",\"say\":\"这台 Mac 上没有找到反重力或 Codex，画图要用其中一个。\",\"step\":\"\",\"command\":\"curl x\"}" }
+    "{\"api\":1,\"workspace\":\"w\",\"seq\":0,\"busy\":false,\"agents\":[$old,$own],\"sessions\":[]$need,\"setup\":{\"have\":\"\",\"source\":\"releases.openai.com\",\"mb\":178},\"builtin\":{$SHOPS,$fields}}"
+}
+
+fn key_desk(others:bool) -> Desk {
+    let d = started(["--canvas-server"])
+    let _ = reply(mut d,"/v1/state",keyed(others,NO_KEY))
+    d
+}
+
+// The same, and what is asked of the safe storage.
+fn act_safe(mut d:Desk,move m:app.Msg) -> str {
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut d.s,move m,mut fx)
+    let out = ""
+    for a in fx.asks { match a { .Keep { name,secret } => out.push("keep $name ${secret == SAMPLE};"),.Recall { name } => out.push("recall $name;"),.Forget { name } => out.push("forget $name;"),_ => {} } }
+    hear(mut d,move fx)
+    out
+}
+
+fn state_safe(mut d:Desk,json:str) -> str {
+    if waiting(d,"/v1/state") == 0 { beat(mut d); beat(mut d) }
+    // One asked before the key was sent is not waited for any more.
+    while waiting(d,"/v1/state") > 1 { let _ = take_call(mut d,"/v1/state") }
+    let c = take_call(mut d,"/v1/state")
+    act_safe(mut d,.Device(.Http { id:c.id.clone(),status:200,body:std.bytes.of_str(json) }))
+}
+
+fn type_key(mut d:Desk,t:str) {
+    d.s.link.it.key.put(t)
+}
+
+fn fill_key(mut d:Desk) {
+    act(mut d,.Ui(.KeyForm("side")))
+    act(mut d,.Ui(.KeyShop("deepseek")))
+    type_key(mut d,SAMPLE)
+}
+
+fn form_id() -> ui.Id { right_id("side").child("key") }
+
+test "a key is sent once, checked, and kept only when it works, and never stands in anything that is written down" {
+    let d = key_desk(true)
+    act(mut d,.Ui(.KeyForm("side")))
+    assert d.s.shell.it.menu == "models-side" && d.s.shell.it.who == "builtin" && app.key_open(d.s)
+    // Without a service or a key nothing goes out.
+    act(mut d,.Ui(.KeySave))
+    assert waiting(d,"/v1/key") == 0 && !d.s.link.it.key_note.is_empty()
+    fill_key(mut d)
+    assert act_safe(mut d,.Ui(.KeySave)) == ""
+    act(mut d,.Ui(.KeySave))
+    assert waiting(d,"/v1/key") == 1 && app.key_busy(d.s)
+    let c = reply(mut d,"/v1/key",DONE)
+    assert c.is_local() && !c.url.contains(SAMPLE) && c.body == "{\"do\":\"set\",\"service\":\"deepseek\",\"key\":\"$SAMPLE\",\"check\":true}"
+    assert state_safe(mut d,keyed(true,"\"service\":\"deepseek\",\"ready\":false,\"checking\":true,\"failed\":\"\",\"say\":\"\"")) == ""
+    assert app.key_busy(d.s) && app.side_line(d.s,app.pick_sides(d.s)[3]).contains("检查")
+    // Asked every second while it is checked, also with the card closed.
+    act(mut d,.Ui(.CloseMenu))
+    beat(mut d)
+    assert waiting(d,"/v1/state") == 1
+    assert state_safe(mut d,keyed(true,HAS_KEY)) == "keep builtin-deepseek true;"
+    assert d.s.key_service == "deepseek" && d.s.link.it.key.is_empty() && !app.key_open(d.s)
+    // Once is enough.
+    assert state_safe(mut d,keyed(true,HAS_KEY)) == ""
+    let written = std.json.encode<app.State>(d.s)
+    assert !written.contains(SAMPLE) && !whole(d.s).contains(SAMPLE) && written.contains("deepseek")
+}
+
+test "each failure says what is wrong, keeps the typed key and offers the same again" {
+    for (failed,part) in [("refused","密钥"),("funds","余额"),("region","地区"),("offline","网络"),("service","没有回应")] {
+        let d = key_desk(true)
+        fill_key(mut d)
+        act(mut d,.Ui(.KeySave))
+        let _ = reply(mut d,"/v1/key",DONE)
+        assert state_safe(mut d,keyed(true,"\"service\":\"deepseek\",\"ready\":false,\"checking\":false,\"failed\":\"$failed\",\"say\":\"\"")) == ""
+        assert app.key_says(d.s).contains(part) && !d.s.link.it.key.is_empty() && app.key_open(d.s) && !app.key_busy(d.s)
+        assert d.s.key_service.is_empty()
+        act(mut d,.Ui(.KeySave))
+        assert waiting(d,"/v1/key") == 1
+    }
+    // The server says it better, and a refusal of the request itself is said too.
+    let d = key_desk(true)
+    fill_key(mut d)
+    act(mut d,.Ui(.KeySave))
+    let _ = reply(mut d,"/v1/key","{\"ok\":false,\"error\":\"没有这个服务\"}")
+    assert app.key_says(d.s) == "没有这个服务" && !app.key_busy(d.s)
+    act(mut d,.Ui(.KeySave))
+    lose(mut d,"/v1/key")
+    assert !app.key_busy(d.s) && !app.key_says(d.s).is_empty()
+}
+
+test "the key is handed over again when the app starts and when the server does, without a check" {
+    let d = started(["--canvas-server"])
+    d.s.key_service = "deepseek"
+    assert state_safe(mut d,keyed(true,NO_KEY)) == "recall builtin-deepseek;"
+    // Asked for once, while the system may still be asking the person.
+    assert state_safe(mut d,keyed(true,NO_KEY)) == "" && app.key_busy(d.s)
+    act(mut d,.Device(.Recalled { name:"builtin-deepseek",secret:SAMPLE }))
+    let c = reply(mut d,"/v1/key",DONE)
+    assert c.body == "{\"do\":\"set\",\"service\":\"deepseek\",\"key\":\"$SAMPLE\",\"check\":false}"
+    // Not kept again: it came from there.
+    assert state_safe(mut d,keyed(true,HAS_KEY)) == "" && d.s.note.it.is_empty()
+    beat(mut d)
+    lose(mut d,"/v1/inbox")
+    beat(mut d)
+    // Read anew: another window may have removed it.
+    assert state_safe(mut d,keyed(true,NO_KEY)) == "recall builtin-deepseek;" && waiting(d,"/v1/key") == 0
+    let e = desk()
+    e.s = d.s.clone()
+    act(mut e,.Device(.No { name:"builtin-deepseek",why:.Missing }))
+    assert waiting(e,"/v1/key") == 0 && e.s.key_service.is_empty()
+    // When only the reading fails, the one in memory still does.
+    act(mut d,.Device(.No { name:"builtin-deepseek",why:.Failed }))
+    assert reply(mut d,"/v1/key",DONE).body.contains("\"check\":false") && d.s.key_service == "deepseek"
+    // Somebody who never filled one in is never asked by the system.
+    let d = started(["--canvas-server"])
+    assert state_safe(mut d,keyed(true,NO_KEY)) == "" && waiting(d,"/v1/key") == 0
+}
+
+test "without a safe storage the key works until the app closes, and that is said" {
+    let d = key_desk(true)
+    fill_key(mut d)
+    act(mut d,.Ui(.KeySave))
+    let _ = reply(mut d,"/v1/key",DONE)
+    assert state_safe(mut d,keyed(true,HAS_KEY)) == "keep builtin-deepseek true;"
+    act(mut d,.Device(.No { name:"builtin-deepseek",why:.Unsupported }))
+    assert d.s.key_service.is_empty() && d.s.note.it.contains("关闭应用后") && !app.key_open(d.s)
+    assert app.key_promise(d.s).contains("关闭应用后") && !app.key_promise(d.s).contains("钥匙串")
+    // A server that starts again still gets it.
+    beat(mut d)
+    lose(mut d,"/v1/inbox")
+    beat(mut d)
+    let _ = state_safe(mut d,keyed(true,NO_KEY))
+    assert waiting(d,"/v1/key") == 1
+}
+
+test "a key that can't be read back is asked for again" {
+    for (why,part) in [(fast.Trouble.Missing,"没有找到"),(fast.Trouble.Failed,"没有取到")] {
+        let d = started(["--canvas-server"])
+        d.s.key_service = "deepseek"
+        let _ = state_safe(mut d,keyed(true,NO_KEY))
+        act(mut d,.Device(.No { name:"builtin-deepseek",why }))
+        assert !app.key_busy(d.s) && app.key_says(d.s).contains(part) && d.s.link.it.key_shop == "deepseek"
+        assert d.s.note.it != "无法读取剪贴板"
+        // Refused once by the person, it is there at the next start.
+        assert d.s.key_service.is_empty() == (why is .Missing)
+    }
+}
+
+test "changing the key keeps the old one until the new one works, and removing asks first" {
+    let d = started(["--canvas-server"])
+    d.s.key_service = "deepseek"
+    let _ = state_safe(mut d,keyed(true,HAS_KEY))
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    act(mut d,.Ui(.Who("builtin",true)))
+    assert !app.key_open(d.s) && choice_names(d.s) == ["DeepSeek Chat","DeepSeek Think"]
+    act(mut d,.Ui(.KeyChange(true)))
+    assert app.key_open(d.s) && app.choices(d.s).is_empty()
+    act(mut d,.Ui(.KeyChange(false)))
+    assert !app.key_open(d.s) && app.choices(d.s).len() == 2
+    act(mut d,.Ui(.KeyChange(true)))
+    act(mut d,.Ui(.KeyShop("kimi")))
+    type_key(mut d,SAMPLE)
+    act(mut d,.Ui(.KeySave))
+    let _ = reply(mut d,"/v1/key",DONE)
+    let kimi = keyed(true,"\"service\":\"kimi\",\"ready\":true,\"checking\":false,\"failed\":\"\",\"say\":\"\"")
+    // The old one is taken out of the storage, so none is left behind.
+    assert state_safe(mut d,kimi) == "forget builtin-deepseek;keep builtin-kimi true;" && d.s.key_service == "kimi"
+    assert act_safe(mut d,.Ui(.KeyDrop(1))) == "" && waiting(d,"/v1/key") == 0 && d.s.shell.it.menu == "models-side"
+    assert act_safe(mut d,.Ui(.KeyDrop(2))) == "forget builtin-kimi;"
+    assert d.s.key_service.is_empty() && reply(mut d,"/v1/key",DONE).body == "{\"do\":\"forget\"}"
+    let _ = state_safe(mut d,keyed(true,NO_KEY))
+    assert app.key_open(d.s) && waiting(d,"/v1/key") == 0
+}
+
+test "a new key that does not work is said, and the one before stays in use" {
+    let d = key_desk(true)
+    fill_key(mut d)
+    act(mut d,.Ui(.KeySave))
+    let _ = reply(mut d,"/v1/key",DONE)
+    let _ = state_safe(mut d,keyed(true,HAS_KEY))
+    act(mut d,.Ui(.KeyForm("side")))
+    act(mut d,.Ui(.KeyChange(true)))
+    act(mut d,.Ui(.KeyShop("kimi")))
+    type_key(mut d,"wrong")
+    act(mut d,.Ui(.KeySave))
+    let _ = reply(mut d,"/v1/key",DONE)
+    // The server goes on with the old one and tells what became of the new one.
+    let bad = keyed(true,"\"service\":\"deepseek\",\"ready\":true,\"checking\":false,\"failed\":\"refused\",\"say\":\"\"")
+    assert state_safe(mut d,bad) == "" && app.key_open(d.s) && app.key_says(d.s).contains("Kimi")
+    // Another service has nothing to do with that failure.
+    act(mut d,.Ui(.KeyShop("zhipu")))
+    assert app.key_says(d.s).is_empty()
+    act(mut d,.Ui(.KeyChange(false)))
+    assert state_safe(mut d,bad) == "" && waiting(d,"/v1/key") == 0
+    assert !app.key_open(d.s) && choice_names(d.s).len() == 2 && d.s.key_service == "deepseek"
+    act(mut d,.Ui(.KeyChange(true)))
+    assert app.key_says(d.s).is_empty()
+}
+
+test "a key refused while drawing stays kept, is not handed in again behind the back, and is said" {
+    let d = key_desk(true)
+    fill_key(mut d)
+    act(mut d,.Ui(.KeySave))
+    let _ = reply(mut d,"/v1/key",DONE)
+    let _ = state_safe(mut d,keyed(true,HAS_KEY))
+    let bad = keyed(true,"\"service\":\"deepseek\",\"ready\":false,\"checking\":false,\"failed\":\"refused\",\"say\":\"\"")
+    assert state_safe(mut d,bad) == "" && waiting(d,"/v1/key") == 0 && d.s.key_service == "deepseek"
+    beat(mut d)
+    lose(mut d,"/v1/inbox")
+    beat(mut d)
+    assert state_safe(mut d,bad) == "" && waiting(d,"/v1/key") == 0
+    act(mut d,.Ui(.KeyForm("side")))
+    assert app.key_open(d.s) && app.key_says(d.s).contains("DeepSeek")
+}
+
+test "a key that no service can have is not sent" {
+    for t in ["two words","with\"quote","back\\slash","密钥"] {
+        let d = key_desk(true)
+        act(mut d,.Ui(.KeyForm("side")))
+        act(mut d,.Ui(.KeyShop("deepseek")))
+        type_key(mut d,t)
+        act(mut d,.Ui(.KeySave))
+        assert waiting(d,"/v1/key") == 0 && app.key_says(d.s).contains("复制") && !app.key_busy(d.s)
+    }
+    let d = key_desk(true)
+    act(mut d,.Ui(.KeyForm("side")))
+    act(mut d,.Ui(.KeyShop("deepseek")))
+    type_key(mut d,"  $SAMPLE ")
+    act(mut d,.Ui(.KeySave))
+    assert reply(mut d,"/v1/key",DONE).body.contains("\"$SAMPLE\"")
+}
+
+test "the page for a key opens in the browser, or its address is copied" {
+    let d = key_desk(true)
+    act(mut d,.Ui(.KeyForm("side")))
+    act(mut d,.Ui(.KeyShop("kimi")))
+    act(mut d,.Ui(.KeyPage))
+    assert reply(mut d,"/v1/guide",DONE).body == "{\"service\":\"kimi\"}" && d.clip.is_empty()
+    act(mut d,.Ui(.KeyPage))
+    let _ = reply(mut d,"/v1/guide","{\"ok\":false}")
+    assert d.clip == "https://platform.moonshot.cn/console/api-keys" && d.s.note.it.contains("已复制")
+    assert d.s.shell.it.menu == "models-side"
+}
+
+test "only with neither Codex nor the other one the start page shows both ways" {
+    let d = key_desk(false)
+    act(mut d,.Say("做一个报名页"))
+    assert app.setup_now(d.s).act == "install" && app.key_way(d.s)
+    for (place,w,h) in [("start",1280.0f32,820.0f32),("start",900.0,700.0),("first",390.0,820.0)] {
+        let p = pane_of(d.s,w,h)
+        let all = place_of(p,app.compose_box(place).child("need"))
+        let codex = place_of(p,setup_id(place).child("acts").child("act"))
+        let own = place_of(p,app.compose_box(place).child("need").child("own").child("fill"))
+        assert codex.w > 40.0 && own.w > 40.0 && own.y >= codex.y+codex.h && own.y+own.h <= all.y+all.h+0.5 && all.y+all.h <= h
+        press_id(mut p,app.compose_box(place).child("need").child("own").child("fill"))
+        assert p.s.shell.it.menu == "models-$place" && p.s.shell.it.who == "builtin" && p.s.link.it.text == "做一个报名页"
+    }
+    assert !app.key_way(key_desk(true).s)
+    let _ = state_safe(mut d,keyed(false,HAS_KEY))
+    assert !app.key_way(d.s) && app.auto_words(d.s).contains("DeepSeek")
+    // An older server has none of this.
+    assert !app.key_way(setting_desk("missing","missing","\"have\":\"\"").s)
+}
+
+test "the form fits in the card, and the pointer, the keys and a screen reader all work in it" {
+    for (w,h) in [(1280.0f32,820.0f32),(900.0,700.0)] {
+        let d = key_desk(false)
+        act(mut d,.Ui(.KeyForm("side")))
+        let p = pane_of(d.s,w,h)
+        let card = place_of(p,card_id("side"))
+        for i in 0..8u64 {
+            let r = place_of(p,form_id().child("shops").index(i/2).child("shop-${d.s.link.it.shops[i].id}"))
+            assert r.w > 80.0 && r.x >= card.x && r.x+r.w <= card.x+card.w && r.y+r.h <= card.y+card.h
+        }
+        for id in [form_id().child("field").child("secret"),form_id().child("acts").child("save"),form_id().child("acts").child("page"),form_id().child("promise")] {
+            let r = place_of(p,id)
+            assert r.w > 40.0 && r.h > 16.0 && r.x+r.w <= card.x+card.w && r.y+r.h <= card.y+card.h
+        }
+        press_id(mut p,form_id().child("shops").index(0).child("shop-deepseek"))
+        assert p.s.link.it.key_shop == "deepseek"
+        press_id(mut p,form_id().child("field").child("secret"))
+        // Digits and letters go into the field and pick nothing in the card.
+        for ch in [49u32,97,50] { input_of(mut p,.Key { key:.Char { ch } }) }
+        assert p.s.link.it.key.text() == "1a2" && p.s.shell.it.menu == "models-side" && p.s.shell.it.who == "builtin"
+        input_of(mut p,.Key { key:.Enter,mods:ui.Mods {} })
+        assert app.key_busy(p.s) && p.s.shell.it.menu == "models-side"
+        input_of(mut p,.Key { key:.Escape,mods:ui.Mods {} })
+        assert p.s.shell.it.menu.is_empty()
+    }
+    let d = key_desk(false)
+    act(mut d,.Ui(.KeyForm("side")))
+    assert deaf_in(d.s,card_id("side")) == ""
+    let _ = state_safe(mut d,keyed(true,HAS_KEY))
+    act(mut d,.Ui(.Who("builtin",false)))
+    assert deaf_in(d.s,card_id("side")) == ""
+}
+
+test "without a mouse one goes from the list into the form" {
+    let d = key_desk(true)
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    act(mut d,.Ui(.Who("builtin",false)))
+    let p = pane_of(d.s,1280.0,820.0)
+    press_id(mut p,side_id("builtin"))
+    assert p.s.shell.it.right
+    input_of(mut p,.Commit { text:"x" })
+    assert p.s.link.it.key.text() == "x"
+}

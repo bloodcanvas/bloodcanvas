@@ -1,0 +1,110 @@
+namespace engine
+
+@derive(Eq, Show) pub enum Shape {
+    Rect { radius: f64 }
+    Ellipse
+    Text { text: str, font: Font }
+    Image { source: str, radius: f64 }
+    /// SVG path data in the item's own coordinates.
+    Path { data: str }
+}
+
+/// One thing to draw: a box of `size` at 0,0, put on the canvas by `world`.
+@derive(Eq, Show) pub struct DisplayItem {
+    pub id: NodeId
+    pub shape: Shape
+    pub world: Transform
+    pub size: Size
+    /// Place in `DisplayList.clips` of the innermost clip.
+    pub clip: Option<u64>
+    /// With that of every parent multiplied in.
+    pub opacity: f64
+    /// A text's color is its fill.
+    pub fill: Rgba
+    pub stroke: Rgba
+    pub stroke_width: f64
+}
+
+/// A box that hides what is outside it, and outside each `outer` one.
+@derive(Copy, Eq, Show) pub struct Clip { pub outer: Option<u64>, pub world: Transform, pub size: Size, pub radius: f64 }
+
+/// Everything to draw for one top-level node, back to front.
+@derive(Eq, Show) pub struct DisplayList { pub frame: NodeId, pub clips: Vec<Clip>, pub items: Vec<DisplayItem> }
+
+/// `.None` when `frame` is hidden or isn't at the top level.
+pub fn display(s: Scene, l: LayoutResult, frame: NodeId) -> Option<DisplayList> requires l.fits(s) {
+    let .Some(slot) = slot_of(s, frame) else { return .None }
+    let first = l.at[slot]
+    if first == NOWHERE || l.items[first].parent != NOWHERE { return .None }
+    .Some(list(s, l, first))
+}
+
+/// A list for each visible top-level node, back to front.
+pub fn display_all(s: Scene, l: LayoutResult) -> Vec<DisplayList> requires l.fits(s) {
+    let out: Vec<DisplayList> = []
+    let i: u64 = 0
+    while i < l.items.len() {
+        out.push(list(s, l, i))
+        i = l.items[i].end
+    }
+    out
+}
+
+/// A connector becomes up to three items with one ID: its strokes, its filled mark and its label.
+priv fn DisplayList.wire(mut out: DisplayList, l: Line, p: Placed, n: Node, clip: Option<u64>, opacity: f64) {
+    let .Some(w) = n.wire else { return }
+    if opacity <= 0.0 { return }
+    let item = DisplayItem {
+        id: n.id, shape: .Ellipse, world: p.world, size: Size { w: p.rect.w, h: p.rect.h }, clip, opacity
+        fill: .{}, stroke: n.stroke, stroke_width: n.stroke_width
+    }
+    if n.stroke.a > 0 && n.stroke_width > 0.0 {
+        let Ink { stroke, fill } = ink(l, w, n.stroke_width)
+        if !stroke.is_empty() { out.items.push(DisplayItem { shape: .Path { data: move stroke }, ..item.clone() }) }
+        if !fill.is_empty() { out.items.push(DisplayItem { shape: .Path { data: move fill }, fill: n.stroke, stroke: .{}, stroke_width: 0.0, ..item.clone() }) }
+    }
+    if l.label.w > 0.0 && n.fill.a > 0 {
+        out.items.push(DisplayItem {
+            shape: .Text { text: n.text.clone(), font: n.font }, world: p.world.times(Transform.translate(l.label.x, l.label.y))
+            size: Size { w: l.label.w, h: l.label.h }, fill: n.fill, stroke: .{}, stroke_width: 0.0, ..item
+        })
+    }
+}
+
+/// What an item hands to its children.
+@derive(Copy) priv struct Inherit { opacity: f64, clip: Option<u64> }
+
+priv fn list(s: Scene, l: LayoutResult, first: u64) -> DisplayList {
+    let out = DisplayList { frame: l.items[first].id, clips: [], items: [] }
+    let passed: Vec<Inherit> = []
+    for i in first..l.items[first].end {
+        let p = l.items[i]
+        let n = s.slots[p.slot].node
+        let from = if i == first { Inherit { opacity: 1.0, clip: .None } } else { passed[p.parent - first] }
+        let opacity = from.opacity * n.opacity
+        let size = Size { w: p.rect.w, h: p.rect.h }
+        if p.line { if l.at[p.slot] != NOWHERE { out.wire(l.lines[p.wire], p, n, from.clip, opacity) }; passed.push(from); continue }
+        let inked = n.fill.a > 0 || n.stroke.a > 0 && n.stroke_width > 0.0 || n.kind is .Image
+        if opacity > 0.0 && inked && !(n.kind is .Group) {
+            let shape: Shape = match n.kind {
+                .Frame | .Group | .Rect | .Connector =>
+                    if n.outline is .Box { .Rect { radius: n.radius } } else { .Path { data: outline_path(n.outline, size.w, size.h) } }
+                .Ellipse => .Ellipse
+                .Text => .Text { text: n.text.clone(), font: n.font }
+                .Image => .Image { source: n.source.clone(), radius: n.radius }
+                .Path => .Path { data: n.source.clone() }
+            }
+            out.items.push(DisplayItem {
+                id: n.id, shape, world: p.world, size, clip: from.clip, opacity
+                fill: n.fill, stroke: n.stroke, stroke_width: n.stroke_width
+            })
+        }
+        let clip = from.clip
+        if n.clip && n.kind.holds() {
+            clip = .Some(out.clips.len())
+            out.clips.push(Clip { outer: from.clip, world: p.world, size, radius: n.radius })
+        }
+        passed.push(Inherit { opacity, clip })
+    }
+    out
+}

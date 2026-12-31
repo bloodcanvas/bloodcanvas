@@ -1,0 +1,76 @@
+namespace app.tests
+
+fn painted(d:app.Board,z:f32) -> ui.View<app.Msg> {
+    let v = ui.View.new<app.Msg>(1024,800.0,700.0)
+    v.begin()
+    app.sheet(mut v,d,z,app.inks(),false)
+    v
+}
+
+test "a board of shapes and words is one node with one mark each" {
+    let d = app.Board { paper:1,layers:[] }
+    for i in 0..100 {
+        let k = i.to_i32()
+        let l = app.shape(if i%5 == 0 { "text" } else { "rect" },(k%10)*40,(k/10)*40,30,30,i%8)
+        if l.kind == "text" { l.text = "A" }
+        d.layers.push(move l)
+    }
+    let v = painted(d,1.0)
+    assert v.node_count() == 1 && v.decl.paints.len() == 80 && v.decl.paint_texts.len() == 20
+}
+
+test "a shape over earlier words starts a new group so it still covers them" {
+    let t = app.shape("text",10,10,200,30,2)
+    t.text = "Under"
+    let d = app.Board { paper:1,layers:[t.clone(),app.shape("rect",300,300,40,40,3),app.shape("rect",20,10,40,40,4)] }
+    let v = painted(d,1.0)
+    assert v.node_count() == 2 && v.decl.paints[0].node == 0 && v.decl.paints[1].node == 1
+    assert v.decl.paint_texts.len() == 1 && v.decl.paint_texts[0].node == 0
+}
+
+test "pictures and stretched ellipses keep their place between painted layers" {
+    let e = app.shape("ellipse",10,10,90,40,2)
+    let d = app.Board { paper:1,layers:[app.shape("rect",0,0,40,40,3),e.clone(),app.shape("rect",20,10,40,40,4)] }
+    let v = painted(d,1.0)
+    assert v.decl.paints.len() == 2 && v.decl.paints[0].node == 0 && v.decl.paints[1].node.to_u64() == v.node_count()-1
+    d.layers[1].hidden = true
+    assert painted(d,1.0).node_count() == 1
+}
+
+test "hidden groups, faded parents and specks are not painted at full strength" {
+    let g = app.shape("group",0,0,200,200,1)
+    g.id = 9
+    g.opacity = 50
+    let c = app.shape("rect",10,10,100,100,4)
+    c.parent = 9
+    c.opacity = 50
+    let d = app.Board { paper:1,layers:[c.clone(),g.clone(),app.shape("rect",0,0,4,4,3)] }
+    let v = painted(d,0.1)
+    let shown = v.decl.paints[0].mark.fill
+    let paper = app.to_light(app.part(app.rgb(1),65536))
+    assert v.decl.paints.len() == 1 && (app.from_light(shown.r*shown.a+paper*(1.0-shown.a))-app.part(app.laid(app.rgb(4),app.rgb(1),0.25),65536)).abs() < 0.01
+    d.layers[1].hidden = true
+    assert painted(d,1.0).decl.paints.len() == 1
+}
+
+test "a distant board shows where its text is instead of blank paper" {
+    let t = app.shape("text",10,10,300,20,0)
+    t.text = "Headline"
+    let d = app.Board { paper:1,layers:[t.clone()] }
+    let v = painted(d,0.05)
+    assert v.decl.paint_texts.is_empty() && v.decl.paints.len() == 1
+    assert v.decl.paints[0].mark.at.w > 1.0 && v.decl.paints[0].mark.at.w <= 15.0
+    assert painted(d,1.0).decl.paint_texts.len() == 1
+}
+
+test "200 visible boards of 100 layers stay near one node per board" {
+    let s = app.State.new()
+    let d = app.Board { paper:0,layers:[] }
+    for i in 0..100 { d.layers.push(app.shape("rect",(i%10).to_i32()*40,(i/10).to_i32()*40,30,30,1)) }
+    for i in 0..199 { s.others.push(app.Frame { id:i+2,x:((i+1)%20).to_i32()*560,y:((i+1)/20).to_i32()*680,board:d.clone() }) }
+    send(mut s,.Fit(796.0,717.0,true))
+    let v = ui.View.new<app.Msg>(4096,1280.0,820.0)
+    v.begin()
+    app.draw(s,fast.Env {},mut v)
+    assert v.node_count() < 700 && v.decl.paints.len() >= 199*100
+}

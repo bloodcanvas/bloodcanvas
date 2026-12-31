@@ -1,0 +1,197 @@
+namespace engine
+
+/// The topmost node at a point on the canvas. Hidden and locked nodes, and everything in them, let it through.
+/// A group is hit only through its children. Climb with `Scene.parent` to select a container instead.
+/// A connector is hit within 4 px of its line.
+pub fn hit_test(s: Scene, l: LayoutResult, p: Point) -> Option<NodeId> requires l.fits(s) { hit_near(s, l, p, 4.0) }
+
+/// `hit_test` where a connector is hit within `slop` px of canvas, for a canvas that is zoomed out.
+pub fn hit_near(s: Scene, l: LayoutResult, p: Point, slop: f64) -> Option<NodeId> requires l.fits(s) {
+    for k in 0..l.items.len() {
+        let i = l.items.len() - 1 - k
+        let item = l.items[i]
+        if item.line {
+            if l.at[item.slot] == NOWHERE { continue }
+            let far = slop + s.slots[item.slot].node.stroke_width / 2.0
+            let b = item.bounds
+            if !(Rect { x: b.x - far, y: b.y - far, w: b.w + far * 2.0, h: b.h + far * 2.0 }).contains(p) { continue }
+            let .Some(back) = item.world.inverse() else { continue }
+            if near_line(l.lines[item.wire], back.apply(p), far) && reachable(s, l, i, p) { return .Some(item.id) }
+            continue
+        }
+        if !item.bounds.contains(p) || s.slots[item.slot].node.kind is .Group { continue }
+        if holds_point(s, item, p) && reachable(s, l, i, p) { return .Some(item.id) }
+    }
+    .None
+}
+
+priv fn holds_point(s: Scene, item: Placed, p: Point) -> bool {
+    let .Some(back) = item.world.inverse() else { return false }
+    let q = back.apply(p)
+    let r = item.rect
+    if !(Rect { w: r.w, h: r.h }).contains(q) { return false }
+    if !(s.slots[item.slot].node.kind is .Ellipse) || r.w == 0.0 || r.h == 0.0 { return true }
+    let x = q.x * 2.0 / r.w - 1.0
+    let y = q.y * 2.0 / r.h - 1.0
+    x * x + y * y <= 1.0
+}
+
+/// Whether nothing above item `i` is locked or clips the point away.
+priv fn reachable(s: Scene, l: LayoutResult, i: u64, p: Point) -> bool {
+    if s.slots[l.items[i].slot].node.locked { return false }
+    let up = l.items[i].parent
+    while up != NOWHERE {
+        let n = s.slots[l.items[up].slot].node
+        if n.locked || n.clip && !holds_point(s, l.items[up], p) { return false }
+        up = l.items[up].parent
+    }
+    true
+}
+
+/// The nodes a selection box on the canvas takes, back to front. A frame or group must lie wholly inside and
+/// then stands for its children. Anything else only has to touch. Locked nodes and clipped-off parts don't count.
+pub fn marquee(s: Scene, l: LayoutResult, r: Rect) -> Vec<NodeId> requires l.fits(s) {
+    let area = Rect { x: std.f64.min(r.x, r.right()), y: std.f64.min(r.y, r.bottom()), w: std.f64.abs(r.w), h: std.f64.abs(r.h) }
+    let out: Vec<NodeId> = []
+    let i: u64 = 0
+    while i < l.items.len() {
+        let item = l.items[i]
+        let n = s.slots[item.slot].node
+        if item.line && l.at[item.slot] == NOWHERE { i = item.end; continue }
+        let near = area.touches(item.bounds)
+        if n.locked || n.clip && !near { i = item.end; continue }
+        let taken = near && (!n.kind.holds() || area.encloses(item.bounds)) && overlaps(s, l, i, area)
+        if taken { out.push(item.id) }
+        i = if taken { item.end } else { i + 1 }
+    }
+    out
+}
+
+/// Whether some of item `i` that isn't clipped off lies in the box.
+priv fn overlaps(s: Scene, l: LayoutResult, i: u64, area: Rect) -> bool {
+    let box: Vec<Point> = Transform.translate(area.x, area.y).corners(area.w, area.h).to_vec()
+    if l.items[i].line {
+        let points = [l.items[i].world.apply(p) for p in l.lines[l.items[i].wire].points]
+        for k in 1..points.len() {
+            let seg = clipped(s, l, i, cut_to(move [points[k - 1], points[k]], box))
+            if !seg.is_empty() { return true }
+        }
+        return false
+    }
+    !clipped(s, l, i, cut(move box, l.items[i])).is_empty()
+}
+
+/// What the clips above item `i` leave of a shape.
+priv fn clipped(s: Scene, l: LayoutResult, i: u64, move shape: Vec<Point>) -> Vec<Point> {
+    let up = l.items[i].parent
+    while up != NOWHERE && !shape.is_empty() {
+        if s.slots[l.items[up].slot].node.clip { shape = cut(move shape, l.items[up]) }
+        up = l.items[up].parent
+    }
+    shape
+}
+
+/// The part of a convex shape inside an item's box. Edges count as inside.
+priv fn cut(move shape: Vec<Point>, item: Placed) -> Vec<Point> {
+    cut_to(move shape, item.world.corners(item.rect.w, item.rect.h).to_vec())
+}
+
+priv fn cut_to(move shape: Vec<Point>, box: Vec<Point>) -> Vec<Point> {
+    for e in 0..4u64 {
+        let a = box[e]
+        let b = box[(e + 1) % 4]
+        let out: Vec<Point> = []
+        for i in 0..shape.len() {
+            let p = shape[i]
+            let q = shape[(i + 1) % shape.len()]
+            // Above zero on the inside, as the corners run clockwise.
+            let dp = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+            let dq = (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)
+            if dp >= -EDGE { out.push(p) }
+            if dp > EDGE && dq < -EDGE || dp < -EDGE && dq > EDGE {
+                let t = dp / (dp - dq)
+                out.push(Point { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t })
+            }
+        }
+        shape = move out
+    }
+    shape
+}
+
+/// Distances below this are rounding.
+priv const EDGE: f64 = 0.000001
+
+/// A line to draw while dragging, at x = `at` when vertical, else at y = `at`.
+@derive(Copy, Eq, Show) pub struct Guide { pub vertical: bool, pub at: f64, pub from: f64, pub to: f64 }
+
+/// Add `dx` and `dy` to the box to make it line up.
+@derive(Eq, Show) pub struct Snap { pub dx: f64 = 0.0, pub dy: f64 = 0.0, pub guides: Vec<Guide> = [] }
+
+/// Lines a dragged box up with the edges and centres of the other children of its parent and of the parent itself.
+/// `r` is where the box around the `moving` nodes is about to go, on the canvas. All of them share the parent of
+/// the first. A line further than `threshold` px of canvas away is ignored.
+pub fn snap(s: Scene, l: LayoutResult, moving: Vec<NodeId>, r: Rect, threshold: f64) -> Snap requires l.fits(s) {
+    let out = Snap {}
+    if moving.is_empty() { return out }
+    let .Some(first) = slot_of(s, moving[0]) else { return out }
+    let parent = s.slots[first].parent
+    let skip: Set<NodeId> = Set.new()
+    for id in moving { skip.insert(id) }
+    let others: Vec<Rect> = []
+    if parent != 0 && l.at[parent] != NOWHERE { others.push(l.items[l.at[parent]].bounds) }
+    for c in s.slots[parent].children {
+        if l.at[c] != NOWHERE && !(s.slots[c].node.kind is .Connector) && !skip.contains(s.slots[c].node.id) { others.push(l.items[l.at[c]].bounds) }
+    }
+    let dx = nearest(r, others, true, threshold)
+    let dy = nearest(r, others, false, threshold)
+    out.dx = dx ?? 0.0
+    out.dy = dy ?? 0.0
+    let there = Rect { x: r.x + out.dx, y: r.y + out.dy, w: r.w, h: r.h }
+    if dx.is_some() { add_guides(mut out.guides, there, others, true) }
+    if dy.is_some() { add_guides(mut out.guides, there, others, false) }
+    out
+}
+
+/// Both edges and the centre.
+priv fn Rect.lines(r: Rect, vertical: bool) -> [f64; 3] {
+    if vertical { [r.x, r.x + r.w / 2.0, r.right()] } else { [r.y, r.y + r.h / 2.0, r.bottom()] }
+}
+
+priv fn nearest(r: Rect, others: Vec<Rect>, vertical: bool, threshold: f64) -> Option<f64> {
+    let best: Option<f64> = .None
+    let reach = threshold
+    let mine = r.lines(vertical)
+    for o in others {
+        for line in o.lines(vertical) {
+            for m in mine {
+                let d = std.f64.abs(line - m)
+                if d < reach || d == reach && best.is_none() {
+                    reach = d
+                    best = .Some(line - m)
+                }
+            }
+        }
+    }
+    best
+}
+
+/// One guide for each line of `r` that matches another box, long enough to reach every box on it.
+priv fn add_guides(mut guides: Vec<Guide>, r: Rect, others: Vec<Rect>, vertical: bool) {
+    let mine = r.lines(vertical)
+    for k in 0..3u64 {
+        // A box with no width has all three lines in one place.
+        if k > 0 && mine[k] == mine[0] { return }
+        let g = Guide { vertical, at: mine[k], from: if vertical { r.y } else { r.x }, to: if vertical { r.bottom() } else { r.right() } }
+        let used = false
+        for o in others {
+            for line in o.lines(vertical) {
+                if std.f64.abs(line - mine[k]) > EDGE { continue }
+                used = true
+                g.at = line
+                g.from = std.f64.min(g.from, if vertical { o.y } else { o.x })
+                g.to = std.f64.max(g.to, if vertical { o.bottom() } else { o.right() })
+            }
+        }
+        if used { guides.push(g) }
+    }
+}

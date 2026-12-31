@@ -1,0 +1,521 @@
+namespace app
+
+// Who does the work: the assistants on this computer, their models and how careful they are, the small
+// marks that say who made what, and the conversations.
+
+const MOST_VERSUS:u64 = 3
+const MOST_MADE:u64 = 300
+const TALK_ROW:f32 = 44.0
+
+@derive(std.Json)
+pub struct Model { pub id:str = "",pub name:str = "",pub levels:Vec<str> = [],pub level:str = "" }
+
+@derive(std.Json)
+pub struct Helper { pub id:str = "",pub name:str = "",pub ready:bool = true,pub why:str = "",pub models:Vec<Model> = [],pub reference:u64 = 0,
+    // One word for how it is, a command that helps, and how many seconds ago it was looked at. An older bridge has none of them.
+    pub state:str = "",pub fix:str = "",pub looked:Option<u64> = .None,
+    // It was ready here before. Only the app knows this, see State.signed.
+    pub signed:bool = false }
+
+/// A conversation as the bridge knows it.
+@derive(std.Json)
+pub struct Talk { pub id:str = "",pub title:str = "",pub agents:Vec<str> = [],pub busy:bool = false,pub at:u64 = 0 }
+
+/// A model that was chosen. An empty `model` is the assistant's own choice.
+@derive(std.Json)
+pub struct With { pub agent:str = "",pub model:str = "",pub level:str = "" }
+
+/// Who made something, and how long it took.
+@derive(std.Json,std.Default)
+pub struct By { pub agent:str = "",pub model:str = "",pub level:str = "",pub seconds:u64 = 0 }
+
+/// A page that an assistant drew, kept so that its board can say so.
+@derive(std.Json)
+pub struct Made { pub frame:u64 = 0,pub by:By = By {} }
+
+@derive(std.Json)
+struct NewHelpers { agents:Vec<Helper>,sessions:Vec<Talk> = [] }
+
+@derive(std.Json)
+struct OldHelpers { agents:Vec<str> = [] }
+
+@derive(std.Json)
+struct SayWith { text:str,directions:u64,session:str,with:Vec<With> }
+
+@derive(std.Json)
+struct SayIn { text:str,directions:u64,session:str }
+
+@derive(std.Json)
+struct DropTalk { id:str,gone:bool }
+
+@derive(std.Json)
+struct NameTalk { id:str,title:str }
+
+/// `call` is empty until it was sent. `old` is the name to go back to.
+pub struct NewName { id:str,title:str,old:str,call:str = "",done:bool = false }
+
+// ---- what the bridge says ----
+
+fn read_helpers(mut s:State,body:[u8]) {
+    s.link.it.helpers.clear()
+    s.link.it.talks.clear()
+    s.link.it.rich = false
+    if fast.load<NewHelpers>(body) is .Some(n) {
+        s.link.it.rich = true
+        for h in n.agents {
+            if s.link.it.helpers.len() >= 6 || !plain_value(h.id,64) { continue }
+            let one = h.clone()
+            if !plain_value(one.name,64) { one.name = agent_name(one.id) }
+            one.why = short(one.why,120)
+            one.fix = short(one.fix,200)
+            one.signed = s.signed.contains(one.id)
+            // While it is looked at for the first time "ready" is only a guess.
+            if one.ready && !one.signed && help_state(one) == "ready" && s.signed.len() < 12 { s.signed.push(one.id.clone()); one.signed = true }
+            while one.models.len() > 60 { let _ = one.models.pop() catch { _ => break } }
+            s.link.it.helpers.push(move one)
+        }
+        for t in n.sessions { if s.link.it.talks.len() < 50 && plain_value(t.id,64) { s.link.it.talks.push(Talk { title:short(t.title,MOST_NAME),..t.clone() }) } }
+        // Once the bridge took a name, the answer after this one has it.
+        let keep:Vec<NewName> = []
+        for n in s.link.it.names { title_talk(mut s,n.id,n.title); if !n.done { keep.push(n.clone()) } }
+        s.link.it.names = move keep
+        return
+    }
+    let old = fast.load<OldHelpers>(body) ?? OldHelpers {}
+    for id in old.agents { if s.link.it.helpers.len() < 4 && !agent_name(id).is_empty() { s.link.it.helpers.push(Helper { id:id.clone(),name:agent_name(id) }) } }
+}
+
+fn helper_with(s:State,id:str) -> Option<Helper> {
+    for h in s.link.it.helpers { if h.id == id { return .Some(h.clone()) } }
+    .None
+}
+
+fn model_with(s:State,w:With) -> Option<Model> {
+    let h = helper_with(s,w.agent) ?? return .None
+    for m in h.models { if m.id == w.model { return .Some(m.clone()) } }
+    .None
+}
+
+// Asking an assistant for its models takes seconds. Until then there is one without a number.
+fn list_waits(h:Helper) -> bool { h.ready && (h.models.is_empty() || (h.models.len() == 1 && h.models[0].id.is_empty())) }
+
+/// Whether a choice can't be compared with the list of models yet.
+fn unchecked(s:State,w:With) -> bool {
+    if w.model.is_empty() { return false }
+    if helper_with(s,w.agent) is .Some(h) { list_waits(h) } else { !s.link.it.rich && s.link.it.helpers.is_empty() }
+}
+
+/// What was chosen, unless it is known to be gone. Nothing leaves the choice to the bridge.
+pub fn with_now(s:State) -> Vec<With> {
+    let out:Vec<With> = []
+    for w in s.with {
+        if unchecked(s,w) { out.push(w.clone()); continue }
+        let h = helper_with(s,w.agent) ?? continue
+        if h.ready && (w.model.is_empty() || model_with(s,w) is .Some(_)) { out.push(w.clone()) }
+    }
+    if !s.versus && out.len() > 1 { return [out[0].clone()] }
+    out
+}
+
+fn versus_now(s:State) -> bool { s.versus && with_sent(s).len() > 1 }
+
+pub fn level_name(id:str) -> str {
+    match id {
+        "low" | "minimal" => "快"
+        "medium" => "均衡"
+        "high" => "仔细"
+        "xhigh" | "max" | "ultra" => "最仔细"
+        _ => id.clone()
+    }
+}
+
+/// The levels every chosen model has, and the one they share.
+fn levels_now(s:State) -> (Vec<str>,str) {
+    let all:Vec<str> = []
+    let now = ""
+    let first = true
+    for w in with_now(s) {
+        let m = model_with(s,w) ?? { if !unchecked(s,w) || w.level.is_empty() { return ([],"") }; Model { levels:[w.level.clone()] } }
+        if first { all = m.levels.clone(); now = w.level.clone(); first = false; continue }
+        let both:Vec<str> = []
+        for l in all { for k in m.levels { if k == l { both.push(l.clone()); break } } }
+        all = move both
+        if w.level != now { now = "" }
+    }
+    (all,now)
+}
+
+fn say_body(s:State,w:Wish) -> str { with_looks(s,w,plain_body(s,w)) }
+
+fn plain_body(s:State,w:Wish) -> str {
+    if !s.link.it.rich {
+        // Said only when there is a choice: an older bridge does not know the word.
+        if s.link.it.helpers.len() > 1 && !w.with.is_empty() { return std.json.encode<SayTo>(SayTo { text:w.text.clone(),directions:w.ways,agent:w.with[0].agent.clone() }) }
+        return std.json.encode<Say>(Say { text:w.text.clone(),directions:w.ways })
+    }
+    if w.with.is_empty() { return std.json.encode<SayIn>(SayIn { text:w.text.clone(),directions:w.ways,session:w.talk.clone() }) }
+    std.json.encode<SayWith>(SayWith { text:w.text.clone(),directions:w.ways,session:w.talk.clone(),with:w.with.clone() })
+}
+
+// Which models and which conversation: as it was when the words were said.
+fn address(s:State,mut w:Wish) {
+    w.talk = s.talk.clone()
+    // With a picture it was settled, and said, who gets it.
+    if w.reference.w == 0 { w.with = with_now(s) }
+    // A style is for new pages.
+    w.style = if w.about.frame == 0 { s.style.clone() } else { "" }
+    w.check = s.checks && w.about.frame == 0
+    if w.with.len() < 2 { return }
+    // Several models draw the same pages. One place is changed by one of them.
+    if w.about.frame != 0 { w.with = [w.with[0].clone()]; w.ways = 1 } else { w.ways = w.with.len(); if blind_now(s) { mix_order(s,mut w) } }
+}
+
+/// A new conversation got its number. What waits behind its first words belongs to it too.
+fn talk_begun(mut s:State,id:str) {
+    if id.is_empty() || !s.link.it.last.talk.is_empty() { return }
+    if s.talk.is_empty() { s.talk = id.clone(); compose_log(mut s) }
+    for i in 0..s.link.it.queue.len() { if s.link.it.queue[i].talk.is_empty() { s.link.it.queue[i].talk = id.clone() } }
+}
+
+fn talk_here(s:State,id:str) -> bool { id.is_empty() || id == s.talk }
+
+const ASKING:[str;11] = ["请","帮我","给我","我想要","我要","设计一个","做一个","画一个","设计个","做个","画个"]
+
+/// What a request is about, for the name of a project: its first part without the asking.
+pub fn name_from(said:str) -> str {
+    let rest = said.trim().clone()
+    let end = rest.len()
+    for mark in ["\n","，","。","：","；","！","？",",",";",": "] { let at = rest.find(mark) ?? end; end = std.num.min(end,at) }
+    rest = rest[0..end].trim().clone()
+    let whole = rest.clone()
+    for ask in ASKING {
+        // "给我的…" is about whose it is.
+        if rest.starts_with(ask) && !rest.starts_with("给我的") { rest = rest[ask.len()..rest.len()].trim().clone() }
+    }
+    if rest.is_empty() { whole } else { rest }
+}
+
+/// The words this conversation began with, up to the number `at` in the inbox: the first that ask for something to be made, or else the first.
+fn first_request(s:State,at:u64) -> str {
+    let first = ""
+    for b in s.link.it.log {
+        if b.role != "user" || (at != 0 && b.seq >= at) { continue }
+        for ask in ASKING { if b.text.trim().starts_with(ask) { return b.text.clone() } }
+        if first.is_empty() { first = b.text.clone() }
+    }
+    first
+}
+
+fn has_drawn(s:State) -> bool {
+    if !s.doc.layers.is_empty() { return true }
+    for f in s.others { if !f.board.layers.is_empty() { return true } }
+    false
+}
+
+/// Names a project that has no name after what was asked for first. The step that brought its pages takes the name back.
+fn name_after(mut s:State,run:str) {
+    if !s.title.is_empty() || s.past.it.is_empty() { return }
+    let i = run_index(s,run)
+    if i >= s.link.it.runs.len() { return }
+    let name = short(name_from(first_request(s,s.link.it.runs[i].at)),MOST_NAME)
+    if name.is_empty() { return }
+    let last = s.past.it.len()-1
+    s.past.it[last].named = true
+    s.past.it[last].title = ""
+    s.title = move name
+}
+
+fn talk_title(s:State) -> str {
+    for t in s.link.it.talks { if t.id == s.talk { return if t.title.is_empty() { "未命名设计" } else { t.title.clone() } } }
+    if s.talk.is_empty() { "新设计" } else { "当前设计" }
+}
+
+// ---- choosing ----
+
+fn choose_model(mut s:State,agent:str,model:str) {
+    s.link.it.painter = ""
+    if agent.is_empty() { s.with.clear(); s.with_level = ""; s.versus = false; return }
+    let one = With { agent:agent.clone(),model:model.clone() }
+    if model_with(s,one) is .Some(m) {
+        let was = near_level(m.levels,s.with_level)
+        one.level = if !was.is_empty() { was } else if !m.level.is_empty() { m.level.clone() } else if m.levels.is_empty() { "" } else { m.levels[0].clone() }
+    }
+    if !s.versus { s.with = [move one]; return }
+    let keep:Vec<With> = []
+    for w in with_now(s) { if w.agent != agent || w.model != model { keep.push(w.clone()) } }
+    let was = keep.len() != with_now(s).len()
+    if !was {
+        if keep.len() >= MOST_VERSUS { s.note.it = "最多同时比较 3 个模型"; return }
+        keep.push(move one)
+    }
+    s.with = move keep
+}
+
+fn level_rank(id:str) -> i32 {
+    let all = ["minimal","low","medium","high","xhigh","max","ultra"]
+    for i in 0..all.len() { if all[i] == id { return i.to_i32() } }
+    -1
+}
+
+/// The level itself or the closest to it, the quicker one of two. Empty when nothing is known of it.
+pub fn near_level(levels:Vec<str>,want:str) -> str {
+    let out = ""
+    let least:i32 = 100
+    if level_rank(want) < 0 { return "" }
+    for l in levels {
+        let r = level_rank(l)
+        if r < 0 { continue }
+        let away = (r-level_rank(want)).abs()
+        if away < least { least = away; out = l.clone() }
+    }
+    out
+}
+
+fn choose_level(mut s:State,level:str) {
+    s.link.it.painter = ""
+    s.with_level = level.clone()
+    let next = with_now(s)
+    for i in 0..next.len() {
+        let m = model_with(s,next[i]) ?? continue
+        for l in m.levels { if l == level { next[i].level = level.clone() } }
+    }
+    s.with = move next
+}
+
+fn drop_talk(mut s:State,id:str,mut fx:fast.Fx<Msg>) {
+    let keep:Vec<Talk> = []
+    for t in s.link.it.talks { if t.id != id { keep.push(t.clone()) } }
+    s.link.it.talks = move keep
+    if s.talk == id { s.talk = ""; compose_log(mut s) }
+    let body = std.json.encode<DropTalk>(DropTalk { id:id.clone(),gone:true })
+    let _ = bridge_call(mut s,"talk","POST","/v1/session",body,10000,mut fx)
+}
+
+/// Bytes in the name of a project or a design. The bridge takes no more either.
+const MOST_NAME:u64 = 120
+
+fn title_talk(mut s:State,id:str,title:str) { for i in 0..s.link.it.talks.len() { if s.link.it.talks[i].id == id { s.link.it.talks[i].title = title.clone() } } }
+
+fn name_talk(mut s:State,id:str,text:str) {
+    let title = short_name(mut s,text,MOST_NAME)
+    if title.is_empty() || !good_words(title) { return }
+    let old:Option<str> = .None
+    for t in s.link.it.talks { if t.id == id { old = .Some(t.title.clone()) } }
+    let was = old ?? return
+    if was == title { return }
+    title_talk(mut s,id,title)
+    s.link.it.names.push(NewName { id:id.clone(),title:move title,old:move was })
+}
+
+fn send_names(mut s:State,mut fx:fast.Fx<Msg>) {
+    for i in 0..s.link.it.names.len() {
+        let n = s.link.it.names[i].clone()
+        if !n.call.is_empty() { continue }
+        let body = std.json.encode<NameTalk>(NameTalk { id:n.id.clone(),title:n.title.clone() })
+        s.link.it.names[i].call = bridge_call(mut s,"name","POST","/v1/session",body,10000,mut fx)
+    }
+}
+
+fn named_talk(mut s:State,call:str,ok:bool) {
+    for i in 0..s.link.it.names.len() {
+        if s.link.it.names[i].call != call { continue }
+        if ok { s.link.it.names[i].done = true; return }
+        let n = s.link.it.names.remove(i) catch { _ => return }
+        // A newer name for the same conversation stays.
+        let last = true
+        for k in i..s.link.it.names.len() { if s.link.it.names[k].id == n.id { s.link.it.names[k].old = n.old.clone(); last = false } }
+        if last { title_talk(mut s,n.id,n.old) }
+        s.note.it = "没有改名，请重试"
+        return
+    }
+}
+
+// ---- marks ----
+
+/// A letter on a quiet square. Not a trademark of anyone.
+fn tag_look(id:str) -> (str,u32) {
+    if id.starts_with("off:") { let (letter,_) = tag_look(id["off:".len()..id.len()].clone()); return (letter,0xa8a8a4) }
+    match id {
+        "codex" => ("C",0x4b5563)
+        "agy" => ("反",0x5b6bd6)
+        "claude" | "claude-code" => ("C",0xb9683f)
+        "builtin" => ("内",0x2b2b28)
+        "" => ("A",0x9a9a9a)
+        _ => (first_letter(agent_name(id)),0x4f8a72)
+    }
+}
+
+fn first_letter(t:str) -> str {
+    if t.is_empty() { return "?" }
+    let end:u64 = 1
+    while end < t.len() && t.byte(end) >= 128 && t.byte(end) < 192 { end += 1 }
+    t[0..end].upper()
+}
+
+fn maker_mark(mut v:ui.View<Msg>,key:str,id:str,size:f32) {
+    let off = id.starts_with("off:")
+    let name = mark_of(if off { id["off:".len()..id.len()].clone() } else { id.clone() })
+    if has_mark(name) { brand(mut v,key,name,size,off); return }
+    let (letter,color) = tag_look(id)
+    let st = v.style(ui.Style { radius:size*0.28,bg:tint(color) })
+    let font = v.style(ui.Style { color:tint(0xffffff),font:ui.Font.aligned(size*0.62,ui.FACE_SEMIBOLD,.Center) })
+    v.row(key,ui.Box { w:.Fixed(size),h:.Fixed(size),align:.Center,justify:.Center,style:st }) { mut v => v.text_box("letter",letter,.Fixed(size),.Hug,font) }
+}
+
+/// The model, how careful and how long, as far as known.
+pub fn by_words(b:By,time:bool) -> str {
+    let out = if b.model.is_empty() { agent_name(b.agent) } else { short(b.model,40) }
+    if !b.level.is_empty() { out.push(" · ${level_name(b.level)}") }
+    if time && b.seconds > 0 { out.push(" · ${b.seconds} 秒") }
+    out
+}
+
+fn by_known(b:By) -> bool { !b.agent.is_empty() }
+
+/// The line that says who made it: the mark and the words.
+fn by_line(mut v:ui.View<Msg>,key:str,b:By,most:f32) {
+    let t = by_words(b,true)
+    if fast.width(t,11.0) > most { t = by_words(By { seconds:0,..b.clone() },false) }
+    // As wide as it is, so that what follows starts after it.
+    v.row(key,ui.Box { w:.Fixed(fast.width(t,11.0)+25.0),h:.Fixed(20.0),align:.Center,gap:5.0 }) { mut v =>
+        maker_mark(mut v,"tag",b.agent,14.0)
+        words(mut v,"by",t,11.0,ui.FACE_REGULAR,MUTED)
+    }
+    v.describe_label("由 ${by_words(b,true)} 完成")
+}
+
+fn run_by(s:State,run:str) -> By {
+    let i = run_index(s,run)
+    if run.is_empty() || i >= s.link.it.runs.len() { By {} } else { s.link.it.runs[i].who.clone() }
+}
+
+/// For the history: the assistant and its model.
+fn maker_name(s:State,run:str) -> str {
+    let b = run_by(s,run)
+    if !by_known(b) { return s.link.it.agent.clone() }
+    if b.model.is_empty() { agent_name(b.agent) } else { "${agent_name(b.agent)} ${b.model}" }
+}
+
+// The pages just added, the newest numbers there are.
+fn note_made(mut s:State,run:str,n:u64) {
+    let b = run_by(s,run)
+    if !by_known(b) { return }
+    for id in s.next_id-n..s.next_id { s.made.push(Made { frame:id,by:b.clone() }) }
+    while s.made.len() > MOST_MADE { let _ = s.made.remove(0) catch { _ => return } }
+}
+
+fn made_marks(mut v:ui.View<Msg>,s:State,w:f32,h:f32) {
+    let z = s.zoom.to_f32()/100.0
+    for i in 0..s.made.len() {
+        let m = s.made[i]
+        let name = if m.frame == s.active { frame_name(s.doc,m.frame) } else { "" }
+        let width = s.doc.w
+        if m.frame != s.active {
+            let there = false
+            for f in s.others { if f.id == m.frame { there = true; width = f.board.w; name = frame_name(f.board,f.id); break } }
+            if !there { continue }
+        }
+        let (fx,fy) = corner_of(s,m.frame)
+        let x = w*0.5+(fx.to_f32()-s.cx)*z
+        let y = h*0.5+(fy.to_f32()-s.cy)*z-19.0
+        let wide = width.to_f32()*z
+        if wide < 90.0 || x > w || x+wide < 0.0 || y < 0.0 || y > h { continue }
+        // The chosen page says it in words when there is room beside its name.
+        let t = by_words(m.by,false)
+        let room = wide-fast.width(name,12.0)-34.0
+        let say = m.frame == s.active && fast.width(t,11.0)+6.0 < room
+        let left = x+wide-15.0-(if say { fast.width(t,11.0)+11.0 } else { 0.0 })
+        v.stack_at("made",m.frame,floats(left,y)) { mut v =>
+            v.row("by",ui.Box { w:.Hug,h:.Fixed(15.0),align:.Center,gap:5.0 }) { mut v =>
+                if say { words(mut v,"name",t,11.0,ui.FACE_REGULAR,MUTED) }
+                maker_mark(mut v,"tag",m.by.agent,14.0)
+            }
+            v.describe_label("由 $t 绘制")
+        }
+    }
+}
+
+// ---- conversations ----
+
+fn talks_known(s:State) -> bool { s.link.it.rich }
+
+/// The line under the project's name: which conversation this is.
+fn talk_line(mut v:ui.View<Msg>,s:State) {
+    let st = v.style(ui.Style { hover_bg:tint(SOFT),bg:if s.shell.it.menu == "talks" { tint(SOFT) } else { .None } })
+    v.row("talk",ui.Box { h:.Fixed(TALK),align:.Center,gap:6.0,pad:ui.Insets { left:16.0,right:12.0 },style:st }) { mut v =>
+        v.on_click(.Ui(.Menu("talks",0.0,0.0)))
+        words(mut v,"title",cut_to(talk_title(s),12.0,side_width(s)-120.0),12.0,ui.FACE_MEDIUM,INK); v.decorative()
+        icon(mut v,"more","down",14.0,MUTED)
+        v.space()
+        let others:u64 = 0
+        for t in s.link.it.talks { if t.busy && t.id != s.talk { others += 1 } }
+        if others > 0 { live_dot(mut v); words(mut v,"busy","另有 $others 个在跑",11.0,ui.FACE_REGULAR,MUTED); v.decorative() }
+    }
+    v.describe_label("切换设计，现在是 ${talk_title(s)}")
+}
+
+const TALK:f32 = 32.0
+
+fn talks_id() -> ui.Id { ui.key("studio").child("talks").child("card").child("list") }
+
+fn live_dot(mut v:ui.View<Msg>) {
+    let st = v.style(ui.Style { radius:3.0,bg:tint(BLUE) })
+    v.rect("live",ui.Box { w:.Fixed(6.0),h:.Fixed(6.0),style:st })
+}
+
+fn talks_panel(mut v:ui.View<Msg>,s:State) {
+    let n = s.link.it.talks.len()
+    let wide = side_width(s)-16.0
+    let list = TALK_ROW*std.num.min(n,8).to_f32()
+    let tall = 16.0+36.0+list
+    behind(mut v)
+    let top = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("talks",ui.Box { h:.Fill,pad:offset(shelf_width(s)+8.0,45.0+TALK),style:top }) { mut v =>
+        v.col("card",ui.Box { w:.Fixed(wide),h:.Fixed(tall),pad:ui.Insets.all(8.0),style:floating(mut v,12.0) }) { mut v =>
+            v.key(.Escape,ui.Mods {},Msg.Ui(.CloseMenu))
+            for i in 0..std.num.min(n,9) { v.key(.Char { ch:49+i.to_u32() },ui.Mods {},Msg.Ui(.Talk(s.link.it.talks[i].id.clone()))) }
+            new_design(mut v)
+            v.scroll("list",ui.Box { h:.Fixed(list) }) { mut v =>
+                for i in 0..n { talk_row(mut v,s,i,wide,false) }
+            }
+        }
+    }
+}
+
+/// In the list at the left (`quiet`) what can be done with a design shows for the open one and under the pointer.
+fn talk_row(mut v:ui.View<Msg>,s:State,i:u64,wide:f32,quiet:bool) {
+    let t = s.link.it.talks[i]
+    let on = t.id == s.talk
+    let ground = if quiet { QUIET_NEAR } else { SELECTED }
+    let st = v.style(ui.Style { radius:ROUND,bg:if on { tint(ground) } else { .None },hover_bg:tint(if on { ground } else if quiet { QUIET } else { SOFT }) })
+    if s.shell.it.key == "talk/${t.id}" { name_field(mut v,s); return }
+    v.row("talk-$i",ui.Box { h:.Fixed(TALK_ROW),align:.Center,gap:6.0,pad:ui.Insets { left:8.0,right:4.0 },style:st }) { mut v =>
+        v.on_click(.Ui(.Talk(t.id.clone())))
+        let acts = !quiet || on || v.hover_within(v.scope_id())
+        v.col("words",ui.Box { gap:3.0 }) { mut v =>
+            words(mut v,"title",cut_to(if t.title.is_empty() { "未命名设计" } else { t.title.clone() },12.0,wide-if acts { 100.0 } else { 24.0 }),12.0,if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },INK)
+            v.row("facts",ui.Box { h:.Fixed(14.0),align:.Center,gap:4.0 }) { mut v =>
+                for k in 0..std.num.min(t.agents.len(),4) { maker_mark(mut v,"tag-$k",t.agents[k],13.0) }
+                words(mut v,"when",when_text(t.at,s.log_view.it.now,s.log_zone),11.0,ui.FACE_REGULAR,MUTED)
+                if t.busy { live_dot(mut v); words(mut v,"busy","正在做",11.0,ui.FACE_REGULAR,0x007be5) }
+            }
+        }
+        v.decorative()
+        if !acts { return }
+        v.space()
+        small_icon(mut v,"rename","pencil","重命名设计",.Ui(.NameTalk(t.id.clone())))
+        if !t.busy { small_icon(mut v,"drop","x","从列表移走",.Ui(.DropTalk(t.id.clone()))) }
+    }
+    v.describe_label("${t.title}${if t.busy { "，正在做" } else { "" }}")
+}
+
+fn name_field(mut v:ui.View<Msg>,s:State) {
+    let key = s.shell.it.key.clone()
+    v.col("name",ui.Box { h:.Fixed(TALK_ROW),justify:.Center }) { mut v =>
+        let st = v.style(ui.Style { radius:5.0,border_w:1.0,border:tint(BLUE),bg:tint(0xffffff),hover_bg:tint(0xffffff),pressed_bg:tint(0xffffff),font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(INK),caret_ink:tint(BLUE),pad:ui.Insets.xy(7.0,6.0) })
+        v.field("input","设计名称",s.shell.it.text,ui.FieldSpec { h:.Fixed(30.0),style:st }) { move t => Msg.Ui(.Type(key.clone(),move t)) }
+        has_keys(mut v)
+        v.on_key(.Enter,ui.Mods {},Msg.Ui(.Enter(key.clone())))
+        v.on_key(.Escape,ui.Mods {},Msg.Ui(.Cancel))
+    }
+}

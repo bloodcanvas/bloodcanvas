@@ -1,0 +1,286 @@
+namespace app.tests
+
+fn talk_at(key:str) -> ui.Id { ui.key("studio").child("desk").child("side").child("chat").child("talk").child("at").child("rows").child(key) }
+
+fn row_keys(s:app.State) -> Vec<str> { [r.key.clone() for r in app.talk_rows(s,308.0)] }
+
+fn place_of(p:Pane,id:ui.Id) -> ui.Rect { p.w.rect_of(id) ?? ui.Rect.new(-1.0,0.0,0.0,0.0) }
+
+test "what the person says stands there in the same moment, and only once when it comes back" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    assert d.s.link.it.messages.is_empty() && row_keys(d.s) == ["sent-0","soon"]
+    let p = pane_of(d.s,1440.0,900.0)
+    let bubble = place_of(p,talk_at("sent-0").child("words"))
+    let row = place_of(p,talk_at("sent-0"))
+    assert bubble.w > 40.0 && bubble.x > row.x+20.0 && (bubble.x+bubble.w-row.x-row.w).abs() < 1.0
+    let _ = reply(mut d,"/v1/chat",DONE)
+    assert row_keys(d.s) == ["sent-0","soon"]
+    deliver(mut d,1,item(1,"message",message("user","做一个订场 App")))
+    assert row_keys(d.s) == ["said-0","soon"]
+}
+
+test "words that did not go out leave the conversation and come back into the box" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    let _ = reply(mut d,"/v1/chat","{\"ok\":false,\"error\":\"忙\"}")
+    assert d.s.link.it.sent.is_empty() && d.s.link.it.text == "做一个订场 App" && d.s.note.it == "忙"
+}
+
+test "a run stands after the words that asked for it and before the answer, also when more is said" {
+    let d = drawing_desk()
+    deliver(mut d,6,"${item(4,"message",message("agent","按你说的留了会员价"))},${item(5,"message",message("user","谢谢"))},${item(6,"message",message("agent","不客气"))}")
+    assert row_keys(d.s) == ["said-0","batch-b-1","said-1","said-2","said-3"]
+    for b in d.s.link.it.log { for l in b.lines { assert l != "你" && l != "助手" } }
+}
+
+test "a run is one quiet line, and the line says what is behind it" {
+    let d = drawing_desk()
+    let (now,_,_) = app.batch_title(d.s,"b-1")
+    assert now == "正在画 2 个方向，好了 1/4 页" && !app.batch_open(d.s,"b-1")
+    let e = blank_desk()
+    let run = signed(run_body("r-1",1,1,"done","订场",two_screens("ready","ready"))).replace("\"error\":\"\"","\"error\":\"\",\"check\":{\"state\":\"done\",\"pages\":2,\"changed\":[{\"key\":\"home\",\"name\":\"首页\",\"what\":[\"一\",\"二\"]}]}")
+    deliver(mut e,2,"${item(1,"screens",run_screens("r-1","scr-1"))},${item(2,"run",run)}")
+    let (done,_,_) = app.batch_title(e.s,"b-1")
+    assert done == "画好 2 页 · 改了 2 处 · 68 秒"
+    act(mut e,.Ui(.Detail))
+    assert app.batch_open(e.s,"b-1")
+    let saved = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(e.s))) ?? app.State.new()
+    assert saved.detail
+}
+
+test "a design is a card with a picture, and pressing it goes there" {
+    let d = blank_desk()
+    deliver(mut d,2,"${item(1,"screens",run_screens("r-1","scr-1"))},${item(2,"run",signed(run_body("r-1",1,1,"done","订场",two_screens("ready","ready"))))}")
+    let p = pane_of(d.s,1440.0,900.0)
+    let open = talk_at("batch-b-1").child("run-r-1").child("design").child("card").child("open")
+    assert place_of(p,open.child("thumb")).h == app.THUMB
+    let (x,y) = (p.s.cx,p.s.cy)
+    p.s.cx = 9000.0
+    p.w.invalidate()
+    present(mut p)
+    press_id(mut p,open)
+    assert p.s.cx != 9000.0
+    tell(mut p,.TakeItem(1))
+    p.s.cx = 9000.0
+    p.s.cy = 9000.0
+    p.w.invalidate()
+    present(mut p)
+    press_id(mut p,open)
+    assert p.s.cx != 9000.0 && p.s.cy != 9000.0 && x == x && y == y
+}
+
+test "words can be copied and changed, by hand and by keyboard" {
+    let p = pane_of(drawing_desk().s,1440.0,900.0)
+    let acts = talk_at("said-0").child("over").child("acts")
+    press_id(mut p,acts.child("edit"))
+    assert p.s.link.it.text == "做一个订场 App" && p.w.focused() == app.compose_id("side",0)
+    press_id(mut p,acts.child("copy"))
+    assert p.s.note.it == "已复制"
+    let q = pane_of(drawing_desk().s,1440.0,900.0)
+    for _ in 0..60 { input_of(mut q,.Key { key:.Tab }); if q.s.shell.it.near == "said-0" { break } }
+    assert q.s.shell.it.near == "said-0"
+}
+
+test "the conversation follows its end until the person scrolls up, and a button leads back" {
+    let d = blank_desk()
+    let all = ""
+    for i in 1..31u64 { if i > 1 { all.push(",") }; all.push(item(i,"message",message("user","第 $i 句"))) }
+    deliver(mut d,30,all)
+    d.s.shell.it.started = true
+    let p = pane_of(d.s,1440.0,900.0)
+    let end = talk_at("said-29")
+    assert p.w.rect_of(end) is .Some(_)
+    assert p.w.rect_of(talk_at("said-0")) is .None
+    let back = ui.key("studio").child("desk").child("side").child("chat").child("talk").child("low").child("back").child("end")
+    assert p.w.rect_of(back) is .None
+    let r = place_of(p,end)
+    input_of(mut p,.Move { x:r.x+20.0,y:r.y-200.0 })
+    input_of(mut p,.Wheel { x:r.x+20.0,y:r.y-200.0,dx:0.0,dy:-600.0,precise:true })
+    assert p.s.link.it.away
+    assert place_of(p,end).h == 0.0
+    press_id(mut p,back)
+    assert !p.s.link.it.away && p.w.rect_of(end) is .Some(_)
+}
+
+test "what waits in line can be seen and taken back" {
+    let d = drawing_desk()
+    act(mut d,.Say("换成深色"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    assert row_keys(d.s) == ["said-0","batch-b-1","held-0"]
+    let p = pane_of(d.s,1440.0,900.0)
+    press_id(mut p,talk_at("held-0").child("acts").child("drop"))
+    assert p.s.link.it.queue.is_empty() && p.s.link.it.text == "换成深色"
+}
+
+test "a run that broke off is still there after the app was closed, and goes on where it was" {
+    let d = blank_desk()
+    let run = run_body("r-1",1,1,"failed","订场",two_screens("ready","waiting")).replace("\"error\":\"\"","\"error\":\"程序中途退出，画好的页都还在，可以重试\"")
+    deliver(mut d,2,"${item(1,"message",message("user","做一个订场 App"))},${item(2,"run",run)}")
+    let kept = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(d.s))) ?? app.State.new()
+    let e = Desk { s:move kept,calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut e.s,fast.Start { restored:true },mut fx)
+    assert row_keys(e.s) == ["said-0","batch-b-1"]
+    act(mut d,.Ui(.RetryBatch("b-1")))
+    assert take_call(mut d,"/v1/retry").body == "{\"run\":\"r-1\",\"key\":\"\"}" && app.talk_live(d.s)
+    deliver(mut d,3,item(3,"run",run_body("r-1",1,1,"working","订场",two_screens("ready","drawing"))))
+    assert app.talk_live(d.s) && d.s.link.it.runs[0].at == 2
+}
+
+test "a retry that is refused says why and can be asked for again" {
+    let d = blank_desk()
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"stopped","","")))
+    act(mut d,.Ui(.RetryBatch("b-1")))
+    let _ = reply(mut d,"/v1/retry","{\"ok\":false,\"error\":\"请重新说一次\"}")
+    assert !app.talk_live(d.s) && d.s.link.it.runs[0].error == "请重新说一次" && app.batch_shown(d.s,"b-1",true)
+}
+
+test "with several directions one thing stands out on each card" {
+    let p = pane_of(rivals(2,false).s,1440.0,900.0)
+    let run = talk_at("batch-b-1").child("run-r-1").child("design")
+    assert p.w.rect_of(run.child("card").child("act").child("take")) is .Some(_) && p.w.rect_of(run.child("card").child("act").child("drop")) is .None
+    let before = p.s.link.it.cards.len()
+    press_id(mut p,run.child("over").child("acts").child("drop"))
+    assert p.s.link.it.cards.len()+1 == before
+}
+
+test "drawing a design again sends the words it was made from" {
+    let d = blank_desk()
+    let list = "${item(1,"message",message("user","做一个订场 App"))},${item(2,"screens",run_screens("r-1","scr-1"))},${item(3,"run",run_body("r-1",1,1,"done","订场",two_screens("ready","ready")))},${item(4,"message",message("user","谢谢"))}"
+    deliver(mut d,4,list)
+    act(mut d,.Ui(.DrawAgain("r-1")))
+    if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    assert take_call(mut d,"/v1/chat").body.contains("做一个订场 App")
+}
+
+test "an answer that only repeats the line of the run is left out" {
+    for t in ["画好了 3 页。","「订场」画好了 12 页。","画好了3页"] { assert app.only_done(t) }
+    for t in ["画好了","画好了 3 页。会员价按八折算","「订场」画好了 4 页。用深色突出时间","有 3 页没有画好"] { assert !app.only_done(t) }
+}
+
+test "bubble, line and cards stand close, and what can be done takes no room" {
+    let d = rivals(2,false)
+    d.s.link.it.messages.push(app.ChatMessage { role:"user",text:"做一个订场 App" })
+    app.compose_log(mut d.s)
+    let p = pane_of(d.s,1440.0,900.0)
+    let said = place_of(p,talk_at("said-0"))
+    let words = place_of(p,talk_at("said-0").child("right").child("words"))
+    assert said.h == words.h && app.TALK_GAP == 16.0
+    let one = place_of(p,talk_at("batch-b-1").child("run-r-1").child("design").child("card"))
+    let two = place_of(p,talk_at("batch-b-1").child("run-r-2").child("design").child("card"))
+    assert two.y-one.y-one.h == 8.0
+}
+
+test "pages drawn for somebody else come into view, unless the person moved the canvas meanwhile" {
+    for moved in [false,true] {
+        let d = blank_desk()
+        d.s.doc.name = "我的页面"
+        d.s.others = [app.Frame { id:7,x:9000,y:0,board:app.Board { name:"远处",..d.s.doc.clone() } }]
+        d.s.next_id = 8
+        deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"working","订场",two_screens("drawing","waiting"))))
+        if moved { d.s.cx = -5000.0 }
+        deliver(mut d,3,"${item(2,"screens",run_screens("r-1","scr-1"))},${item(3,"run",run_body("r-1",1,1,"done","订场",two_screens("ready","ready")))}")
+        assert (d.s.cx > 5000.0) == !moved
+    }
+}
+
+test "words from before go behind what is already typed, and only once" {
+    let d = drawing_desk()
+    act(mut d,.Say("我自己的话"))
+    for _ in 0..2 { act(mut d,.Ui(.Example("做一个订场 App","side"))) }
+    assert d.s.link.it.text == "我自己的话\n做一个订场 App"
+}
+
+test "words from before that no longer fit leave the box as it is and say so" {
+    let d = drawing_desk()
+    let long = ""
+    while long.len() < app.MOST_TEXT-3 { long.push("a") }
+    act(mut d,.Say(long.clone()))
+    act(mut d,.Ui(.Example("做一个订场 App","side")))
+    assert d.s.link.it.text == long && !d.s.note.it.is_empty()
+}
+
+test "one example takes the place of another, but not of words the person typed" {
+    let d = blank_desk()
+    let all = app.examples()
+    act(mut d,.Ui(.Example(all[0].clone(),"start")))
+    act(mut d,.Ui(.Example(all[1].clone(),"start")))
+    assert d.s.link.it.text == all[1]
+    act(mut d,.Say("${all[1]}，要深色"))
+    act(mut d,.Ui(.Example(all[0].clone(),"start")))
+    assert d.s.link.it.text == "${all[1]}，要深色\n${all[0]}"
+}
+
+// ---- words that are longer than the box takes ----
+
+test "the retry of a run that failed asks for that run, whatever was said since" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.SendChat)
+    let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\"]}")
+    act(mut d,.Say("再做一个点餐 App"))
+    act(mut d,.SendChat)
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"failed","","")))
+    act(mut d,.Ui(.RetryBatch("b-1")))
+    assert take_call(mut d,"/v1/retry").body.contains("\"run\":\"r-1\"")
+}
+
+test "words that come back after a failed send are all there, also when they are more than the box takes" {
+    let d = blank_desk()
+    let first = "甲".repeat(1000)
+    let next = "${"乙".repeat(1000)}完"
+    act(mut d,.Say(first.clone()))
+    act(mut d,.SendChat)
+    act(mut d,.Say(next.clone()))
+    lose(mut d,"/v1/chat")
+    assert d.s.link.it.text == "$first\n$next"
+    // They can be made shorter, or be sent as they are.
+    act(mut d,.Ui(.Compose("start",0,"甲",560.0)))
+    assert d.s.link.it.text.len() < first.len()+1+next.len() && d.s.link.it.text.ends_with("完")
+}
+
+test "of words that are too long the box keeps what fits, and says so" {
+    let d = blank_desk()
+    act(mut d,.Ui(.Compose("start",0,"长".repeat(2000),560.0)))
+    let t = d.s.link.it.text.clone()
+    assert t.len() <= app.MOST_TEXT && t.len() > app.MOST_TEXT-3 && d.s.note.it.contains("放不下")
+    // Put in the middle: what stands behind it stays.
+    let e = blank_desk()
+    act(mut e,.Say("前后"))
+    act(mut e,.Ui(.Compose("start",0,"前${"长".repeat(2000)}后",560.0)))
+    let m = e.s.link.it.text
+    assert m.starts_with("前长") && m.ends_with("长后") && m.len() <= app.MOST_TEXT && e.s.note.it.contains("放不下")
+    // Full: another letter changes nothing, and a line can still be made shorter.
+    d.s.note.it = ""
+    let lines = app.compose_lines(t,app.compose_inner(d.s,"start"),app.compose_size("start"))
+    act(mut d,.Ui(.Compose("start",0,"${lines[0].text}长",app.compose_inner(d.s,"start"))))
+    assert d.s.link.it.text == t && d.s.note.it.contains("放不下")
+}
+
+test "a next step goes behind the words that are already typed" {
+    let d = blank_desk()
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    act(mut d,.TakeItem(1))
+    act(mut d,.Say("我自己的话"))
+    act(mut d,.Ui(.Next("color")))
+    assert d.s.link.it.text.starts_with("我自己的话\n") && d.s.link.it.text.contains("配色")
+}
+
+test "drawing again never takes the words of another request" {
+    let d = blank_desk()
+    for (n,words) in [(1u64,"做一个订场 App"),(2,"再做一个点餐 App")] {
+        act(mut d,.Say(words.clone()))
+        act(mut d,.SendChat)
+        if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+        let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-$n\"]}")
+        deliver(mut d,n,item(n,"run",run_body("r-$n",1,1,"done","","").replace("b-1","b-$n")))
+    }
+    // The words of the first one are not known here.
+    act(mut d,.Ui(.DrawAgain("r-1")))
+    assert d.s.link.it.saying.text.is_empty() && d.s.link.it.queue.is_empty() && d.s.note.it.contains("找不到")
+    act(mut d,.Ui(.DrawAgain("r-2")))
+    assert d.s.link.it.saying.text == "再做一个点餐 App"
+}

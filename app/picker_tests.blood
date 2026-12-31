@@ -1,0 +1,423 @@
+namespace app.tests
+
+fn pane_of(s:app.State,w:f32,h:f32) -> Pane {
+    let p = Pane { s:s.clone(),w:ui.Scene.open<app.Msg>(4096,w,h) }
+    present(mut p)
+    p
+}
+
+fn choice_names(s:app.State) -> Vec<str> { [c.text.clone() for c in app.choices(s)] }
+
+fn side_names(s:app.State) -> Vec<str> { [h.name.clone() for h in app.pick_sides(s)] }
+
+fn foot_id() -> ui.Id { under_of("side") }
+
+fn card_id(place:str) -> ui.Id { app.models_id(place).child("at").child("card") }
+
+fn side_id(who:str) -> ui.Id { card_id("side").child("columns").child("sides").child("list").child("side-$who") }
+
+fn again_id() -> ui.Id { card_id("side").child("columns").child("sides").child("foot").child("again") }
+
+fn right_id(place:str) -> ui.Id { card_id(place).child("columns").child("right") }
+
+fn no_rect() -> ui.Rect { ui.Rect.new(-1.0,0.0,0.0,0.0) }
+
+fn over_side(mut p:Pane,who:str,x:f32) {
+    let r = p.w.rect_of(side_id(who)) ?? no_rect()
+    input_of(mut p,.Move { x:r.x+x,y:r.y+r.h*0.5 })
+}
+
+// Where the middle of a model's row is, as the person sees it.
+fn model_spot(p:Pane,place:str,t:str) -> (f32,f32) {
+    let r = p.w.rect_of(right_id(place).child("list")) ?? no_rect()
+    let all = app.choices(p.s)
+    let y = r.y-app.pick_scroll(p.s,all,r.h).to_f32()
+    for c in all { let h = app.choice_height(c); if c.text == t { return (r.x+60.0,y+h*0.5) }; y += h }
+    (-1.0,-1.0)
+}
+
+fn press_model(mut p:Pane,t:str) { let (x,y) = model_spot(p,"side",t); press_at(mut p,x,y) }
+
+const HOW:str = "\"agents\":[{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":false,\"state\":\"missing\",\"why\":\"没有安装\",\"fix\":\"npm i -g codex\",\"looked\":5,\"models\":[]},{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":false,\"state\":\"out\",\"why\":\"还没有登录\",\"fix\":\"agy login\",\"looked\":300,\"models\":[]},{\"id\":\"pi\",\"name\":\"Pi\",\"ready\":true,\"state\":\"looking\",\"fix\":\"\",\"looked\":5,\"models\":[]}]"
+
+fn many_models(mut d:Desk,n:u64) {
+    let more:Vec<app.Model> = []
+    for i in 0..n { more.push(app.Model { id:"m-$i",name:"模型 $i" }) }
+    d.s.link.it.helpers[1].models = move more
+}
+
+test "every assistant stands on the left with how it is, and its models on the right" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    // Nothing chosen: automatic, with one sentence and no models.
+    assert side_names(d.s) == ["自动","Codex","反重力","Claude Code"]
+    assert [app.side_line(d.s,h) for h in app.pick_sides(d.s)] == ["由 Codex 来画","已就绪","已就绪","没有安装"]
+    assert app.choices(d.s).is_empty() && !d.s.shell.it.right
+    act(mut d,.Ui(.Who("agy",false)))
+    assert choice_names(d.s) == ["Gemini 4 Neon","Gemini 4 Pro","Mini"] && app.choices(d.s)[0].say.contains("68 秒")
+    // It opens at the chosen one.
+    act(mut d,.Ui(.Model("agy","pro")))
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    assert d.s.shell.it.who == "agy" && d.s.shell.it.right && d.s.shell.it.row == 1 && app.choices(d.s)[1].on
+}
+
+test "a chosen model far down a long list is in sight when the card opens" {
+    let d = rich_desk()
+    many_models(mut d,40)
+    act(mut d,.Ui(.Model("agy","m-31")))
+    let p = pane_of(d.s,1280.0,820.0)
+    press_id(mut p,foot_id().child("model"))
+    let r = p.w.rect_of(right_id("side").child("list")) ?? no_rect()
+    let (_,y) = model_spot(p,"side","模型 31")
+    assert y > r.y+10.0 && y < r.y+r.h-10.0
+    for k in 0..12 { input_of(mut p,.Key { key:.Down }) }
+    // Around the end: the keys never lose their row.
+    let (_,z) = model_spot(p,"side",app.choices(p.s)[p.s.shell.it.row].text)
+    assert z > r.y && z < r.y+r.h
+}
+
+test "how an assistant is comes from the bridge, or from what an older one says" {
+    let d = desk()
+    app.read_helpers(mut d.s,std.bytes.of_str("{$HOW,$TALKS}"))
+    assert side_names(d.s) == ["自动","Pi","反重力","Codex"]
+    assert [app.side_line(d.s,h) for h in app.pick_sides(d.s)] == ["没有可用的","正在查找…","未登录","没有安装"]
+    let all = app.pick_sides(d.s)
+    let out = app.side_need(all[2])
+    assert out.say == "反重力还没有登录。" && out.command == "agy login"
+    assert app.side_need(all[3]).command == "npm i -g codex"
+    // The longest ago is what counts.
+    assert app.looked_words(d.s) == "5 分钟前"
+    let old = app.Helper { id:"agy",name:"反重力",ready:false,why:"还没有登录" }
+    assert app.side_need(app.Helper { id:"codex",name:"Codex",ready:false,state:"looking" }).say == "正在查找 Codex。"
+    assert app.help_state(old) == "out" && app.side_need(old).command == "agy login"
+    assert app.help_state(app.Helper { id:"agy",name:"反重力",why:"额度用完了",models:[app.Model { id:"x" }] }) == "limited"
+}
+
+test "while the card is open an assistant that needs a step is asked about often, and a new look does not move its row" {
+    let d = rich_desk()
+    assert app.picker_pace(d.s) == 0
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    assert app.picker_pace(d.s) == 2 && take_call(mut d,"/v1/state").url.ends_with("?watch=1")
+    // The bridge keeps what it knew while it looks.
+    d.s.link.it.helpers[0].ready = false
+    d.s.link.it.helpers[0].why = "没有安装"
+    d.s.link.it.helpers[0].state = "looking"
+    assert app.picker_pace(d.s) == 1 && side_names(d.s) == ["自动","反重力","Codex","Claude Code"]
+    assert app.side_line(d.s,d.s.link.it.helpers[0]) == "正在查找…" && app.side_need(d.s.link.it.helpers[0]).say == "Codex 还没有安装。"
+    // A word that nobody knows yet changes nothing.
+    assert app.help_state(app.Helper { id:"agy",state:"resting",models:[app.Model { id:"x" }] }) == "ready"
+}
+
+test "one that was signed in before and is not now keeps its place, and says what happened" {
+    let d = rich_desk()
+    assert d.s.signed == ["codex","agy"]
+    app.read_helpers(mut d.s,std.bytes.of_str("{${TWO.replace("\"name\":\"Codex\",\"ready\":true","\"name\":\"Codex\",\"ready\":false,\"state\":\"out\",\"why\":\"还没有登录\",\"fix\":\"codex login\"")},$TALKS}"))
+    assert side_names(d.s) == ["自动","Codex","反重力","Claude Code"]
+    let h = app.pick_sides(d.s)[1].clone()
+    assert app.side_line(d.s,h) == "登录失效了" && app.side_need(h).say == "Codex 的登录失效了。" && app.side_need(h).command == "codex login"
+    // One that is only being looked at for the first time was not signed in for certain.
+    let e = desk()
+    app.read_helpers(mut e.s,std.bytes.of_str("{$UNREAD,$TALKS}"))
+    assert e.s.signed.is_empty()
+}
+
+test "with nobody ready the button says so and opens at the first thing to do" {
+    let d = rich_desk()
+    app.read_helpers(mut d.s,std.bytes.of_str("{${HOW.replace("\"ready\":true,\"state\":\"looking\"","\"ready\":false,\"state\":\"offline\"")},$TALKS}"))
+    assert app.nobody_ready(d.s) && app.with_words(d.s,[]) == "连接助手"
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    // Signing in is a step that a person can take now.
+    assert d.s.shell.it.who == "agy" && !d.s.shell.it.right
+    // While the first look goes on nobody has to do anything.
+    let e = desk()
+    app.read_helpers(mut e.s,std.bytes.of_str("{${HOW.replace("\"ready\":true,\"state\":\"looking\"","\"ready\":false,\"state\":\"looking\"")},$TALKS}"))
+    assert !app.nobody_ready(e.s) && app.with_words(e.s,[]) == "自动"
+}
+
+test "automatic says who draws now, and why" {
+    let d = rich_desk()
+    d.s.link.it.agent = "反重力"
+    assert app.auto_words(d.s) == "现在由反重力来画，它画页面最快。"
+    d.s.link.it.agent = "Codex"
+    d.s.link.it.helpers[1].ready = false
+    d.s.link.it.helpers[1].why = "还没有登录"
+    assert app.auto_words(d.s) == "现在由 Codex 来画，因为反重力的登录失效了。"
+    d.s.link.it.helpers[0].ready = false
+    assert app.auto_words(d.s).contains("没有助手能画")
+}
+
+test "one that is not ready shows its command, copies it, and is looked at again" {
+    let d = rich_desk()
+    app.read_helpers(mut d.s,std.bytes.of_str("{$HOW,$TALKS}"))
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    act(mut d,.Ui(.Who("agy",false)))
+    let p = pane_of(d.s,1280.0,820.0)
+    let why = right_id("side").child("why")
+    assert p.w.rect_of(why.child("command")) is .Some(_)
+    press_id(mut p,why.child("command").child("copy"))
+    assert p.s.shell.it.menu == "models-side" && p.s.note.it == "已复制"
+    press_id(mut p,why.child("steps").child("look"))
+    assert p.s.link.it.looks && p.s.shell.it.menu == "models-side"
+    d.calls.clear()
+    act(mut d,.Ui(.LookAgain))
+    act(mut d,.Ui(.LookAgain))
+    assert waiting(d,"/v1/look") == 1 && app.looked_words(d.s).is_empty()
+    let _ = reply(mut d,"/v1/look",DONE)
+    let _ = reply(mut d,"/v1/state",HELLO.replace("\"busy\":false","\"busy\":false,$TWO,$TALKS"))
+    // It is there now, and its models stand where the reason was.
+    assert !d.s.link.it.looks && d.s.shell.it.who == "agy" && choice_names(d.s).len() == 3
+}
+
+test "an older bridge that knows no looking is simply asked how things are" {
+    let d = rich_desk()
+    d.calls.clear()
+    act(mut d,.Ui(.LookAgain))
+    lose(mut d,"/v1/look")
+    assert waiting(d,"/v1/state") == 1
+}
+
+test "typing finds a model of any assistant, and only a long list has a field for it" {
+    let d = rich_desk()
+    assert !app.picker_seeks(d.s)
+    many_models(mut d,12)
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    assert app.picker_seeks(d.s)
+    act(mut d,.Ui(.Seek("m")))
+    let all = app.choices(d.s)
+    assert all[0].text == "Codex" && all[0].group && all[1].text == "C Max" && all[2].text == "反重力" && all.len() == 15
+    act(mut d,.Ui(.Seek("型 1")))
+    assert choice_names(d.s) == ["反重力","模型 1","模型 10","模型 11"] && d.s.shell.it.row == 1
+    // Going to an assistant ends the search.
+    act(mut d,.Ui(.Who("codex",false)))
+    assert d.s.shell.it.seek.is_empty() && choice_names(d.s) == ["C Max"]
+}
+
+test "a level the new model lacks moves to the nearest one it has" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Model("agy","neon")))
+    act(mut d,.Ui(.Level("high")))
+    act(mut d,.Ui(.Model("codex","c-max")))
+    assert app.with_now(d.s)[0].level == "high"
+    act(mut d,.Ui(.Model("agy","pro")))
+    assert app.with_now(d.s)[0].level == "medium"
+    act(mut d,.Ui(.Model("codex","c-max")))
+    // What the person chose, not what was left of it on the way.
+    assert app.with_now(d.s)[0].level == "high"
+    // As far from both: the quicker one.
+    assert app.near_level(["low","high"],"medium") == "low"
+    assert app.near_level(["low","medium"],"xhigh") == "medium" && app.near_level(["low","medium"],"other").is_empty()
+}
+
+test "levels say what they are for, once each, and which one the model starts with" {
+    let d = rich_desk()
+    d.s.link.it.helpers[0].models[0].levels = ["low","high","xhigh","max","ultra"]
+    act(mut d,.Ui(.Model("codex","c-max")))
+    act(mut d,.Ui(.Level("max")))
+    act(mut d,.Ui(.Levels("side")))
+    let all = app.choices(d.s)
+    assert choice_names(d.s) == ["快","仔细","最仔细"] && all[2].on
+    assert all[0].say == "最快出稿" && all[0].value == "默认" && all[1].value.is_empty() && all[2].say == "最慢，细节最多"
+}
+
+test "the button says whose model it is, and the level opens only the levels" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Model("agy","neon")))
+    let p = pane_of(d.s,1280.0,820.0)
+    let look = foot_id().child("model").child("look")
+    assert p.w.rect_of(look.child("mark")) is .Some(_) && p.w.rect_of(look.child("name")) is .Some(_) && p.w.rect_of(look.child("model")) is .Some(_)
+    press_id(mut p,foot_id().child("level"))
+    assert p.s.shell.it.sub == "level" && choice_names(p.s) == ["快","均衡","仔细"]
+    input_of(mut p,.Key { key:.Down })
+    input_of(mut p,.Key { key:.Enter })
+    assert app.with_now(p.s)[0].level == "medium" && p.s.shell.it.menu.is_empty()
+    press_id(mut p,foot_id().child("level"))
+    input_of(mut p,.Key { key:.Escape })
+    assert p.s.shell.it.menu.is_empty()
+    input_of(mut p,.Key { key:.Enter })
+    assert p.s.shell.it.sub == "level"
+}
+
+test "the card stays inside the window, on the start page and in a narrow one too" {
+    for size in [(1440.0f32,900.0f32),(1040.0,720.0),(1040.0,420.0),(500.0,800.0),(400.0,700.0)] {
+        let (w,h) = size
+        for home in [false,true] {
+            let d = if home { able_desk() } else { rich_desk() }
+            if w < app.WIDE && !home { continue }
+            many_models(mut d,40)
+            let place = if !home { "side" } else if w < app.WIDE { "first" } else { "start" }
+            act(mut d,.Ui(.Model("agy","m-3")))
+            for what in ["models","level"] {
+                act(mut d,if what == "level" { .Ui(.Levels(place.clone())) } else { .Ui(.Menu("models-$place",0.0,0.0)) })
+                if d.s.shell.it.menu.is_empty() { continue }
+                let p = pane_of(d.s,w,h)
+                let r = p.w.rect_of(card_id(place)) ?? no_rect()
+                assert r.x >= 8.0 && r.y >= 8.0 && r.x+r.w <= w-8.0 && r.y+r.h <= h-8.0
+                if what == "models" && w >= app.PICK_TURN { assert r.w == app.PICK_CARD }
+            }
+        }
+    }
+}
+
+test "in a very narrow window the two columns are two pages" {
+    let d = able_desk()
+    act(mut d,.Ui(.Menu("models-first",0.0,0.0)))
+    let p = pane_of(d.s,400.0,700.0)
+    let sides = card_id("first").child("columns").child("sides")
+    assert p.w.rect_of(sides) is .Some(_) && p.w.rect_of(right_id("first")) is .None
+    press_id(mut p,sides.child("list").child("side-agy"))
+    assert p.w.rect_of(sides) is .None && p.w.rect_of(right_id("first")) is .Some(_)
+    press_id(mut p,right_id("first").child("back"))
+    assert p.w.rect_of(sides) is .Some(_) && p.s.shell.it.menu == "models-first"
+}
+
+test "arrows, Enter, a letter and Esc do everything" {
+    let p = pane_of(rich_desk().s,1440.0,900.0)
+    let button = foot_id().child("model")
+    press_id(mut p,button)
+    // Automatic, Codex, the next assistant and its first model.
+    input_of(mut p,.Key { key:.Down })
+    input_of(mut p,.Key { key:.Down })
+    assert p.s.shell.it.who == "agy" && !p.s.shell.it.right
+    input_of(mut p,.Key { key:.Right })
+    input_of(mut p,.Key { key:.Down })
+    input_of(mut p,.Key { key:.Up })
+    input_of(mut p,.Key { key:.Enter })
+    assert p.s.shell.it.menu.is_empty() && app.with_now(p.s)[0].model == "neon"
+    press_id(mut p,button)
+    // A letter goes to the next name that begins with it.
+    input_of(mut p,.Commit { text:"m" })
+    input_of(mut p,.Key { key:.Enter })
+    assert app.with_now(p.s)[0].model == "mini"
+    press_id(mut p,button)
+    input_of(mut p,.Key { key:.Left })
+    input_of(mut p,.Key { key:.Up })
+    assert p.s.shell.it.who == "codex"
+    input_of(mut p,.Key { key:.Escape })
+    assert p.s.shell.it.menu.is_empty() && app.with_now(p.s)[0].model == "mini"
+    // Back on the button.
+    input_of(mut p,.Key { key:.Enter })
+    assert p.s.shell.it.menu == "models-side"
+}
+
+test "in a long list the letters go to the field, and the arrows still move" {
+    let d = rich_desk()
+    many_models(mut d,12)
+    let p = pane_of(d.s,1440.0,900.0)
+    press_id(mut p,foot_id().child("model"))
+    input_of(mut p,.Commit { text:"型 1" })
+    assert p.s.shell.it.seek == "型 1"
+    input_of(mut p,.Key { key:.Down })
+    input_of(mut p,.Key { key:.Enter })
+    assert app.with_now(p.s)[0].model == "m-10" && p.s.shell.it.menu.is_empty()
+}
+
+test "on the way to the right the assistant stays, and a short rest changes it" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Model("codex","c-max")))
+    let p = pane_of(d.s,1440.0,900.0)
+    press_id(mut p,foot_id().child("model"))
+    assert p.s.shell.it.who == "codex"
+    // Across the row below, still going to the right: every step begins the rest anew.
+    over_side(mut p,"agy",60.0)
+    let first = p.s.shell.it.rests
+    over_side(mut p,"agy",90.0)
+    tell(mut p,.Ui(.Rest(first)))
+    assert p.s.shell.it.who == "codex"
+    let (x,y) = model_spot(p,"side","C Max")
+    let last = p.s.shell.it.rests
+    input_of(mut p,.Move { x,y })
+    tell(mut p,.Ui(.Rest(last)))
+    assert p.s.shell.it.who == "codex" && p.s.shell.it.right
+    // Lying still on a row, or moving down it, shows that one.
+    over_side(mut p,"agy",60.0)
+    over_side(mut p,"agy",58.0)
+    tell(mut p,.Ui(.Rest(p.s.shell.it.rests)))
+    assert p.s.shell.it.who == "agy" && app.with_now(p.s)[0].agent == "codex"
+    // A press needs no rest.
+    press_id(mut p,side_id("codex"))
+    assert p.s.shell.it.who == "codex" && p.s.shell.it.menu == "models-side"
+    press_model(mut p,"C Max")
+    assert p.s.shell.it.menu.is_empty()
+}
+
+test "comparing ticks models of several assistants, and the card stays" {
+    let p = pane_of(rich_desk().s,1440.0,900.0)
+    tell(mut p,.Ui(.Compare("side")))
+    assert p.s.versus && p.s.shell.it.menu == "models-side"
+    press_id(mut p,side_id("agy"))
+    press_model(mut p,"Gemini 4 Neon")
+    press_model(mut p,"Gemini 4 Pro")
+    press_id(mut p,side_id("codex"))
+    press_model(mut p,"C Max")
+    assert app.with_now(p.s).len() == 3 && p.s.shell.it.menu == "models-side" && p.s.shell.it.who == "codex"
+    // The keys still work after a press.
+    input_of(mut p,.Key { key:.Enter })
+    assert app.with_now(p.s).len() == 2 && p.s.shell.it.menu == "models-side"
+    tell(mut p,.Ui(.Compare("side")))
+    assert !p.s.versus && app.with_now(p.s).len() == 1
+}
+
+test "a screen reader's press reaches every assistant and every model" {
+    let p = pane_of(rich_desk().s,1280.0,820.0)
+    input_of(mut p,.Activate { id:foot_id().child("model") })
+    assert p.s.shell.it.menu == "models-side"
+    input_of(mut p,.Activate { id:side_id("agy") })
+    assert p.s.shell.it.who == "agy"
+    let all = app.choices(p.s)
+    for i in 0..all.len() { if all[i].text.contains("Neon") { input_of(mut p,.Activate { id:right_id("side").child("list").child("rows").index(i).child("row-$i") }) } }
+    assert p.s.shell.it.menu.is_empty() && app.with_now(p.s)[0].model == "neon"
+    input_of(mut p,.Activate { id:foot_id().child("model") })
+    input_of(mut p,.Activate { id:side_id("auto") })
+    assert app.with_now(p.s).is_empty()
+    input_of(mut p,.Activate { id:foot_id().child("model") })
+    input_of(mut p,.Activate { id:again_id() })
+    assert p.s.shell.it.menu == "models-side"
+}
+
+test "Enter after typing takes a name that begins with it, not the one that was chosen" {
+    let d = rich_desk()
+    many_models(mut d,9)
+    d.s.link.it.helpers[1].models.push(app.Model { id:"carbon",name:"Gemini Carbon" })
+    d.s.link.it.helpers[0].models.push(app.Model { id:"gpt-mini",name:"GPT-6.3-Mini" })
+    act(mut d,.Ui(.Model("agy","carbon")))
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    act(mut d,.Ui(.Seek("mini")))
+    let all = app.choices(d.s)
+    assert all[d.s.shell.it.row].text == "GPT-6.3-Mini"
+    // The chosen one stays the first when it fits as well, and part of a word still finds something.
+    act(mut d,.Ui(.Seek("gemini")))
+    assert app.choices(d.s)[d.s.shell.it.row].text == "Gemini Carbon"
+    act(mut d,.Ui(.Seek("emini")))
+    assert app.choices(d.s)[d.s.shell.it.row].text == "Gemini Carbon"
+}
+
+test "what Enter would take is in sight, also below many others that only contain the letters" {
+    let d = rich_desk()
+    for i in 0..14u64 { d.s.link.it.helpers[1].models.push(app.Model { id:"g-$i",name:"Azeph $i" }) }
+    d.s.link.it.helpers[1].models.push(app.Model { id:"flash-zeph",name:"Flash Zeph" })
+    act(mut d,.Ui(.Menu("models-side",0.0,0.0)))
+    act(mut d,.Ui(.Seek("zeph")))
+    let row = d.s.shell.it.row
+    assert app.choices(d.s)[row].text == "Flash Zeph" && d.s.shell.it.list > 0.0
+    let p = pane_of(d.s,900.0,700.0)
+    let card = place_of(p,card_id("side"))
+    let r = place_of(p,right_id("side").child("list").child("rows").index(row).child("row-$row"))
+    assert r.h > 0.0 && r.y >= card.y && r.y+r.h <= card.y+card.h
+}
+
+test "the level comes back when the model that lacked it is left" {
+    let d = rich_desk()
+    d.s.link.it.helpers[1].models.push(app.Model { id:"carbon",name:"Carbon",levels:["high"],level:"high" })
+    d.s.link.it.helpers[0].models.push(app.Model { id:"fast",name:"Fast",levels:["low","high"],level:"low" })
+    act(mut d,.Ui(.Model("codex","fast")))
+    act(mut d,.Ui(.Level("low")))
+    act(mut d,.Ui(.Model("agy","carbon")))
+    act(mut d,.Ui(.Model("codex","fast")))
+    assert app.with_now(d.s)[0].level == "low"
+    // Also when nobody chose a level: each model has its own then.
+    let e = rich_desk()
+    e.s.link.it = d.s.link.it.clone()
+    act(mut e,.Ui(.Model("agy","carbon")))
+    act(mut e,.Ui(.Model("codex","fast")))
+    assert app.with_now(e.s)[0].level == "low"
+}

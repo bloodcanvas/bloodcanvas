@@ -1,0 +1,585 @@
+namespace app
+
+// One traversal validates the public projection and orders its screens, start first.
+// It gives the design that is looked at, not all that the project holds.
+// A back/reset action never adds another screen. Unlinked drafts stay out of the file.
+struct Delivery {
+    pages:Vec<u64> = []
+    error:str = ""
+    // Layers that lead to a page that is gone. They are shown, but lead nowhere.
+    dead:Vec<str> = []
+    // The same on the pages that are left out. A page may be left out because of it.
+    loose:Vec<str> = []
+}
+
+fn delivery_has(ids:Vec<u64>,id:u64) -> bool {
+    for existing in ids { if id == existing { return true } }
+    false
+}
+
+fn public_parent(d:Board,id:u64) -> u64 {
+    for i in 0..d.layers.len() { if d.layers[i].id == id { return i } }
+    d.layers.len()
+}
+
+fn public_visible(d:Board,i:u64) -> bool { layer_visible(d,i) }
+
+fn inline_png(data:str) -> bool {
+    let prefix = "data:image/png;base64,"
+    if data.len() < prefix.len()+44 || !data.starts_with("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg") || (data.len()-prefix.len())%4 != 0 { return false }
+    let padding:u64 = 0
+    for i in prefix.len()..data.len() {
+        let b = data.byte(i)
+        if b == 61 { padding += 1; if padding > 2 { return false }; continue }
+        if padding > 0 { return false }
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 47 { continue }
+        return false
+    }
+    true
+}
+
+fn dead_name(d:Board,id:u64,l:Layer) -> str { "${short(frame_name(d,id),24)}「${short(plain_name(l),24)}」" }
+
+fn inspect_page(mut plan:Delivery,ids:Vec<u64>,d:Board,id:u64) -> str {
+    if !valid(d) { return "画板 ${id} 的尺寸或内容无效" }
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        if l.id == 0 || public_parent(d,l.id) != i { return "画板 ${id} 的图层编号 ${l.id} 缺失或重复" }
+        if !public_visible(d,i) { continue }
+        if l.action == "navigate" {
+            if !delivery_has(ids,l.target) { plan.dead.push(dead_name(d,id,l)) }
+            else if !delivery_has(plan.pages,l.target) { plan.pages.push(l.target) }
+        } else if l.action != "" && l.action != "back" && l.action != "reset" {
+            return "画板 ${id} 的图层 ${l.id} 含未知动作"
+        }
+    }
+    ""
+}
+
+// The places in `ways` that can be come to from `at`, itself first.
+fn come_to(ways:Vec<Vec<u64>>,at:u64) -> Vec<u64> {
+    let out:Vec<u64> = [at]
+    let i:u64 = 0
+    while i < out.len() {
+        for to in ways[out[i]] { if !delivery_has(out,to) { out.push(to) } }
+        i += 1
+    }
+    out
+}
+
+// A project may hold several designs. `all` are the pages of one, as places in `ids`, and `on` says where each page of the project leads.
+struct Design { ids:Vec<u64>,on:Vec<Vec<u64>>,all:Vec<u64> }
+
+// The design that page `id` is part of. Pages are of one design when a link joins them, even a hidden one, or when they were taken together.
+fn design_at(s:State,id:u64) -> Design {
+    let ids:Vec<u64> = [s.active]
+    for f in s.others { ids.push(f.id) }
+    ids.sort()
+    let on:Vec<Vec<u64>> = []
+    for _ in ids { on.push([]) }
+    let near = on.clone()
+    let at:u64 = 0
+    for i in 0..ids.len() {
+        if ids[i] == id { at = i }
+        let d = handoff_page(s,ids[i])
+        for k in 0..d.layers.len() {
+            if d.layers[k].action != "navigate" { continue }
+            for j in 0..ids.len() {
+                if ids[j] != d.layers[k].target { continue }
+                near[i].push(j)
+                near[j].push(i)
+                if public_visible(d,k) { on[i].push(j) }
+                break
+            }
+        }
+    }
+    for t in s.link.it.taken {
+        let last = ids.len()
+        for i in 0..ids.len() {
+            if ids[i] < t.first || ids[i] >= t.first+t.pages { continue }
+            if last < ids.len() { near[i].push(last); near[last].push(i) }
+            last = i
+        }
+        if last == ids.len() { continue }
+        for i in 0..ids.len() { if ids[i] == t.beside { near[i].push(last); near[last].push(i); break } }
+    }
+    Design { all:come_to(near,at),ids:move ids,on:move on }
+}
+
+fn added_later(s:State,id:u64) -> bool {
+    for t in s.link.it.taken { if t.beside != 0 && id >= t.first && id < t.first+t.pages { return true } }
+    false
+}
+
+/// Where the design that page `id` is part of begins. In another design than that of `start_id`
+/// the page that leads to the most others is the first, and of equals the oldest. One that was added later is not.
+pub fn start_of(s:State,id:u64) -> u64 {
+    if id == s.start_id || !has_frame(s,id) || !has_frame(s,s.start_id) { return s.start_id }
+    let d = design_at(s,id)
+    // A blank board alone is not a design yet.
+    if d.all.len() == 1 && handoff_page(s,id).layers.is_empty() { return s.start_id }
+    for i in d.all { if d.ids[i] == s.start_id { return s.start_id } }
+    let first:u64 = 0
+    let most:u64 = 0
+    for i in d.all {
+        let n = come_to(d.on,i).len()
+        if !added_later(s,d.ids[i]) { n += d.ids.len() }
+        if n > most || (n == most && i < first) { first = i; most = n }
+    }
+    d.ids[first]
+}
+
+/// What the page that is given away is called: like the project, and with several designs also like the page it begins with.
+fn title_of(s:State,start:u64) -> str {
+    let d = design_at(s,start)
+    let several = false
+    for i in 0..d.ids.len() { if !delivery_has(d.all,i) && !handoff_page(s,d.ids[i]).layers.is_empty() { several = true; break } }
+    if !several { return s.title.clone() }
+    let page = short(frame_name(handoff_page(s,start),start),60)
+    if s.title.trim().is_empty() { page } else { "${short(s.title,120)} · $page" }
+}
+
+fn delivery_plan(s:State) -> Delivery {
+    if s.active == 0 { return Delivery { error:"当前画板缺少编号" } }
+    if s.start_id == 0 { return Delivery { error:"请先设置原型起点" } }
+    let ids:Vec<u64> = [s.active]
+    for f in s.others {
+        if f.id == 0 || delivery_has(ids,f.id) { return Delivery { error:"画板编号 ${f.id} 缺失或重复" } }
+        ids.push(f.id)
+    }
+    let plan = Delivery { pages:[start_of(s,s.active)] }
+    let i:u64 = 0
+    while i < plan.pages.len() {
+        let id = plan.pages[i]
+        let why = "找不到起始画板 ${id}"
+        if id == s.active { why = inspect_page(mut plan,ids,s.doc,id) }
+        else {
+            for f in s.others {
+                if f.id == id { why = inspect_page(mut plan,ids,f.board,id); break }
+            }
+        }
+        if !why.is_empty() { return Delivery { error:move why } }
+        i += 1
+    }
+    for id in ids {
+        if delivery_has(plan.pages,id) { continue }
+        let d = handoff_page(s,id)
+        for k in 0..d.layers.len() {
+            let l = d.layers[k]
+            if l.action == "navigate" && public_visible(d,k) && !delivery_has(ids,l.target) { plan.loose.push(dead_name(d,id,l)) }
+        }
+    }
+    plan
+}
+
+pub fn reachable(s:State,id:u64) -> bool {
+    let plan = delivery_plan(s)
+    plan.error.is_empty() && delivery_has(plan.pages,id)
+}
+
+fn dead_words(plan:Delivery) -> str {
+    let n = plan.dead.len()
+    if n == 0 { return "" }
+    let out = plan.dead[0].clone()
+    if n > 1 { out.push("、${plan.dead[1]}") }
+    if n > 2 { out.push("等") }
+    "${n} 处跳转失效，未带上：${out}"
+}
+
+/// The links of the project that lead nowhere, in words: first those of the pages that are given away.
+fn all_dead(plan:Delivery) -> str {
+    let all = Delivery { dead:plan.dead.clone() }
+    for t in plan.loose { all.dead.push(t.clone()) }
+    dead_words(all)
+}
+
+/// The same for what is open now. Empty when all lead somewhere.
+pub fn dead_links(s:State) -> str { all_dead(delivery_plan(s)) }
+
+// The design keeps a dead link, because undo may bring its page back. What is given away does not.
+fn cut_dead(mut d:Board,ids:Vec<u64>) {
+    for i in 0..d.layers.len() {
+        if d.layers[i].action != "navigate" || delivery_has(ids,d.layers[i].target) { continue }
+        d.layers[i].action = ""
+        d.layers[i].target = 0
+    }
+}
+
+fn without_dead(s:State) -> State {
+    let out = s.clone()
+    let ids:Vec<u64> = [s.active]
+    for f in s.others { ids.push(f.id) }
+    cut_dead(mut out.doc,ids)
+    for i in 0..out.others.len() { cut_dead(mut out.others[i].board,ids) }
+    out
+}
+
+pub fn delivery_error(s:State) -> str { delivery_plan(s).error.clone() }
+
+fn public_text(s:str) -> str {
+    s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
+}
+
+// Geometry has already been resolved into board coordinates by the editor.
+// Only publish fields that actually contribute to the displayed node. What is the same for
+// every layer stands in the style sheet: a coding assistant reads these lines and overlooks
+// what matters, such as text-align, behind what does not.
+fn public_layer(mut out:str,d:Board,i:u64,page:u64) {
+    let l = d.layers[i]
+    let ink = hex(l.ink)
+    let stroke = hex(l.stroke_ink)
+    // The canvas shows a text in a line a fifth taller than its size.
+    let tall = if l.kind == "text" { tidy(l.h.to_f32()*1.2) } else { "${l.h}" }
+    let box = "left:${l.x}px;top:${l.y}px;width:${l.w}px;height:${tall}px;"
+    let alpha = layer_alpha(d,i)
+    if alpha < 1.0 { box.push("opacity:${alpha};") }
+    if l.kind == "text" {
+        box.push("color:#${ink};font-size:${l.h}px;font-weight:${l.weight};")
+        if l.align != "left" { box.push("text-align:${l.align};") }
+    } else if l.kind == "line" || l.kind == "path" || l.kind == "icon" { box.push("overflow:visible;") }
+    else {
+        if l.kind != "group" && l.kind != "image" { box.push(fill_css(l)) }
+        if l.kind == "circle" || l.kind == "ellipse" { box.push("border-radius:50%;") }
+        else if l.radius > 0 { box.push("border-radius:${l.radius}px;") }
+        if l.stroke > 0 { box.push("border:${l.stroke}px solid #${stroke};") }
+        if l.kind == "button" { box.push("color:#${stroke};") }
+        if icon_room(l) > 0.0 { box.push("padding-left:${icon_room(l)}px;") }
+    }
+    // Real elements, so a reader of the page and a keyboard get the same controls.
+    let live = l.kind == "button" || !l.action.is_empty()
+    let tag = if live { "button" } else if l.kind == "text" { "p" } else { "div" }
+    out.push(if live { "<button type=\"button\"" } else { "<${tag}" })
+    out.push(" data-node=\"s${page}/n${l.id}\"")
+    if l.parent != 0 { out.push(" data-parent=\"s${page}/n${l.parent}\"") }
+    out.push(" class=\"item ${l.kind}\" style=\"${box}\"")
+    if !l.action.is_empty() {
+        out.push(" data-action=\"${l.action}\"")
+        if l.action == "navigate" { out.push(" data-target=\"s${l.target}\"") }
+    } else if live { out.push(" tabindex=\"-1\"") }
+    let label = handoff_name(d,i)
+    if live && label != l.text { out.push(" aria-label=\"${label}\"") }
+    out.push(">")
+    if l.kind == "text" || l.kind == "button" { out.push(public_text(l.text)) }
+    if l.kind == "line" { out.push(line_html(l)) }
+    if l.kind == "path" { out.push(path_html(l)) }
+    if !l.icon.is_empty() { out.push(icon_html(l)) }
+    if l.kind == "image" {
+        let alt = if live { "" } else { label.clone() }
+        let crop = if l.fit == "fill" { " style=\"object-fit:cover\"" } else { "" }
+        out.push("<img draggable=\"false\"${crop} alt=\"${alt}\" src=\"${l.image}\">")
+    }
+    out.push("</${tag}>\n")
+}
+
+fn public_page(mut out:str,d:Board,id:u64) {
+    let label = if d.name.is_empty() { "画板 ${id}" } else { public_text(d.name) }
+    out.push("<section hidden data-frame=\"${id}\" data-screen=\"s${id}\" aria-label=\"${label}\" style=\"width:${d.w}px;height:${d.h}px;background:#${hex(d.paper)}\">\n")
+    for i in 0..d.layers.len() { if public_visible(d,i) { public_layer(mut out,d,i,id) } }
+    out.push("</section>\n")
+}
+
+pub fn html(s:State) -> str {
+    let plan = delivery_plan(s)
+    if !plan.error.is_empty() { return "" }
+    if !plan.dead.is_empty() { return html(without_dead(s)) }
+    if plan.pages[0] != s.start_id { let own = s.clone(); own.start_id = plan.pages[0]; return html(own) }
+    let out = player_header(title_of(s,plan.pages[0]))
+    out.push("<main data-project=\"${public_text(s.project)}\" data-revision=\"${s.revision}\"><div id=\"device\"><div id=\"view\" tabindex=\"-1\"><div id=\"sheet\">\n")
+    for id in plan.pages {
+        if id == s.active { public_page(mut out,s.doc,id) }
+        else { for f in s.others { if f.id == id { public_page(mut out,f.board,id); break } } }
+    }
+    out.push("</div></div></div></main>\n")
+    out.push(handoff_guide(s,plan.pages))
+    out.push(handoff_block(s,plan.pages))
+    out.push(player_footer())
+    out
+}
+
+// The same player as player.blood, for a browser: change both. It has no canvas to go back to, but takes notes.
+// The CSP permits only this fixed player. tools/transfer_tests.cjs checks its digest.
+// All variable data is restricted to escaped HTML nodes and typed attributes.
+fn player_header(name:str) -> str {
+    let file = file_name(name)
+    let kept = if file.is_empty() { "" } else { " data-file=\"$file\"" }
+    let title = if name.trim().is_empty() { "Blood Canvas · 离线原型" } else { public_text(name) }
+    let out = "<!doctype html>\n<html lang=\"zh-CN\"${kept}><head>\n<meta charset=\"utf-8\">\n<title>${title}</title>\n"
+    out.push(PLAYER_HEAD.replace("TYPE_STACK",TYPE_STACK).replace("LINE_CSS",LINE_CSS))
+    out
+}
+
+/// The project's name as the name of the page's file, or "" when nothing is left of it. The hosts read
+/// it from `data-file` and pick a plain name without it, so what is safe is decided here alone: no sign
+/// that a file, a shell or HTML reads as its own.
+pub fn file_name(name:str) -> str {
+    let bytes:Vec<u8> = []
+    let whole = short(name,MOST_TITLE)
+    for i in 0..whole.len() {
+        let b = whole.byte(i)
+        let own = b < 32 || b == 127 || b == 34 || b == 38 || b == 39 || b == 42 || b == 47 || b == 58 || b == 60 || b == 62 || b == 63 || b == 92 || b == 124
+        bytes.push(if own { 45 } else { b })
+    }
+    let t = std.text.from_utf8(bytes) catch { _ => return "" }
+    // Dots in front hide a file, and Windows drops them at the end.
+    let from = 0
+    let to = t.len()
+    while from < to && (t.byte(from) == 32 || t.byte(from) == 46) { from += 1 }
+    while to > from && (t.byte(to-1) == 32 || t.byte(to-1) == 46) { to -= 1 }
+    let kept = t[from..to].clone()
+    if kept.replace("-","").trim().is_empty() { "" } else { "${kept}.html" }
+}
+
+const PLAYER_HEAD:str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/FoBwwu1tJcDtUTYP4cmgRVAQsSYmq1WWVFs1G1MoCs='; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="设计稿，可以点击演示。编程助手：先读 #agent-guide 的说明；每个图层在一行 data-node 里，写着位置、颜色和字号；交互和验收条件在 #design-handoff 的 JSON 里。">
+<style>
+*{box-sizing:border-box}
+:root{font:13px/1.5 system-ui,sans-serif;color:#1a1a1a;background:#e9e9e5}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;-webkit-tap-highlight-color:transparent}
+button,textarea{font:inherit;color:inherit}
+button{border:0;border-radius:5px;background:#f0f0ee;min-height:32px;padding:0 12px;font-weight:500;cursor:pointer}
+button:not(.item):hover{background:#e6e6e6}
+button[aria-pressed=true],.primary{color:white;background:#1a1a1a}
+button[aria-pressed=true]:not(.item):hover,.primary:not(.item):hover{background:#3a3a3a}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,summary:focus-visible,textarea:focus-visible{outline:2px solid #0d99ff;outline-offset:1px}
+.toolbar{flex:none;min-height:45px;padding:env(safe-area-inset-top) max(8px,env(safe-area-inset-right)) 0 max(8px,env(safe-area-inset-left));background:white;border-bottom:1px solid #e6e6e6;display:grid;grid-template-columns:1fr minmax(0,auto) 1fr;align-items:center;gap:8px}
+.toolbar button{padding:0 8px;font-weight:400;white-space:nowrap}
+.toolbar button:not([aria-pressed=true]):not(:hover){background:none}
+#reset{justify-self:end}
+#name{margin:0;font-size:inherit;font-weight:600;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;text-align:center}
+#status{flex:none;background:#f5f5f4;color:#6b6b6b;padding:5px 12px;text-align:center}
+main{flex:1;min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:center}
+#device{flex:none}
+#device.phone{background:#1a1a19;box-shadow:0 18px 44px #00000038}
+#view{overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:none;outline:none}
+#view::-webkit-scrollbar{display:none}
+#sheet{overflow:hidden;position:relative}
+section{position:absolute;top:0;left:0;transform-origin:top left;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:pan-y pinch-zoom}
+.item{position:absolute;margin:0;padding:0;border:0;border-radius:0;min-height:0;background:none;text-align:left;cursor:inherit;overflow:hidden;white-space:pre;font:700 16px/1 Helvetica,Arial,sans-serif}
+.text,.button{font-family:TYPE_STACK}
+.text{line-height:LINE_CSS;text-overflow:ellipsis}
+.text{box-sizing:content-box;padding-bottom:.25em}
+main:not(.annotating) .item:not([data-action]){pointer-events:none}
+.item img{display:block;width:100%;height:100%;pointer-events:none}
+.button{display:flex;align-items:center;justify-content:center;font-weight:600}
+[data-action]{cursor:pointer}
+main:not(.annotating) .item[data-action]:active{filter:brightness(.9)}
+.lit .item[data-action]{outline:2px solid #0d99ff;outline-offset:-2px;box-shadow:inset 0 0 0 999px #0d99ff2e}
+main.annotating section,main.annotating .item{cursor:crosshair}
+.pin{position:absolute;transform:translate(-50%,-50%);border-radius:50%;border:2px solid white;color:white;background:#0d99ff;min-height:0;padding:0;font:700 13px/1 system-ui;box-shadow:0 2px 6px #0003}
+.pin:hover{background:#007be5!important}
+#agent-guide{flex:none;max-height:45vh;overflow:auto;background:white;border-top:1px solid #e6e6e6;overflow-wrap:anywhere}
+/* Out of the way of a demonstration. A keyboard, a screen reader and note-taking still find it. */
+body:not(.reviewing) #agent-guide:not([open]):not(:focus-within){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#agent-guide summary{padding:6px 14px;color:#6b6b6b;cursor:pointer}
+#agent-guide>:not(summary){margin:8px 14px}
+#agent-guide h2{font-size:14px}
+dialog{border:none;max-width:min(420px,94vw);width:100%;padding:20px;border-radius:12px;box-shadow:0 18px 60px #0003}
+dialog::backdrop{background:#1414143d}
+h2{font-size:15px;margin:0 0 10px}
+p{margin:8px 0;color:#6b6b6b}
+textarea{width:100%;border:1px solid #d5d5d2;border-radius:6px;resize:vertical;padding:10px;font-size:16px}
+.actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px}
+#remove{margin-right:auto;color:#ae2640}
+#feedback{max-height:34vh;overflow:auto}
+#feedback button{display:block;text-align:left;width:100%;margin:5px 0;padding:8px;overflow-wrap:anywhere;white-space:pre-wrap}
+@media(pointer:coarse){button:not(.item):not(.pin){min-height:44px}}
+</style></head>
+<body>
+<header class="toolbar">
+<div><button id="review" aria-pressed="false">批注</button><button id="export" hidden>导出批注</button></div>
+<h1 id="name" aria-live="polite"></h1>
+<button id="reset">重新开始</button>
+</header>
+<div id="status" hidden role="status">轻点画面写批注，退出批注模式后可继续跳转。</div>
+"#
+
+fn player_footer() -> str {
+    r#"<dialog id="editor" aria-labelledby="anchor">
+<h2 id="anchor">批注</h2>
+<textarea id="message" rows="4" placeholder="写下具体建议" aria-label="批注内容"></textarea>
+<p id="limit" role="status"></p>
+<div class="actions"><button id="remove">删除</button><button id="cancel">取消</button><button id="save" class="primary">添加批注</button></div>
+</dialog>
+<dialog id="package" aria-labelledby="summary">
+<h2 id="summary">导出批注</h2>
+<p>批注仅保留在本页。关闭或刷新前，请下载 JSON 或复制并发给设计者。</p>
+<div id="feedback"></div>
+<textarea id="json" readonly hidden aria-label="批注 JSON" rows="5"></textarea>
+<p id="result" role="status"></p>
+<div class="actions"><button id="close">关闭</button><button id="copy">复制 JSON</button><button id="download" class="primary">下载 JSON</button></div>
+</dialog>
+<noscript>请在启用 JavaScript 的浏览器里打开此原型。</noscript>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const main=document.querySelector('main'), device=byId('device'), view=byId('view'), sheet=byId('sheet');
+const pages=Array.from(sheet.children), screens=new Map(pages.map(p=>[p.dataset.screen,p]));
+const start=sheet.firstElementChild, stack=[], comments=[];
+const editor=byId('editor'), message=byId('message'), packet=byId('package');
+let page=start, zoom=1, reviewing=false, draft=null, calm=0;
+// As seat() in player.blood: a phone's page in a phone, unless this is one, and a desktop page as wide as the window.
+function layout(){
+  const w=page.offsetWidth,h=page.offsetHeight,W=main.clientWidth,H=main.clientHeight;
+  if(!W||!H)return;
+  let edge=0,width=W,height=H;
+  if(w<=440&&2*h>=3*w&&W>=500){
+    const tall=w*844/390;
+    zoom=Math.min(1,Math.max(.3,(H-32)/(tall+24)));
+    edge=12*zoom;width=w*zoom;height=tall*zoom;
+  }else if(w>=900||W<500)zoom=W/w;
+  else{zoom=Math.min(1,W/w);width=w*zoom;height=Math.min(H,h*zoom)}
+  device.classList.toggle('phone',edge>0);
+  device.style.padding=edge+'px';
+  device.style.borderRadius=edge*3+'px';
+  view.style.width=width+'px';
+  view.style.height=height+'px';
+  view.style.borderRadius=edge?26*zoom+'px':'0';
+  view.style.background=page.style.background;
+  sheet.style.width=w*zoom+'px';
+  sheet.style.height=h*zoom+'px';
+  page.style.transform='scale('+zoom+')';
+  pins();
+}
+function show(next,top=0){
+  const moved=page!==next;
+  dim();page.hidden=true;page=next;page.hidden=false;
+  byId('name').textContent=page.getAttribute('aria-label');
+  layout();view.scrollTop=top*zoom;
+  if(!moved)return;
+  view.focus({preventScroll:true});
+  // Only a fade, and none for people who asked for less motion.
+  if(!matchMedia('(prefers-reduced-motion:reduce)').matches)sheet.animate([{opacity:0},{opacity:1}],{duration:180,easing:'ease-out'});
+}
+function dim(){clearTimeout(calm);page.classList.remove('lit')}
+function light(){dim();page.classList.add('lit');calm=setTimeout(dim,700)}
+function turn(by){const next=pages[pages.indexOf(page)+by];if(next)go(next)}
+function reset(){stack.length=0;show(start)}
+function back(){const prev=stack.pop();if(prev)show(prev.page,prev.top);else reset()}
+function go(next,top=0){
+  if(page!==next)stack.push({page,top:view.scrollTop/zoom});
+  show(next,top);
+}
+function activate(item){
+  while(item&&!item.dataset.action){
+    const parent=item.dataset.parent;
+    item=parent?page.querySelector('[data-node="'+parent+'"]'):null;
+  }
+  if(!item){light();return}
+  if(item.dataset.action==='navigate')go(screens.get(item.dataset.target));
+  else if(item.dataset.action==='back')back();
+  else if(item.dataset.action==='reset')reset();
+}
+byId('reset').onclick=reset;
+document.addEventListener('keydown',e=>{
+  if(document.querySelector('dialog[open]')||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+  if(e.key==='ArrowRight')turn(1);
+  else if(e.key==='ArrowLeft')turn(-1);
+  else if(e.key==='Escape'&&reviewing)review(false);
+  else return;
+  e.preventDefault();
+});
+function review(on){
+  reviewing=on;
+  byId('review').setAttribute('aria-pressed',String(on));
+  byId('status').hidden=!on;
+  main.classList.toggle('annotating',on);
+  document.body.classList.toggle('reviewing',on);
+  dim();
+  layout();
+}
+byId('review').onclick=()=>review(!reviewing);
+function pins(){
+  sheet.querySelectorAll('.pin').forEach(p=>p.remove());
+  byId('export').textContent='导出批注'+(comments.length?' '+comments.length:'');
+  byId('export').hidden=!reviewing&&!comments.length;
+  if(!reviewing)return;
+  comments.forEach((c,i)=>{
+    if(c.frame!==page.dataset.frame)return;
+    const pin=document.createElement('button');
+    pin.className='pin';pin.textContent=i+1;pin.title=c.text;
+    pin.setAttribute('aria-label','查看批注 '+(i+1));
+    const dim=Math.min(34,sheet.clientWidth,sheet.clientHeight);
+    pin.style.width=pin.style.height=dim+'px';
+    pin.style.left=Math.max(dim/2,Math.min(sheet.clientWidth-dim/2,c.x*zoom))+'px';
+    pin.style.top=Math.max(dim/2,Math.min(sheet.clientHeight-dim/2,c.y*zoom))+'px';
+    pin.onclick=()=>edit(c);sheet.append(pin);
+  });
+}
+function edit(c){
+  draft=c;message.value=c.text;
+  byId('anchor').textContent=page.getAttribute('aria-label')+' · '+c.x+', '+c.y;
+  byId('remove').hidden=!c.id;
+  byId('save').textContent=c.id?'更新批注':'添加批注';
+  validate();editor.showModal();message.focus();
+}
+function validate(){
+  const size=new TextEncoder().encode(message.value.trim()).length;
+  const full=!draft.id&&comments.length>=1000;
+  byId('limit').textContent=full?'批注已达 1000 条，请先导出。':size+' / 256 字节';
+  byId('save').disabled=full||!size||size>256;
+}
+message.oninput=validate;
+byId('cancel').onclick=()=>editor.close();
+byId('save').onclick=()=>{
+  const text=message.value.trim();
+  if(!draft.id){
+    draft.id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+    comments.push(draft);
+  }
+  draft.text=text;editor.close();pins();
+};
+byId('remove').onclick=()=>{comments.splice(comments.indexOf(draft),1);editor.close();pins()};
+sheet.addEventListener('click',e=>{
+  if(!page.contains(e.target))return;
+  const item=e.target.closest('[data-node]');
+  if(!reviewing){activate(item);return}
+  if(!e.detail)return; // A key press has no place on the page.
+  const r=page.getBoundingClientRect();
+  const x=Math.min(page.offsetWidth-1,Math.max(0,Math.floor((e.clientX-r.left)/zoom)));
+  const y=Math.min(page.offsetHeight-1,Math.max(0,Math.floor((e.clientY-r.top)/zoom)));
+  edit({frame:page.dataset.frame,node:item?item.dataset.node.split('/n')[1]:'0',x,y,text:''});
+});
+// Frame/node/revision IDs can exceed Number.MAX_SAFE_INTEGER. Only decimal
+// literals generated by the exporter are written directly. Quote all text as JSON.
+function payload(){
+  const quote=JSON.stringify;
+  const rows=comments.map(c=>'{"id":'+quote(c.id)+',"frame":'+c.frame+',"node":'+c.node+',"x":'+c.x+',"y":'+c.y+',"text":'+quote(c.text)+'}');
+  return '{"project":'+quote(main.dataset.project)+',"revision":'+main.dataset.revision+',"comments":['+rows.join(',')+']}';
+}
+byId('export').onclick=()=>{
+  byId('result').textContent=comments.length?'共 '+comments.length+' 条批注':'在批注模式下点选画面来添加意见。';
+  const tooBig=new Blob([payload()]).size>1048576;
+  if(tooBig)byId('result').textContent='批注包超过 1 MiB，请减少批注后重试。';
+  byId('copy').disabled=byId('download').disabled=!comments.length||tooBig;
+  byId('json').hidden=true;
+  const list=byId('feedback');list.replaceChildren();
+  comments.forEach((c,i)=>{
+    const row=document.createElement('button'),screen=screens.get('s'+c.frame);
+    row.textContent=(i+1)+' · '+screen.getAttribute('aria-label')+'  '+c.text;
+    row.onclick=()=>{packet.close();review(true);go(screen,Math.max(0,c.y-view.clientHeight/(2*zoom)));edit(c)};
+    list.append(row);
+  });
+  packet.showModal();
+};
+byId('close').onclick=()=>packet.close();
+byId('copy').onclick=async()=>{
+  const body=payload();
+  try{await navigator.clipboard.writeText(body);byId('result').textContent='已复制批注 JSON'}
+  catch{
+    const box=byId('json');box.hidden=false;box.value=body;box.focus();box.select();
+    byId('result').textContent='浏览器未允许直接复制，请手动复制选中文字。';
+  }
+};
+byId('download').onclick=()=>{
+  const url=URL.createObjectURL(new Blob([payload()],{type:'application/json'}));
+  const link=document.createElement('a');
+  link.href=url;link.download='blood-canvas-review.json';document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+};
+show(start);
+new ResizeObserver(layout).observe(main);
+</script>
+</body></html>"#
+}

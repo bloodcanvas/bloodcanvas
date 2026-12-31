@@ -1,0 +1,76 @@
+{
+  "id": "text-field", "title": "输入框", "when": "收集一小段文字；标签始终留在框外，说明写在框下。", "avoid": "不要用占位文字代替标签，填写后它就消失了。",
+  "note": "错误用“红色边框 + 图标 + 说明”三重表示，说明文字保持正文颜色。", "width": 390,
+  "states": [
+    {"name": "默认", "node": {"type": "input", "label": "收件人", "placeholder": "姓名或公司名", "stroke": "#5D636B", "radius": 10}},
+    {"name": "已填写", "node": {"type": "input", "label": "收件人", "value": "沈知远", "stroke": "#5D636B", "radius": 10}},
+    {
+      "name": "正在输入",
+      "node": {
+        "type": "column", "gap": 8, "width": "fill",
+        "children": [
+          {"type": "text", "text": "收件人", "size": 14},
+          {
+            "type": "row", "height": 48, "width": "fill", "padding": [0, 16], "gap": 4, "radius": 10, "fill": "#FFFFFF",
+            "stroke": "#17614F", "stroke_width": 2,
+            "children": [{"type": "text", "text": "沈知"}, {"type": "line", "fill": "#17614F", "width": 2, "height": 20}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "有误",
+      "node": {
+        "type": "column", "gap": 8, "width": "fill",
+        "children": [
+          {"type": "text", "text": "手机号", "size": 14},
+          {
+            "type": "row", "height": 48, "width": "fill", "padding": [0, 16], "gap": 4, "radius": 10, "fill": "#FFFFFF",
+            "stroke": "#C43D2B", "stroke_width": 2, "children": [{"type": "text", "text": "1380000"}]
+          },
+          {
+            "type": "row", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "circle-alert", "size": 20, "color": "#C43D2B"},
+              {"type": "text", "text": "还差 4 位，请填写 11 位手机号", "size": 14, "color": "#1B1D22", "width": "fill"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "停用",
+      "node": {
+        "type": "column", "gap": 8, "width": "fill",
+        "children": [
+          {"type": "text", "text": "所属部门", "size": 14},
+          {
+            "type": "row", "height": 48, "width": "fill", "padding": [0, 16], "gap": 4, "radius": 10, "fill": "#F3F4F1",
+            "stroke": "#E5E7E2", "stroke_width": 1, "children": [{"type": "text", "text": "采购部", "color": "#5D636B"}]
+          },
+          {"type": "text", "text": "由管理员设置", "size": 13, "color": "#5D636B"}
+        ]
+      }
+    },
+    {
+      "name": "有误", "theme": "dark",
+      "node": {
+        "type": "column", "gap": 8, "width": "fill",
+        "children": [
+          {"type": "text", "text": "手机号", "size": 14},
+          {
+            "type": "row", "height": 48, "width": "fill", "padding": [0, 16], "gap": 4, "radius": 10, "fill": "#21272A",
+            "stroke": "#F08A76", "stroke_width": 2, "children": [{"type": "text", "text": "1380000"}]
+          },
+          {
+            "type": "row", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "circle-alert", "size": 20, "color": "#F08A76"},
+              {"type": "text", "text": "还差 4 位，请填写 11 位手机号", "size": 14, "color": "#F5F6F4", "width": "fill"}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

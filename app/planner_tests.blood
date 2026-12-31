@@ -1,0 +1,130 @@
+namespace app.tests
+
+fn style_reply() -> str {
+    "{\"intent\":\"突出主要操作\",\"layout\":\"cards\",\"palette\":\"night\"}"
+}
+
+test "planning starts with one call, user edits win over delayed replies, cancel is non-destructive" {
+    let s = app.State.new()
+    let fx = fast.Fx.new<app.Msg>()
+    let original = app.svg(s.doc)
+    app.on(mut s,.Plan(false),mut fx)
+    assert fx.asks.len() == 1 && s.plan_wait.it && s.plan.it.len() == 3
+    let id = s.plan_id.it.clone()
+    send(mut s,.PlanEdit(0,"name","我的首页"))
+    assert !s.plan_wait.it && s.plan.it[0].name == "我的首页"
+    send(mut s,.Device(.Http { id:id.clone(),status:200,body:std.bytes.of_str(flow_sample()) }))
+    assert s.plan.it[0].name == "我的首页"
+    send(mut s,.PlanCancel)
+    send(mut s,.Device(.Http { id:id.clone(),status:200,body:std.bytes.of_str(flow_sample()) }))
+    assert s.plan.it.is_empty() && s.jobs.it.is_empty() && app.svg(s.doc) == original && s.past.it.is_empty()
+}
+
+test "editable AI plan confirms two visual directions bound to the same copy" {
+    let s = app.State.new()
+    send(mut s,.Plan(true))
+    let id = s.plan_id.it.clone()
+    send(mut s,.Device(.Http { id:id.clone(),status:200,body:std.bytes.of_str(flow_sample()) }))
+    assert s.plan.it[0].name == "发现"
+    send(mut s,.PlanStart(1))
+    send(mut s,.PlanMove(1,1))
+    assert s.plan_start.it == 2 && s.plan.it[2].name == "选书"
+    send(mut s,.PlanDelete(0))
+    assert s.plan_start.it == 1
+    send(mut s,.PlanEdit(1,"title","夜读推荐"))
+    send(mut s,.PlanEdit(1,"button","借这一本"))
+    send(mut s,.PlanAdd)
+    send(mut s,.PlanAdd)
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut s,.PlanConfirm,mut fx)
+    assert fx.asks.len() == 2 && s.plan.it.is_empty() && s.jobs.it.len() == 2
+    for job in s.jobs.it {
+        assert job.plan.len() == 4 && job.start == 1 && job.plan[1].title == "夜读推荐"
+        let pages = app.planned_generated(std.bytes.of_str(style_reply()),job.plan,job.start,job.web,job.first)
+        assert pages.len() == 4 && pages[1].name == "选书" && app.svg(pages[1]).contains("借这一本")
+        assert pages[0].layers[pages[0].layers.len()-1].action == "reset"
+        assert pages[3].layers[pages[3].layers.len()-1].target == job.first
+        assert app.planned_generated(std.bytes.of_str("{}"),job.plan,job.start,job.web,job.first).is_empty()
+    }
+    assert app.plan_intent(std.bytes.of_str(style_reply())).contains("突出主要操作")
+}
+
+test "plan sizes one through eight stay within both viewports and all pages are reachable" {
+    let s = app.State.new()
+    send(mut s,.Plan(false))
+    let id = s.plan_id.it.clone()
+    send(mut s,.Device(.No { name:id.clone(),why:.Offline }))
+    assert !s.plan_wait.it && !s.plan.it.is_empty()
+    for i in 0..5 { send(mut s,.PlanDelete(0)) }
+    assert s.plan.it.len() == 1
+    for n in 1..9 {
+        for web in [true,false] {
+            for layout in ["hero","cards"] {
+                let style = style_reply().replace("cards",layout)
+                let pages = app.planned_generated(std.bytes.of_str(style),s.plan.it,n-1,web,11)
+                assert pages.len() == n
+                for i in 0..n {
+                    let j = (n-1+i)%n
+                    let d = pages[j]
+                    let b = d.layers[d.layers.len()-1]
+                    assert app.valid(d) && b.kind == "button"
+                    if i+1 == n { assert b.action == "reset" }
+                    else { assert b.action == "navigate" && b.target == 11+(j+1)%n }
+                }
+            }
+        }
+        send(mut s,.PlanAdd)
+    }
+    assert s.plan.it.len() == 8
+    send(mut s,.PlanEdit(2,"name",""))
+    send(mut s,.PlanConfirm)
+    assert s.jobs.it.is_empty() && s.plan.it.len() == 8
+}
+
+test "planner renders editable fields and confirmed model calls include the complete ordered copy" {
+    let s = app.State.new()
+    send(mut s,.Plan(false))
+    send(mut s,.PlanEdit(0,"subtitle","精彩手作课程"))
+    send(mut s,.PlanEdit(0,"title","风筝体验"))
+    let v = ui.View.new<app.Msg>(1024,1280.0,820.0)
+    v.begin()
+    app.planner_view(mut v,s,fast.Env {})
+    assert v.node_count() > 25
+    let c = app.planned_call("风筝",s.plan.it,0,false,"qwen2.5:1.5b",0,"visual")
+    assert c.is_local() && c.body.contains("精彩手作课程") && c.body.contains("风筝体验")
+    let stale = std.bytes.of_str(flow_sample())
+    let pages = app.planned_generated(stale,s.plan.it,0,false,6)
+    assert app.svg(pages[0]).contains("风筝体验") && !app.svg(pages[0]).contains("读书会")
+}
+
+test "offline plan keeps all edits, the selected start and one-step undo on mobile and web" {
+    for web in [true,false] {
+        let s = app.State.new()
+        send(mut s,.Plan(web))
+        send(mut s,.PlanEdit(0,"name","自定入口"))
+        send(mut s,.PlanEdit(0,"title","参加春游"))
+        send(mut s,.PlanMove(0,1))
+        send(mut s,.PlanAdd)
+        let fx = fast.Fx.new<app.Msg>()
+        app.on(mut s,.PlanLocal,mut fx)
+        for a in fx.asks { assert !(a is .Http { .. }) }
+        assert s.plan.it.is_empty() && s.jobs.it.is_empty()
+        assert s.doc.name == "自定入口" && app.svg(s.doc).contains("参加春游")
+        assert s.active == 3 && s.start_id == 3 && s.others.len() == 4
+        send(mut s,.Undo)
+        assert s.active == 1 && s.others.is_empty()
+    }
+}
+
+test "two failed directions allow creating the frozen plan without new requests" {
+    let s = app.State.new()
+    send(mut s,.Plan(false))
+    send(mut s,.PlanEdit(0,"name","失败后仍保留"))
+    send(mut s,.PlanConfirm)
+    for i in 0..2 {
+        let id = s.jobs.it[i].id.clone()
+        send(mut s,.Device(.No { name:id.clone(),why:.Offline }))
+    }
+    send(mut s,.PlanLocal)
+    assert s.doc.name == "失败后仍保留" && s.jobs.it.is_empty()
+}

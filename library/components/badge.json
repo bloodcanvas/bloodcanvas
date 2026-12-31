@@ -1,0 +1,85 @@
+{
+  "id": "badge", "title": "标签", "when": "用一两个词标出状态或数量；颜色之外必须有文字。", "avoid": "不要给每个词都加标签，只标需要注意的。", "width": 390,
+  "states": [
+    {
+      "name": "中性",
+      "node": {
+        "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E5E7E2",
+        "children": [{"type": "text", "text": "草稿", "size": 13, "color": "#1B1D22"}]
+      }
+    },
+    {
+      "name": "进行中",
+      "node": {
+        "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E4F0EB",
+        "children": [
+          {"type": "circle", "size": 8, "fill": "#17614F"},
+          {"type": "text", "text": "配送中", "size": 13, "color": "#17614F"}
+        ]
+      }
+    },
+    {
+      "name": "完成",
+      "node": {
+        "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E4F0EB",
+        "children": [
+          {"type": "icon", "icon": "check", "size": 16, "color": "#23744A"},
+          {"type": "text", "text": "已签收", "size": 13, "color": "#23744A"}
+        ]
+      }
+    },
+    {
+      "name": "需要留意",
+      "node": {
+        "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FBEBC2",
+        "children": [
+          {"type": "icon", "icon": "clock", "size": 16, "color": "#1B1D22"},
+          {"type": "text", "text": "今天到期", "size": 13, "color": "#1B1D22"}
+        ]
+      }
+    },
+    {
+      "name": "有问题",
+      "node": {
+        "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FAE5E0",
+        "children": [
+          {"type": "circle", "size": 8, "fill": "#C43D2B"},
+          {"type": "text", "text": "地址有误", "size": 13, "color": "#1B1D22"}
+        ]
+      }
+    },
+    {
+      "name": "数量",
+      "node": {
+        "type": "row", "gap": 8,
+        "children": [
+          {"type": "text", "text": "待处理"},
+          {
+            "type": "frame", "width": 24, "height": 24, "radius": 12, "fill": "#C43D2B", "align": "center", "justify": "center",
+            "children": [{"type": "text", "text": "8", "size": 13, "color": "#FFFFFF"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "进行中", "theme": "dark",
+      "node": {
+        "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#21272A",
+        "children": [
+          {"type": "circle", "size": 8, "fill": "#7FD0B6"},
+          {"type": "text", "text": "配送中", "size": 13, "color": "#7FD0B6"}
+        ]
+      }
+    },
+    {
+      "name": "有问题", "theme": "dark",
+      "node": {
+        "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#21272A",
+        "children": [
+          {"type": "circle", "size": 8, "fill": "#F08A76"},
+          {"type": "text", "text": "地址有误", "size": 13, "color": "#F5F6F4"}
+        ]
+      }
+    }
+  ]
+}

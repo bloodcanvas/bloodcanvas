@@ -1,0 +1,131 @@
+namespace app
+
+@derive(std.Json)
+pub struct Sticky {
+    pub x:i32 = 0
+    pub y:i32 = 0
+    pub text:str = ""
+    pub lines:Vec<str> = []
+    pub color:u64 = 0
+}
+
+// Notes live in world coordinates. History restores their stacking order by index.
+fn note_step(action:str,i:u64,n:Sticky) -> Step {
+    Step { action:action.clone(),back:i,sticky:n.clone() }
+}
+
+fn erase_note(mut s:State,i:u64) {
+    for k in (i+1)..s.notes.len() { s.notes[k-1] = s.notes[k].clone() }
+    let _ = s.notes.pop() catch { _ => return }
+    s.sticky.it = 0
+}
+
+fn replay_note(mut s:State,move step:Step) -> Step {
+    let i = step.back
+    choose(mut s,256)
+    if step.action == "erase" {
+        let inverse = note_step("insert",i,s.notes[i])
+        erase_note(mut s,i)
+        return inverse
+    }
+    s.sticky.it = i+1
+    if step.action == "insert" {
+        let n = s.notes.len()
+        s.notes.push(Sticky {})
+        for k in i..n { s.notes[n+i-k] = s.notes[n+i-k-1].clone() }
+        s.notes[i] = move step.sticky
+        return note_step("erase",i,s.notes[i])
+    }
+    let inverse = note_step("change",i,s.notes[i])
+    s.notes[i] = move step.sticky
+    inverse
+}
+
+fn add_note(mut s:State) {
+    choose(mut s,256)
+    let i = s.notes.len()
+    let shift = (i%6).to_i32()*24
+    let n = Sticky { x:nearest(s.cx)-90+shift,y:nearest(s.cy)-72+shift,color:i%4 }
+    record(mut s,note_step("erase",i,n))
+    s.notes.push(move n)
+    s.sticky.it = i+1
+}
+
+fn wrap_note(t:str) -> Vec<str> { wrap_lines(t,16.0,154.0) }
+
+fn in_word(c:u8) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 47 || c == 46 || c == 45 || c == 95 }
+
+// No line starts with a full stop or in the middle of a word, and none ends with an opening quote mark.
+fn may_start(t:str,at:u64,end:u64) -> bool {
+    if "，。、；：？！）》」』】”’…,.;:?!)]}% ".contains(t[at..end]) { return false }
+    if at > 2 && t.byte(at-3) == 0xe3 && t.byte(at-2) == 0x80 && t.byte(at-1) == 0x8c { return false }
+    !(at > 0 && in_word(t.byte(at)) && in_word(t.byte(at-1)))
+}
+
+fn wrap_lines(t:str,size:f32,width:f32) -> Vec<str> {
+    let data = std.bytes.of_str(t)
+    let lines:Vec<str> = []
+    let start:u64 = 0
+    let end:u64 = 0
+    // The last character a line may start with.
+    let safe:u64 = 0
+    while end < t.len() {
+        let prev = end
+        end += 1
+        while end < t.len() && t.byte(end) >= 128 && t.byte(end) < 192 { end += 1 }
+        let line = std.text.from_utf8_slice(data[start..end]) catch { _ => break }
+        if fast.width(line,size) > width {
+            let cut = if safe > start && !may_start(t,prev,end) { safe } else { prev }
+            let part = std.text.from_utf8_slice(data[start..cut]) catch { _ => break }
+            lines.push(part.clone())
+            start = cut
+        }
+        if may_start(t,prev,end) { safe = prev }
+    }
+    if start < end {
+        let last = std.text.from_utf8_slice(data[start..end]) catch { _ => "" }
+        lines.push(last.clone())
+    }
+    lines
+}
+
+fn edit_note(mut s:State,msg:Msg) {
+    let i = s.sticky.it-1
+    let old = s.notes[i].clone()
+    match msg {
+        .Delete => {
+            record(mut s,note_step("insert",i,old))
+            erase_note(mut s,i)
+            return
+        }
+        .WriteNote(t) => {
+            if t.len() > 256 || t.contains("\n") || t.contains("\r") { s.note.it = "请用短句"; return }
+            let lines = wrap_note(t)
+            if lines.len() > 6 { s.note.it = "便签最多六行"; return }
+            s.notes[i].lines = move lines
+            s.notes[i].text = t.clone()
+        }
+        .NoteColor(c) => s.notes[i].color = c
+        _ => return
+    }
+    record(mut s,note_step("change",i,old))
+}
+
+fn draw_notes(mut v:ui.View<Msg>,s:State,w:f32,h:f32,z:f32) {
+    let colors:Vec<u32> = [0xffed91,0xffc7d9,0xa9e2ff,0xd3f39b]
+    for i in 0..s.notes.len() {
+        let n = s.notes[i]
+        let x = w*0.5+(n.x.to_f32()-s.cx)*z
+        let y = h*0.5+(n.y.to_f32()-s.cy)*z
+        if x > w || y > h || x+180.0*z < 0.0 || y+144.0*z < 0.0 { continue }
+        let st = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(colors[n.color%4],1.0)),border_w:if s.sticky.it == i+1 { 2.0 } else { 0.0 },border:.Some(ui.Color.from_rgb(0x354bff,1.0)),shadow_blur:6.0,shadow_dy:3.0,shadow_alpha:0.14,clip_children:true })
+        v.stack_at("note",i,ui.Box { h:.Fill,pad:offset(x+480.0*z,y+600.0*z+24.0) }) { mut v =>
+            v.col("paper",ui.Box { w:.Fixed(180.0*z),h:.Fixed(144.0*z),style:st,pad:ui.Insets.all(10.0*z),justify:.Center }) { mut v =>
+                if z >= 0.2 {
+                    if n.lines.is_empty() { label(mut v,"在右侧写便签",14.0*z,0x655e52) }
+                    for line in n.lines { label(mut v,line,16.0*z,0x262733) }
+                }
+            }
+        }
+    }
+}

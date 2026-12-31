@@ -1,0 +1,32 @@
+namespace app
+
+/// Something to press that takes at least 28 by 28, while what is seen of it stays as small as `look` is.
+/// A width of 0 is as wide as what is inside.
+fn small_press(mut v:ui.View<Msg>,key:str,w:f32,h:f32,look:ui.Style,tip:str,move m:Msg,inside:|mut ui.View<Msg>| -> ()) {
+    let wide:ui.Sizing = if w == 0.0 { .Hug } else { .Fixed(std.num.max(w,HIT)) }
+    v.col(key,ui.Box { w:wide,h:.Fixed(std.num.max(h,HIT)),align:.Center,justify:.Center }) { mut v =>
+        let near = v.is_hovered(v.scope_id())
+        v.on_click(move m)
+        let st = v.style(if near && look.hover_bg is .Some(_) { ui.Style { bg:look.hover_bg,..look } } else { look })
+        v.row("look",ui.Box { w:if w == 0.0 { .Hug } else { .Fixed(w) },h:.Fixed(h),align:.Center,justify:.Center,gap:2.0,style:st }) { mut v => inside(mut v) }
+        v.decorative()
+    }
+    v.describe_label(tip)
+}
+
+/// Before and after beside each other. The one that is shown is white.
+fn side_pair(mut v:ui.View<Msg>,old:bool,move before:Msg,move after:Msg) {
+    v.stack("sides",ui.Box { w:.Fixed(88.0),h:.Fixed(HIT) }) { mut v =>
+        v.col("back",ui.Box { h:.Fill,justify:.Center }) { mut v => v.rect("ground",ui.Box { w:.Fixed(88.0),h:.Fixed(26.0),style:v.style(ui.Style { bg:tint(SOFT),radius:6.0 }) }) }
+        v.row("two",ui.Box { h:.Fixed(HIT),pad:ui.Insets.xy(2.0,0.0) }) { mut v =>
+            side_choice(mut v,"before","改前",old,move before)
+            side_choice(mut v,"after","改后",!old,move after)
+        }
+    }
+}
+
+fn side_choice(mut v:ui.View<Msg>,key:str,t:str,on:bool,move m:Msg) {
+    small_press(mut v,key,42.0,22.0,ui.Style { radius:4.0,bg:tint(if on { 0xffffff } else { SOFT }),hover_bg:tint(0xffffff) },"看$t",move m) { mut v =>
+        words(mut v,"n",t,11.0,if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },if on { INK } else { MUTED })
+    }
+}

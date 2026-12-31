@@ -1,0 +1,159 @@
+namespace app
+
+/// A side or corner of the selection: -1 left or top, 1 right or bottom, 0 neither.
+@derive(Copy)
+struct Handle { x:i32 = 0,y:i32 = 0 }
+
+// Corners reach six points and edges four, less inside a small layer so its middle still moves it.
+fn handle_at(s:State,x:f32,y:f32) -> Handle {
+    let none = Handle {}
+    if count(s) == 0 || typing_layer(s) != 256 { return none }
+    let z = s.zoom.to_f32()/100.0
+    let a = bounds(s.doc,bits(s))
+    let w = (a.r-a.x).to_f32()*z
+    let h = (a.b-a.y).to_f32()*z
+    let u = (x-a.x.to_f32())*z
+    let v = (y-a.y.to_f32())*z
+    if u < -6.0 || v < -6.0 || u > w+6.0 || v > h+6.0 || layout_roots(s).is_empty() { return none }
+    let iw = std.num.min(6.0f32,w*0.25)
+    let ih = std.num.min(6.0f32,h*0.25)
+    let c = Handle { x:if u <= iw { -1 } else if u >= w-iw { 1 } else { 0 },y:if v <= ih { -1 } else if v >= h-ih { 1 } else { 0 } }
+    if c.x != 0 && c.y != 0 { return c }
+    if c.x != 0 && (if c.x < 0 { u >= -4.0 && u <= 4.0 } else { u >= w-4.0 && u <= w+4.0 }) { return c }
+    if c.y != 0 && (if c.y < 0 { v >= -4.0 && v <= 4.0 } else { v >= h-4.0 && v <= h+4.0 }) { return c }
+    none
+}
+
+// Room for a side that grows away from its fixed edge, or both ways from the middle.
+fn room(low:i32,high:i32,side:i32,extent:i32) -> i32 {
+    if side > 0 { extent-low } else if side < 0 { high } else { std.num.min(low+high,2*extent-low-high) }
+}
+
+fn place(low:i32,high:i32,side:i32,size:i32,extent:i32) -> i32 {
+    if side > 0 { low } else if side < 0 { high-size } else { bound(nearest((low+high-size).to_f32()*0.5),0,extent-size) }
+}
+
+// Scales the selection in the box its handle describes. Children of a group follow.
+fn stretch(mut s:State,mut g:Gesture,by_x:i32,by_y:i32,k:Keys) {
+    let m = g.moving
+    let roots = bits(s)
+    let a = bounds(g.old[0],roots)
+    let dx = by_x
+    let dy = by_y
+    let hx = g.handle.x
+    let hy = g.handle.y
+    let keep = k.add
+    for i in 0..s.doc.layers.len() { if contains_layer(m,i) && s.doc.layers[i].kind == "circle" { keep = true } }
+    let one = count(s) == 1
+    let l = g.old[0].layers[s.pick]
+    if one && l.width_mode == "fill" {
+        if hx != 0 { s.note.it = "请先切换到固定宽度" }
+        hx = 0
+        keep = false
+    }
+    let mx = Magnet { limit:500/s.zoom }
+    let my = mx
+    if s.snap && !k.free && !keep && (dx != 0 || dy != 0) {
+        for i in 0..(s.doc.layers.len()+2) {
+            let t = snap_target(s,m,i) ?? continue
+            if hx != 0 { let e = if hx > 0 { a.r } else { a.x }; align_axis(mut mx,e+dx,e+dx,t.x,t.r,s.doc.w) }
+            if hy != 0 { let e = if hy > 0 { a.b } else { a.y }; align_axis(mut my,e+dy,e+dy,t.y,t.b,s.doc.h) }
+        }
+    }
+    dx += mx.delta
+    dy += my.delta
+    let w0 = a.r-a.x
+    let h0 = a.b-a.y
+    let both:i32 = if k.centre { 2 } else { 1 }
+    let side_x = if k.centre { 0 } else { hx }
+    let side_y = if k.centre { 0 } else { hy }
+    let w = w0+hx*dx*both
+    let h = h0+hy*dy*both
+    let max_w = room(a.x,a.r,side_x,s.doc.w)
+    let max_h = room(a.y,a.b,side_y,s.doc.h)
+    let min_h:i32 = 1
+    if one && l.kind == "text" { min_h = 8; max_h = std.num.min(max_h,160) }
+    if keep {
+        let u = w.to_f32()/w0.to_f32()
+        let v = h.to_f32()/h0.to_f32()
+        let r = if hx == 0 { v } else if hy == 0 { u } else { std.num.max(u,v) }
+        r = std.num.min(r,std.num.min(max_w.to_f32()/w0.to_f32(),max_h.to_f32()/h0.to_f32()))
+        r = std.num.max(r,std.num.max(1.0/w0.to_f32(),min_h.to_f32()/h0.to_f32()))
+        w = nearest(w0.to_f32()*r)
+        h = nearest(h0.to_f32()*r)
+    }
+    w = bound(w,1,max_w)
+    h = bound(h,min_h,max_h)
+    let x = place(a.x,a.r,side_x,w,s.doc.w)
+    let y = place(a.y,a.b,side_y,h,s.doc.h)
+    let sx = w.to_f32()/w0.to_f32()
+    let sy = h.to_f32()/h0.to_f32()
+    let back:[i32;1024] = [0;1024]
+    let flows = false
+    for i in 0..s.doc.layers.len() {
+        if !contains_layer(m,i) { continue }
+        let now = s.doc.layers[i]
+        back[i*4] = now.x; back[i*4+1] = now.y; back[i*4+2] = now.w; back[i*4+3] = now.h
+        if now.kind == "group" { flows = true }
+        let o = g.old[0].layers[i]
+        if in_stack(g.old[0],roots,i) {
+            s.doc.layers[i].x = o.x
+            s.doc.layers[i].y = o.y
+            s.doc.layers[i].w = o.w
+            s.doc.layers[i].h = o.h
+            continue
+        }
+        let left = nearest(x.to_f32()+(o.x-a.x).to_f32()*sx)
+        let top = nearest(y.to_f32()+(o.y-a.y).to_f32()*sy)
+        let nw = bound(nearest(x.to_f32()+(o.x+o.w-a.x).to_f32()*sx)-left,1,s.doc.w)
+        let nh = bound(nearest(y.to_f32()+(o.y+o.h-a.y).to_f32()*sy)-top,1,s.doc.h)
+        if o.kind == "circle" { nw = std.num.min(nw,nh); nh = nw }
+        if o.kind == "text" { nh = bound(nh,8,160) }
+        s.doc.layers[i].x = bound(left,0,s.doc.w-nw)
+        s.doc.layers[i].y = bound(top,0,s.doc.h-nh)
+        s.doc.layers[i].w = nw
+        s.doc.layers[i].h = nh
+    }
+    if flows && !settle(mut s.doc,m) {
+        for i in 0..s.doc.layers.len() {
+            if !contains_layer(m,i) { continue }
+            s.doc.layers[i].x = back[i*4]
+            s.doc.layers[i].y = back[i*4+1]
+            s.doc.layers[i].w = back[i*4+2]
+            s.doc.layers[i].h = back[i*4+3]
+        }
+        s.note.it = "容器无法容纳当前图层"
+        return
+    }
+    follow_drag(mut s.doc,g.old[0],m)
+    g.lines.clear()
+    let now = bounds(s.doc,roots)
+    if mx.line >= 0 { aligned(s,mut g,now,mx.line,true) }
+    if my.line >= 0 { aligned(s,mut g,now,my.line,false) }
+}
+
+// A stack places its children itself, so stretching it must not stretch them.
+fn in_stack(d:Board,roots:Selection,i:u64) -> bool {
+    let j = i
+    for depth in 0..d.layers.len() {
+        if contains_layer(roots,j) { return false }
+        j = parent_index(d,j)
+        if j == 256 { return false }
+        if d.layers[j].flow != "" { return true }
+    }
+    false
+}
+
+// Lays out the resized containers again, inner ones may change the size of outer ones.
+fn settle(mut d:Board,m:Selection) -> bool {
+    for turn in 0..2 {
+        for i in 0..d.layers.len() {
+            if contains_layer(m,i) && d.layers[i].kind == "group" && !reflow(mut d,i) { return false }
+        }
+    }
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        if contains_layer(m,i) && (l.x < 0 || l.y < 0 || l.w < 1 || l.h < 1 || l.x+l.w > d.w || l.y+l.h > d.h) { return false }
+    }
+    true
+}

@@ -1,0 +1,625 @@
+namespace app.tests
+
+// Host events carry modifiers, click counts and buttons, which `ui.Input` leaves out.
+const SHIFT:u32 = 2u32
+const CMD:u32 = 1u32
+const OPT:u32 = 4u32
+const CTRL:u32 = 8u32
+const MIDDLE:u32 = 131072u32
+
+struct Rig { p:Pane,t:u64 }
+
+fn host(mut r:Rig,kind:u32,mods:u32,a:i32,b:i32) {
+    r.t += 20000000
+    let _ = ui.engine.dispatch_host_event_with(ui.engine.HostEvent { kind,mods,a,b,t_ns:r.t },mut r.p.w,mut r.p.s,pane_draw,pane_on)
+    present(mut r.p)
+}
+
+fn point(mut r:Rig,kind:u32,mods:u32,x:f32,y:f32) { host(mut r,kind,mods,(x*16.0).to_i32(),(y*16.0).to_i32()) }
+
+fn down(mut r:Rig,at:(f32,f32),mods:u32) { point(mut r,ui.engine.EV_MOVE,mods & 15u32,at.0,at.1); point(mut r,ui.engine.EV_DOWN,mods,at.0,at.1) }
+fn move_to(mut r:Rig,at:(f32,f32),mods:u32) { point(mut r,ui.engine.EV_MOVE,mods,at.0,at.1) }
+fn up(mut r:Rig,at:(f32,f32),mods:u32) { point(mut r,ui.engine.EV_UP,mods,at.0,at.1) }
+
+fn click(mut r:Rig,at:(f32,f32),mods:u32) {
+    // More than the double click interval since the last press.
+    r.t += 900000000
+    down(mut r,at,mods)
+    up(mut r,at,mods)
+}
+
+fn double(mut r:Rig,at:(f32,f32)) {
+    click(mut r,at,0)
+    point(mut r,ui.engine.EV_DOWN,0,at.0,at.1)
+    up(mut r,at,0)
+}
+
+fn pull(mut r:Rig,a:(f32,f32),b:(f32,f32),mods:u32) {
+    r.t += 900000000
+    down(mut r,a,mods)
+    move_to(mut r,((a.0+b.0)*0.5,(a.1+b.1)*0.5),mods & 15u32)
+    move_to(mut r,b,mods & 15u32)
+    up(mut r,b,mods)
+}
+
+fn key(mut r:Rig,code:i32,mods:u32) { host(mut r,ui.engine.EV_KEY,mods,code,0) }
+fn letter(mut r:Rig,ch:i32,mods:u32) { host(mut r,ui.engine.EV_TEXT,mods,0,ch) }
+
+// Where a point of the active board is on the screen.
+fn on_screen(r:Rig,x:f32,y:f32) -> (f32,f32) {
+    let v = r.p.w.rect_of(stage_id()) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let z = r.p.s.zoom.to_f32()/100.0
+    (v.x+v.w*0.5+(r.p.s.bx.to_f32()+x-r.p.s.cx)*z,v.y+v.h*0.5+(r.p.s.by.to_f32()+y-r.p.s.cy)*z)
+}
+
+fn rig(move layers:Vec<app.Layer>) -> Rig {
+    let p = sample_pane()
+    p.s.others = []
+    p.s.doc = app.Board { paper:1,layers:move layers }
+    app.identify(mut p.s.doc)
+    p.s.bx = 0; p.s.by = 0
+    p.s.cx = 240.0; p.s.cy = 300.0
+    p.s.zoom = 100
+    p.s.tab.it = ""
+    p.w.invalidate()
+    present(mut p)
+    let r = Rig { p:move p,t:1000000000 }
+    tell(mut r.p,.Select(999))
+    r
+}
+
+fn boxed(x:i32,y:i32,w:i32,h:i32) -> app.Layer { app.shape("rect",x,y,w,h,2) }
+
+fn is_at(r:Rig,i:u64,x:i32,y:i32,w:i32,h:i32) -> bool {
+    let l = r.p.s.doc.layers[i]
+    if l.x == x && l.y == y && l.w == w && l.h == h { return true }
+    dbg("layer $i: ${l.x} ${l.y} ${l.w} ${l.h}, wanted $x $y $w $h")
+    false
+}
+
+// A card inside a card, with a loose rectangle beside them.
+fn nested() -> Rig {
+    let outer = app.shape("group",50,50,200,200,0)
+    outer.id = 1
+    let inner = app.shape("group",60,60,100,100,0)
+    inner.id = 2
+    inner.parent = 1
+    let leaf = boxed(60,60,40,40)
+    leaf.id = 3
+    leaf.parent = 2
+    let twin = boxed(120,120,40,40)
+    twin.id = 4
+    twin.parent = 2
+    let far = boxed(210,210,40,40)
+    far.id = 5
+    far.parent = 1
+    let loose = boxed(320,320,40,40)
+    loose.id = 6
+    rig([outer.clone(),inner.clone(),leaf.clone(),twin.clone(),far.clone(),loose.clone()])
+}
+
+test "each of the eight handles moves its own edges and is one undo step" {
+    for (hx,hy) in [(0i32,0i32),(1,0),(2,0),(2,1),(2,2),(1,2),(0,2),(0,1)] {
+        let r = rig([boxed(100,100,120,80)])
+        r.p.s.snap = false
+        click(mut r,on_screen(r,160.0,140.0),0)
+        let a = on_screen(r,100.0+hx.to_f32()*60.0,100.0+hy.to_f32()*40.0)
+        pull(mut r,a,(a.0+10.0,a.1+20.0),0)
+        let x:i32 = if hx == 0 { 110 } else { 100 }
+        let y:i32 = if hy == 0 { 120 } else { 100 }
+        let w:i32 = if hx == 0 { 110 } else if hx == 2 { 130 } else { 120 }
+        let h:i32 = if hy == 0 { 60 } else if hy == 2 { 100 } else { 80 }
+        assert is_at(r,0,x,y,w,h)
+        assert r.p.s.past.it.len() == 1
+        tell(mut r.p,.Undo)
+        assert is_at(r,0,100,100,120,80)
+    }
+}
+
+test "shift keeps the ratio, option grows from the centre and both work together" {
+    let r = rig([boxed(100,100,120,80)])
+    r.p.s.snap = false
+    click(mut r,on_screen(r,160.0,140.0),0)
+    let a = on_screen(r,220.0,180.0)
+    pull(mut r,a,(a.0+60.0,a.1+5.0),SHIFT)
+    assert is_at(r,0,100,100,180,120)
+    tell(mut r.p,.Undo)
+    tell(mut r.p,.Select(0))
+    pull(mut r,a,(a.0+10.0,a.1+20.0),OPT)
+    assert is_at(r,0,90,80,140,120)
+    tell(mut r.p,.Undo)
+    tell(mut r.p,.Select(0))
+    pull(mut r,a,(a.0+30.0,a.1),SHIFT | OPT)
+    assert is_at(r,0,70,80,180,120)
+}
+
+test "handles work at other zooms, stop at the board and never collapse a layer" {
+    let r = rig([boxed(100,100,120,80)])
+    r.p.s.snap = false
+    tell(mut r.p,.Zoom(50,0.0,0.0))
+    click(mut r,on_screen(r,160.0,140.0),0)
+    let a = on_screen(r,220.0,140.0)
+    pull(mut r,a,(a.0+20.0,a.1),0)
+    assert is_at(r,0,100,100,160,80)
+    let b = on_screen(r,100.0,100.0)
+    pull(mut r,b,(b.0-400.0,b.1-400.0),0)
+    assert is_at(r,0,0,0,260,180)
+    let c = on_screen(r,260.0,180.0)
+    pull(mut r,c,(c.0-300.0,c.1-300.0),0)
+    assert is_at(r,0,0,0,1,1) && app.valid(r.p.s.doc)
+}
+
+test "resizing scales a plain group with its children and keeps circles round" {
+    let g = app.shape("group",100,100,100,100,0)
+    g.id = 9
+    let a = app.shape("circle",100,100,50,50,2)
+    a.parent = 9
+    let b = boxed(150,150,50,50)
+    b.parent = 9
+    let r = rig([g.clone(),a.clone(),b.clone()])
+    r.p.s.snap = false
+    tell(mut r.p,.Select(0))
+    let p = on_screen(r,200.0,200.0)
+    pull(mut r,p,(p.0+100.0,p.1+20.0),0)
+    assert is_at(r,0,100,100,200,200) && is_at(r,1,100,100,100,100) && is_at(r,2,200,200,100,100)
+    assert app.valid(r.p.s.doc) && r.p.s.past.it.len() == 1
+}
+
+test "a press that moves less than three points only selects" {
+    let r = rig([boxed(100,100,120,80)])
+    let a = on_screen(r,160.0,140.0)
+    pull(mut r,a,(a.0+2.0,a.1+1.0),0)
+    assert is_at(r,0,100,100,120,80) && r.p.s.pick == 0 && r.p.s.past.it.is_empty()
+    pull(mut r,a,(a.0+20.0,a.1+31.0),CTRL)
+    assert is_at(r,0,120,131,120,80) && r.p.s.past.it.len() == 1
+}
+
+test "click takes the outermost group, double click goes in and command click goes straight to the layer" {
+    let r = nested()
+    let a = on_screen(r,80.0,80.0)
+    click(mut r,a,0)
+    assert r.p.s.pick == 0 && app.count(r.p.s) == 1
+    double(mut r,a)
+    assert r.p.s.pick == 1
+    // Inside the inner card a plain click picks its neighbours, not the outer card.
+    click(mut r,on_screen(r,230.0,230.0),0)
+    assert r.p.s.pick == 4
+    click(mut r,on_screen(r,340.0,340.0),0)
+    assert r.p.s.pick == 5
+    click(mut r,a,CMD)
+    assert r.p.s.pick == 2 && app.count(r.p.s) == 1
+}
+
+test "marquee selects what it touches, shift adds and a click on empty paper clears" {
+    let r = rig([boxed(100,100,40,40),boxed(200,100,40,40),boxed(300,300,40,40)])
+    pull(mut r,on_screen(r,80.0,80.0),on_screen(r,250.0,150.0),0)
+    assert app.count(r.p.s) == 2 && app.selected(r.p.s,0) && app.selected(r.p.s,1)
+    pull(mut r,on_screen(r,280.0,280.0),on_screen(r,350.0,350.0),SHIFT)
+    assert app.count(r.p.s) == 3 && r.p.s.past.it.is_empty()
+    click(mut r,on_screen(r,320.0,320.0),SHIFT)
+    assert app.count(r.p.s) == 2 && !app.selected(r.p.s,2)
+    click(mut r,on_screen(r,120.0,120.0),0)
+    assert app.count(r.p.s) == 1 && r.p.s.pick == 0
+    click(mut r,on_screen(r,400.0,500.0),0)
+    assert app.count(r.p.s) == 0
+}
+
+test "a drag snaps to a sibling and shows the line with the distance, control turns it off" {
+    let r = rig([boxed(100,100,40,40),boxed(200,300,60,40)])
+    let a = on_screen(r,220.0,320.0)
+    r.t += 900000000
+    down(mut r,a,0)
+    move_to(mut r,(a.0-50.0,a.1),0)
+    move_to(mut r,(a.0-97.0,a.1),0)
+    assert is_at(r,1,100,300,60,40)
+    let lines = app.guides(r.p.s)
+    assert lines.len() >= 1 && lines[0].x == 100.0 && lines[0].u == 100.0
+    let labelled = false
+    for g in lines { if g.label == 160 { labelled = true } }
+    assert labelled
+    up(mut r,(a.0-97.0,a.1),0)
+    assert app.guides(r.p.s).is_empty()
+    tell(mut r.p,.Undo)
+    pull(mut r,a,(a.0-97.0,a.1),CTRL)
+    assert is_at(r,1,103,300,60,40)
+}
+
+test "layers inside another group do not attract a loose layer" {
+    let r = nested()
+    let a = on_screen(r,340.0,340.0)
+    // The leaf's right edge is at 100, the outer card's edges are at 50 and 250.
+    pull(mut r,a,(a.0-218.0,a.1+100.0),0)
+    assert r.p.s.doc.layers[5].x == 102
+}
+
+test "resizing snaps the moving edge to a sibling" {
+    let r = rig([boxed(100,100,120,80),boxed(300,300,40,40)])
+    click(mut r,on_screen(r,160.0,140.0),0)
+    let a = on_screen(r,220.0,140.0)
+    pull(mut r,a,(a.0+77.0,a.1),0)
+    assert is_at(r,0,100,100,200,80)
+}
+
+test "option hover measures from the selection to the layer under the pointer" {
+    let r = rig([boxed(100,100,40,40),boxed(200,110,60,40)])
+    click(mut r,on_screen(r,120.0,120.0),0)
+    move_to(mut r,on_screen(r,230.0,130.0),OPT)
+    let m = app.measures(r.p.s)
+    assert m.len() >= 1 && m[0].label == 60
+    move_to(mut r,on_screen(r,232.0,130.0),0)
+    assert app.measures(r.p.s).is_empty()
+    move_to(mut r,on_screen(r,400.0,400.0),OPT)
+    // Over bare paper: the distance to the four sides of the board.
+    let sides = app.measures(r.p.s)
+    assert sides.len() == 4 && sides[0].label == 100
+    assert r.p.s.past.it.is_empty()
+}
+
+test "option drag leaves the original, is one undo step and command D repeats its offset" {
+    let r = rig([boxed(100,100,40,40)])
+    r.p.s.snap = false
+    let a = on_screen(r,120.0,120.0)
+    pull(mut r,a,(a.0+50.0,a.1+10.0),OPT)
+    assert r.p.s.doc.layers.len() == 2 && is_at(r,0,100,100,40,40) && is_at(r,1,150,110,40,40)
+    assert r.p.s.pick == 1 && r.p.s.past.it.len() == 1 && r.p.s.doc.layers[1].id != r.p.s.doc.layers[0].id
+    letter(mut r,100,CMD)
+    assert r.p.s.doc.layers.len() == 3 && is_at(r,2,200,120,40,40)
+    letter(mut r,100,CMD)
+    assert is_at(r,3,250,130,40,40)
+    tell(mut r.p,.Undo)
+    tell(mut r.p,.Undo)
+    tell(mut r.p,.Undo)
+    assert r.p.s.doc.layers.len() == 1 && is_at(r,0,100,100,40,40)
+}
+
+test "command D after moving a copy repeats that move" {
+    let r = rig([boxed(100,100,40,40)])
+    r.p.s.snap = false
+    click(mut r,on_screen(r,120.0,120.0),0)
+    letter(mut r,100,CMD)
+    assert is_at(r,1,100,112,40,40)
+    let a = on_screen(r,120.0,135.0)
+    pull(mut r,a,(a.0+70.0,a.1-12.0),0)
+    letter(mut r,100,CMD)
+    assert is_at(r,2,240,100,40,40)
+}
+
+test "arrows move by one and by ten with shift" {
+    let r = rig([boxed(100,100,40,40)])
+    click(mut r,on_screen(r,120.0,120.0),0)
+    host(mut r,ui.engine.EV_KEY,0,ui.engine.HOST_KEY_RIGHT,0)
+    host(mut r,ui.engine.EV_KEY,SHIFT,ui.engine.HOST_KEY_DOWN,0)
+    assert is_at(r,0,101,110,40,40)
+}
+
+test "escape during a move, a resize, a copy and a marquee puts everything back" {
+    let r = rig([boxed(100,100,120,80),boxed(300,300,40,40)])
+    let before = app.svg(r.p.s.doc)
+    click(mut r,on_screen(r,320.0,320.0),0)
+    let starts = [(on_screen(r,160.0,140.0),0u32),(on_screen(r,300.0,300.0),0),(on_screen(r,160.0,140.0),OPT),(on_screen(r,20.0,20.0),0)]
+    for (a,mods) in starts {
+        tell(mut r.p,.Select(1))
+        r.t += 900000000
+        down(mut r,a,mods)
+        move_to(mut r,(a.0+40.0,a.1+33.0),mods)
+        assert !r.p.s.gesture.it.is_empty()
+        key(mut r,ui.engine.HOST_KEY_ESCAPE,0)
+        assert r.p.s.gesture.it.is_empty() && app.svg(r.p.s.doc) == before && r.p.s.pick == 1 && app.count(r.p.s) == 1
+        move_to(mut r,(a.0+80.0,a.1+33.0),mods)
+        up(mut r,(a.0+80.0,a.1+33.0),mods)
+        assert app.svg(r.p.s.doc) == before && r.p.s.past.it.is_empty()
+    }
+}
+
+test "the middle button and the space bar pan without touching the drawing" {
+    let r = rig([boxed(100,100,120,80)])
+    let a = on_screen(r,160.0,140.0)
+    pull(mut r,a,(a.0+30.0,a.1+40.0),MIDDLE)
+    assert r.p.s.cx == 210.0 && r.p.s.cy == 260.0 && app.count(r.p.s) == 0
+    click(mut r,on_screen(r,400.0,500.0),0)
+    key(mut r,32,0)
+    assert r.p.s.space.it
+    pull(mut r,a,(a.0-30.0,a.1-40.0),0)
+    assert r.p.s.cx == 240.0 && r.p.s.cy == 300.0
+    host(mut r,ui.engine.EV_KEY_UP,0,32,0)
+    assert !r.p.s.space.it && r.p.s.past.it.is_empty() && is_at(r,0,100,100,120,80)
+}
+
+test "zoom keeps the point under the pointer and small wheel steps add up" {
+    let r = rig([boxed(100,100,120,80)])
+    let a = on_screen(r,140.0,120.0)
+    move_to(mut r,a,0)
+    host(mut r,ui.engine.EV_SCROLL,CMD | ui.engine.WHEEL_PRECISE,0,40*16)
+    assert r.p.s.zoom > 100
+    let b = on_screen(r,140.0,120.0)
+    assert (a.0-b.0).abs() < 0.1 && (a.1-b.1).abs() < 0.1
+    tell(mut r.p,.Zoom(5,0.0,0.0))
+    for i in 0..12 { host(mut r,ui.engine.EV_SCROLL,CMD | ui.engine.WHEEL_PRECISE,0,8*16) }
+    assert r.p.s.zoom > 5
+}
+
+test "double click on words edits them on the canvas as one undo step" {
+    let t = app.shape("text",100,100,60,24,0)
+    t.text = "Hi"
+    let r = rig([t.clone()])
+    let a = on_screen(r,110.0,112.0)
+    double(mut r,a)
+    assert app.typing_layer(r.p.s) == 0
+    r.p.w.input_with(mut r.p.s,.Commit { text:"A" },pane_draw,pane_on)
+    present(mut r.p)
+    r.p.w.input_with(mut r.p.s,.Commit { text:"BCDEFG" },pane_draw,pane_on)
+    present(mut r.p)
+    assert r.p.s.doc.layers[0].text.contains("ABCDEFG") && r.p.s.doc.layers[0].w > 60
+    key(mut r,ui.engine.HOST_KEY_ESCAPE,0)
+    assert app.typing_layer(r.p.s) == 256 && r.p.s.past.it.len() == 1
+    tell(mut r.p,.Undo)
+    assert r.p.s.doc.layers[0].text == "Hi" && r.p.s.doc.layers[0].w == 60
+}
+
+test "double click on words inside a card goes in and edits, a press elsewhere ends it" {
+    let g = app.shape("group",100,100,200,100,0)
+    g.id = 7
+    let t = app.shape("text",110,110,100,24,0)
+    t.text = "Hi"
+    t.parent = 7
+    let r = rig([g.clone(),t.clone()])
+    double(mut r,on_screen(r,120.0,120.0))
+    assert r.p.s.pick == 1 && app.typing_layer(r.p.s) == 1
+    click(mut r,on_screen(r,400.0,500.0),0)
+    assert app.typing_layer(r.p.s) == 256 && app.count(r.p.s) == 0 && r.p.s.past.it.is_empty()
+}
+
+test "the size of the selection is written under it" {
+    let r = rig([boxed(100,100,120,80),boxed(300,300,40,40)])
+    assert app.badge(r.p.s) == ""
+    click(mut r,on_screen(r,160.0,140.0),0)
+    assert app.badge(r.p.s) == "120 × 80"
+    tell(mut r.p,.All)
+    assert app.badge(r.p.s) == "240 × 240"
+}
+
+test "backspace and tool letters go to the words under edit, then back to the canvas" {
+    let t = app.shape("text",100,100,60,24,0)
+    t.text = "Hi"
+    let r = rig([t.clone()])
+    double(mut r,on_screen(r,110.0,112.0))
+    key(mut r,ui.engine.HOST_KEY_BACKSPACE,0)
+    letter(mut r,114,0)
+    assert r.p.s.doc.layers.len() == 1 && r.p.s.tool.it == "" && r.p.s.doc.layers[0].text != "Hi"
+    key(mut r,ui.engine.HOST_KEY_ENTER,0)
+    assert app.typing_layer(r.p.s) == 256
+    host(mut r,ui.engine.EV_KEY,0,ui.engine.HOST_KEY_RIGHT,0)
+    assert r.p.s.doc.layers[0].x == 101
+    key(mut r,ui.engine.HOST_KEY_BACKSPACE,0)
+    assert r.p.s.doc.layers.is_empty()
+}
+
+test "shift keeps a move on its longer axis and a still click on one of many picks it" {
+    let r = rig([boxed(100,100,40,40),boxed(300,300,40,40)])
+    r.p.s.snap = false
+    tell(mut r.p,.All)
+    let a = on_screen(r,120.0,120.0)
+    pull(mut r,a,(a.0+50.0,a.1+20.0),SHIFT)
+    assert is_at(r,0,150,100,40,40) && is_at(r,1,350,300,40,40) && app.count(r.p.s) == 2
+    click(mut r,on_screen(r,370.0,320.0),0)
+    assert app.count(r.p.s) == 1 && r.p.s.pick == 1 && r.p.s.past.it.len() == 1
+}
+
+test "resizing a stack lays its filling children out again and keeps the document valid" {
+    let r = rig([boxed(100,100,50,20),boxed(100,140,40,30)])
+    r.p.s.snap = false
+    tell(mut r.p,.All)
+    stacked(mut r.p.s,"column")
+    tell(mut r.p,.Select(0))
+    app.arrange(mut r.p.s,"fill",0)
+    tell(mut r.p,.Select(2))
+    let g = r.p.s.doc.layers[2]
+    let steps = r.p.s.past.it.len()
+    let a = on_screen(r,(g.x+g.w).to_f32(),(g.y+g.h/2).to_f32())
+    let w = g.w
+    pull(mut r,a,(a.0+60.0,a.1),0)
+    assert r.p.s.doc.layers[2].w == w+60 && r.p.s.doc.layers[0].w == w+60-24 && r.p.s.doc.layers[1].w == 40
+    assert app.valid(r.p.s.doc) && r.p.s.past.it.len() == steps+1
+    // Too narrow for its content: the last size that fits stays.
+    pull(mut r,on_screen(r,(r.p.s.doc.layers[2].x+w+60).to_f32(),a.1-a.1+(r.p.s.doc.layers[2].y+r.p.s.doc.layers[2].h/2).to_f32()),(a.0-w.to_f32(),a.1),0)
+    assert app.valid(r.p.s.doc)
+}
+
+test "locked layers neither move, resize nor copy" {
+    let r = rig([boxed(100,100,40,40)])
+    r.p.s.doc.layers[0].locked = true
+    tell(mut r.p,.Select(0))
+    pull(mut r,on_screen(r,140.0,140.0),on_screen(r,190.0,190.0),0)
+    tell(mut r.p,.Select(0))
+    pull(mut r,on_screen(r,120.0,120.0),on_screen(r,190.0,190.0),OPT)
+    tell(mut r.p,.Select(0))
+    letter(mut r,100,CMD)
+    assert r.p.s.doc.layers.len() == 1 && is_at(r,0,100,100,40,40) && r.p.s.past.it.is_empty()
+}
+
+test "a copy past 256 layers is refused and changes nothing" {
+    let a:Vec<app.Layer> = []
+    for i in 0..256 { a.push(boxed(100,100,40,40)) }
+    let r = rig(move a)
+    let p = on_screen(r,120.0,120.0)
+    pull(mut r,p,(p.0+60.0,p.1),OPT)
+    assert r.p.s.doc.layers.len() == 256 && r.p.s.past.it.is_empty() && r.p.s.doc.layers[255].x == 100
+}
+
+test "a press inside the words under edit stays in them" {
+    let t = app.shape("text",100,100,200,24,0)
+    t.text = "Hello"
+    let r = rig([t.clone()])
+    double(mut r,on_screen(r,110.0,112.0))
+    click(mut r,on_screen(r,130.0,112.0),0)
+    assert app.typing_layer(r.p.s) == 0
+    r.p.w.input_with(mut r.p.s,.Commit { text:"X" },pane_draw,pane_on)
+    present(mut r.p)
+    assert r.p.s.doc.layers[0].text.contains("X")
+}
+
+test "a press on a board label picks the board, a press on a layer or Escape lets it go" {
+    let p = sample_pane()
+    let r = Rig { p:move p,t:1000000000 }
+    let label = on_screen(r,30.0,-14.0)
+    click(mut r,label,0)
+    assert r.p.s.shell.it.board && app.count(r.p.s) == 0 && r.p.s.past.it.is_empty()
+    let i = layer_with(r.p.s,"沿江夜跑")
+    let l = r.p.s.doc.layers[i].clone()
+    click(mut r,on_screen(r,(l.x+20).to_f32(),(l.y+l.h/2).to_f32()),0)
+    assert !r.p.s.shell.it.board && r.p.s.pick == i
+    // Another board's label, then a double click on it, then Escape.
+    double(mut r,on_screen(r,(470-r.p.s.bx+30).to_f32(),-14.0))
+    assert r.p.s.shell.it.board && r.p.s.active == 2 && app.count(r.p.s) == 0
+    key(mut r,ui.engine.HOST_KEY_ESCAPE,0)
+    assert !r.p.s.shell.it.board
+}
+
+test "fit all leaves the open right panel free" {
+    let p = sample_pane()
+    let r = Rig { p:move p,t:1000000000 }
+    click(mut r,on_screen(r,30.0,-14.0),0)
+    tell(mut r.p,.Ui(.Props(true)))
+    letter(mut r,33,SHIFT)
+    let v = r.p.w.rect_of(stage_id()) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let right = on_screen(r,(940+r.p.s.others[1].board.w).to_f32(),0.0)
+    assert r.p.s.shell.it.board && right.0 <= v.x+v.w-240.0 && on_screen(r,0.0,0.0).0 >= v.x
+}
+
+test "a double click on words opens them however deep they lie" {
+    let word = boxed(120,120,80,20)
+    word.kind = "button"
+    word.text = "报名"
+    word.id = 14
+    word.parent = 13
+    let r = rig([group_box(11,0),group_box(12,11),group_box(13,12),move word])
+    double(mut r,on_screen(r,160.0,130.0))
+    assert app.typing_layer(r.p.s) == 3
+    host(mut r,ui.engine.EV_KEY,0,ui.engine.HOST_KEY_ESCAPE,0)
+    assert app.typing_layer(r.p.s) == 256
+}
+
+fn group_box(id:u64,parent:u64) -> app.Layer { let g = boxed(100,100,200,100); g.kind = "group"; g.id = id; g.parent = parent; g }
+
+test "words too long for a layer are kept as far as they fit, and that is said" {
+    let word = boxed(20,20,200,20)
+    word.kind = "text"
+    word.text = "短"
+    let r = rig([move word])
+    double(mut r,on_screen(r,30.0,30.0))
+    assert app.typing_layer(r.p.s) == 0
+    let long = ""
+    for _ in 0..120 { long.push("长") }
+    tell(mut r.p,.Ui(.CloseMenu))
+    app.type_words(mut r.p.s,long)
+    assert r.p.s.doc.layers[0].text.len() == 255 && r.p.s.note.it.contains("85")
+}
+
+test "shift pressed or let go during a drag counts at once, without another move" {
+    let r = rig([boxed(100,100,40,40)])
+    r.p.s.snap = false
+    let a = on_screen(r,120.0,120.0)
+    down(mut r,a,0)
+    move_to(mut r,(a.0+50.0,a.1+20.0),0)
+    assert is_at(r,0,150,120,40,40)
+    host(mut r,ui.engine.EV_MODS,SHIFT,0,0)
+    assert is_at(r,0,150,100,40,40)
+    host(mut r,ui.engine.EV_MODS,0,0,0)
+    assert is_at(r,0,150,120,40,40)
+    up(mut r,(a.0+50.0,a.1+20.0),0)
+    let b = on_screen(r,190.0,160.0)
+    down(mut r,b,0)
+    move_to(mut r,(b.0+40.0,b.1),0)
+    assert is_at(r,0,150,120,80,40)
+    host(mut r,ui.engine.EV_MODS,SHIFT,0,0)
+    assert is_at(r,0,150,120,80,80)
+    up(mut r,(b.0+40.0,b.1),SHIFT)
+    assert is_at(r,0,150,120,80,80) && r.p.s.past.it.len() == 2
+}
+
+test "option pressed during a move leaves a copy, let go before the end it only moves" {
+    let r = rig([boxed(100,100,40,40)])
+    r.p.s.snap = false
+    let a = on_screen(r,120.0,120.0)
+    let b = (a.0+50.0,a.1+20.0)
+    down(mut r,a,0)
+    move_to(mut r,b,0)
+    host(mut r,ui.engine.EV_MODS,OPT,0,0)
+    assert r.p.s.doc.layers.len() == 2 && is_at(r,0,100,100,40,40) && is_at(r,1,150,120,40,40) && r.p.s.pick == 1
+    host(mut r,ui.engine.EV_MODS,0,0,0)
+    assert r.p.s.doc.layers.len() == 1 && is_at(r,0,150,120,40,40) && r.p.s.pick == 0
+    host(mut r,ui.engine.EV_MODS,OPT,0,0)
+    up(mut r,b,OPT)
+    assert r.p.s.doc.layers.len() == 2 && is_at(r,0,100,100,40,40) && is_at(r,1,150,120,40,40) && r.p.s.past.it.len() == 1
+    letter(mut r,100,CMD)
+    assert is_at(r,2,200,140,40,40)
+    tell(mut r.p,.Undo)
+    tell(mut r.p,.Undo)
+    assert r.p.s.doc.layers.len() == 1 && is_at(r,0,100,100,40,40)
+}
+
+test "shift while drawing makes a square or a circle, in every direction and inside the board" {
+    for tool in ["rect","ellipse"] {
+        // From 200 200: how far the hand goes, and what is drawn.
+        for (dx,dy,x,y,side) in [(80.0f32,30.0f32,200i32,200i32,80i32),(-30.0,70.0,130,200,70),(-60.0,-20.0,140,140,60),(20.0,-90.0,200,110,90),(50.0,0.0,200,200,50),(-250.0,20.0,0,200,200)] {
+            let r = rig([])
+            tell(mut r.p,.Tool(tool.clone()))
+            let a = on_screen(r,200.0,200.0)
+            pull(mut r,a,(a.0+dx,a.1+dy),SHIFT)
+            assert r.p.s.doc.layers.len() == 1 && r.p.s.doc.layers[0].kind == tool && is_at(r,0,x,y,side,side)
+        }
+    }
+}
+
+test "shift pressed while drawing counts at once, and let go it is as the hand drew it" {
+    let r = rig([])
+    tell(mut r.p,.Tool("rect"))
+    let a = on_screen(r,200.0,200.0)
+    down(mut r,a,0)
+    move_to(mut r,(a.0+80.0,a.1+30.0),0)
+    host(mut r,ui.engine.EV_MODS,SHIFT,0,0)
+    let b = r.p.s.gesture.it[0].area
+    assert b.r-b.x == 80 && b.b-b.y == 80
+    host(mut r,ui.engine.EV_MODS,0,0,0)
+    up(mut r,(a.0+80.0,a.1+30.0),0)
+    assert is_at(r,0,200,200,80,30)
+}
+
+test "the snap line stays while the hand goes straight along it, also with shift" {
+    let r = rig([boxed(100,100,40,40),boxed(100,300,60,40)])
+    let a = on_screen(r,130.0,320.0)
+    down(mut r,a,0)
+    for (dx,mods) in [(1.0f32,0u32),(0.0,0),(-1.0,0),(0.0,0),(2.0,SHIFT)] {
+        move_to(mut r,(a.0+dx,a.1+57.0),mods)
+        let there = false
+        for g in app.guides(r.p.s) { if g.x == 100.0 && g.u == 100.0 { there = true } }
+        assert there && is_at(r,1,100,357,60,40)
+    }
+    up(mut r,(a.0,a.1+57.0),0)
+}
+
+test "the middle of the board has a line from edge to edge" {
+    let r = rig([boxed(100,300,60,40)])
+    r.p.s.doc.w = 480
+    let a = on_screen(r,130.0,320.0)
+    down(mut r,a,0)
+    // Its middle comes to 238 and stops at 240.
+    move_to(mut r,(a.0+108.0,a.1+57.0),0)
+    let there = false
+    for g in app.guides(r.p.s) { if g.x == 240.0 && g.u == 240.0 && g.y == 0.0 && g.v == r.p.s.doc.h.to_f32() { there = true } }
+    assert there && is_at(r,0,210,357,60,40)
+}
+
+test "the size is not written over the snap lines while a layer moves" {
+    let r = rig([boxed(100,100,40,40)])
+    let a = on_screen(r,120.0,120.0)
+    click(mut r,a,0)
+    assert app.badge(r.p.s) == "40 × 40"
+    r.t += 900000000
+    down(mut r,a,0)
+    assert app.badge(r.p.s) == "40 × 40"
+    move_to(mut r,(a.0+30.0,a.1),0)
+    assert app.badge(r.p.s) == ""
+    up(mut r,(a.0+30.0,a.1),0)
+    assert app.badge(r.p.s) == "40 × 40"
+}

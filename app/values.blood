@@ -1,0 +1,388 @@
+namespace app
+
+// What the property panel, the layer tree and the shortcuts change. Each call is one step of undo.
+
+struct Sum { at:u64 = 0,bad:bool = false }
+
+fn sum_number(t:str,mut k:Sum) -> f32 {
+    let from = k.at
+    let n = 0.0f32
+    let part = 0.0f32
+    while k.at < t.len() {
+        let c = t.byte(k.at)
+        if c == 46 && part == 0.0 { part = 0.1 }
+        else if c < 48 || c > 57 { break }
+        else if part > 0.0 { n += (c-48).to_f32()*part; part *= 0.1 }
+        else { n = n*10.0+(c-48).to_f32() }
+        k.at += 1
+    }
+    if k.at == from { k.bad = true }
+    n
+}
+
+fn sum_atom(t:str,mut k:Sum,x:f32,depth:u64) -> f32 {
+    if k.at >= t.len() || depth > 32 { k.bad = true; return 0.0 }
+    let c = t.byte(k.at)
+    if c == 45 { k.at += 1; return 0.0-sum_atom(t,mut k,x,depth+1) }
+    if c == 43 { k.at += 1; return sum_atom(t,mut k,x,depth+1) }
+    if c == 120 { k.at += 1; return x }
+    if c == 40 {
+        k.at += 1
+        let a = sum_all(t,mut k,x,depth+1)
+        if k.at >= t.len() || t.byte(k.at) != 41 { k.bad = true } else { k.at += 1 }
+        return a
+    }
+    sum_number(t,mut k)
+}
+
+fn sum_part(t:str,mut k:Sum,x:f32,depth:u64) -> f32 {
+    let a = sum_atom(t,mut k,x,depth)
+    while k.at < t.len() && !k.bad {
+        let c = t.byte(k.at)
+        if c != 42 && c != 47 { break }
+        k.at += 1
+        let b = sum_atom(t,mut k,x,depth)
+        if c == 42 { a *= b } else if b == 0.0 { k.bad = true } else { a /= b }
+    }
+    a
+}
+
+fn sum_all(t:str,mut k:Sum,x:f32,depth:u64) -> f32 {
+    let a = sum_part(t,mut k,x,depth)
+    while k.at < t.len() && !k.bad {
+        let c = t.byte(k.at)
+        if c != 43 && c != 45 { break }
+        k.at += 1
+        let b = sum_part(t,mut k,x,depth)
+        if c == 43 { a += b } else { a -= b }
+    }
+    a
+}
+
+/// A typed number or sum such as `24`, `x+8` or `(390-48)/2`. `x` is the value there now.
+pub fn calc(text:str,x:i32) -> Option<i32> {
+    let t = text.replace(" ","").replace("%","").replace("混合","x").replace("×","*").replace("X","x")
+    if t.is_empty() || t.len() > 64 { return .None }
+    let k = Sum {}
+    let n = sum_all(t,mut k,x.to_f32(),0)
+    if k.bad || k.at != t.len() || !(n > -1000000.0 && n < 1000000.0) { return .None }
+    .Some(nearest(n))
+}
+
+fn value_of(l:Layer,key:str) -> i32 {
+    match key {
+        "x" => l.x
+        "y" => l.y
+        "w" => l.w
+        "h" => l.h
+        "radius" => l.radius
+        "opacity" => l.opacity
+        "stroke" => l.stroke
+        "gap" => l.gap
+        "padding" => l.padding
+        "weight" => l.weight
+        "lines" => l.lines
+        "align" => if l.align == "right" { 2 } else if l.align == "center" { 1 } else { 0 }
+        "shadow" => l.shadow
+        "fit" => if l.fit == "fill" { 1 } else { 0 }
+        "smooth" => if l.smooth { 1 } else { 0 }
+        "area" => if l.area { 1 } else { 0 }
+        // 1 is the end, 2 the start.
+        "dots" => (if l.head == "dot" { 1 } else { 0 })+(if l.tail == "dot" { 2 } else { 0 })
+        _ => 0
+    }
+}
+
+/// The value all of `ids` share, or nothing when they differ.
+pub fn shared_value(d:Board,ids:Vec<u64>,key:str) -> Option<i32> {
+    if ids.is_empty() { return .None }
+    let n = value_of(d.layers[ids[0]],key)
+    for i in ids { if value_of(d.layers[i],key) != n { return .None } }
+    .Some(n)
+}
+
+fn chosen(s:State) -> Vec<u64> {
+    let ids:Vec<u64> = []
+    let m = bits(s)
+    for i in 0..s.doc.layers.len() { if contains_layer(m,i) { ids.push(i) } }
+    ids
+}
+
+// A container without a direction has no rule for its children, so they grow with it.
+fn scale_tree(mut d:Board,i:u64,w:i32,h:i32) {
+    let g = d.layers[i].clone()
+    let one = Selection {}
+    include_layer(mut one,i)
+    let tree = descendants(d,one)
+    let fx = w.to_f32()/g.w.to_f32()
+    let fy = h.to_f32()/g.h.to_f32()
+    for j in 0..d.layers.len() {
+        if !contains_layer(tree,j) { continue }
+        if j == i { d.layers[j].w = w; d.layers[j].h = h; continue }
+        let l = d.layers[j].clone()
+        l.x = g.x+nearest((l.x-g.x).to_f32()*fx)
+        l.y = g.y+nearest((l.y-g.y).to_f32()*fy)
+        l.w = std.num.max(1i32,nearest(l.w.to_f32()*fx))
+        l.h = std.num.max(1i32,nearest(l.h.to_f32()*fy))
+        if l.kind == "text" { l.h = bound(l.h,8,160) }
+        if l.kind == "circle" { l.w = std.num.min(l.w,l.h); l.h = l.w }
+        l.x = bound(l.x,g.x,std.num.max(g.x,g.x+w-l.w))
+        l.y = bound(l.y,g.y,std.num.max(g.y,g.y+h-l.h))
+        d.layers[j] = move l
+    }
+}
+
+fn put_value(mut d:Board,i:u64,key:str,n:i32) {
+    let l = d.layers[i].clone()
+    let across = d.w-l.x
+    let down = d.h-l.y
+    match key {
+        "x" => { let x = bound(n,0,d.w-l.w); shift_tree(mut d,i,x,l.y); return }
+        "y" => { let y = bound(n,0,d.h-l.h); shift_tree(mut d,i,l.x,y); return }
+        "w" | "h" => {
+            let w = if key == "w" { bound(n,1,across) } else { l.w }
+            let h = if key == "h" { bound(n,1,down) } else { l.h }
+            if l.kind == "group" && l.flow.is_empty() { scale_tree(mut d,i,w,h); return }
+            if l.kind == "circle" { w = bound(n,1,std.num.min(across,down)); h = w }
+            if l.kind == "text" { h = bound(h,8,160) }
+            l.w = w
+            l.h = h
+        }
+        "radius" => l.radius = bound(n,0,4096)
+        "opacity" => l.opacity = bound(n,0,100)
+        "stroke" => l.stroke = bound(n,0,64)
+        "shadow" => if takes_depth(l) { l.shadow = bound(n,0,3) }
+        // The colour a gradient starts with is clearly the darker one of the two.
+        "ink2" => l.ink2 = if n != 0 && takes_depth(l) { .Some(mix_inks(l.ink,0,0.45)) } else { .None }
+        "smooth" => if l.kind == "path" { l.smooth = n != 0 }
+        "area" => if l.kind == "path" && (n == 0 || rises(l)) {
+            l.area = n != 0
+            if l.area && l.ink == l.stroke_ink { l.ink = mix_inks(l.stroke_ink,d.paper,0.85) }
+        }
+        "dots" => if l.kind == "path" { l.head = if n%2 == 1 { "dot" } else { "" }; l.tail = if n/2%2 == 1 { "dot" } else { "" } }
+        "gap" => l.gap = bound(n,0,4096)
+        "padding" => l.padding = bound(n,0,4096)
+        _ => return
+    }
+    d.layers[i] = move l
+}
+
+// Puts the containers of `ids` back in order, the innermost first.
+fn settle_values(mut d:Board,ids:Vec<u64>) -> bool {
+    for i in ids {
+        if d.layers[i].kind == "group" && !d.layers[i].flow.is_empty() && !reflow(mut d,i) { return false }
+        let j = i
+        for depth in 0..d.layers.len() {
+            j = parent_index(d,j)
+            if j == 256 { break }
+            if !d.layers[j].flow.is_empty() && !reflow(mut d,j) { return false }
+        }
+    }
+    valid(d)
+}
+
+fn keep(mut s:State,move d:Board) -> bool {
+    if std.json.encode<Board>(d) == std.json.encode<Board>(s.doc) { return false }
+    let old = s.doc.clone()
+    s.doc = move d
+    remember(mut s,move old)
+    true
+}
+
+// Weight and alignment. A paragraph passes them to its lines.
+fn put_type(mut d:Board,i:u64,key:str,n:i32) {
+    if d.layers[i].kind == "group" && is_paragraph(d,i) {
+        let id = d.layers[i].id
+        for j in 0..d.layers.len() { if d.layers[j].parent == id { put_type(mut d,j,key,n) } }
+        return
+    }
+    if d.layers[i].kind != "text" { return }
+    if key == "align" { d.layers[i].align = if n == 2 { "right" } else if n == 1 { "center" } else { "left" }; return }
+    if n != 400 && n != 500 && n != 600 && n != 700 { return }
+    d.layers[i].weight = n
+    fit_words(mut d,i)
+}
+
+/// Sets one property of everything selected. `text` may be a sum, worked out for each layer.
+pub fn set_value(mut s:State,key:str,text:str) {
+    if key.ends_with("-hex") {
+        let ink = read_ink(text) ?? CUSTOM*2
+        if !good_ink(ink) { s.note.it = "颜色请写成 #1A2B3C"; return }
+        if key == "paper-hex" { let d = s.doc.clone(); d.paper = ink; let _ = keep(mut s,move d) }
+        else { set_ink(mut s,key[0..key.len()-4],ink) }
+        return
+    }
+    let ids = if key == "x" || key == "y" || key == "w" || key == "h" { layout_roots(s) } else { chosen(s) }
+    if ids.is_empty() { return }
+    let d = s.doc.clone()
+    for i in ids {
+        if !layer_editable(d,i) { continue }
+        let n = calc(text,value_of(d.layers[i],key)) ?? return
+        if key == "w" && d.layers[i].width_mode == "fill" { s.note.it = "请先改为固定宽度"; return }
+        if key == "lines" { set_lines(mut d,i,n) } else if key == "weight" || key == "align" { put_type(mut d,i,key,n) }
+        else if key == "fit" { if d.layers[i].kind == "image" { d.layers[i].fit = if n == 1 { "fill" } else { "fit" } } }
+        else { put_value(mut d,i,key,n) }
+    }
+    if !settle_values(mut d,ids) { s.note.it = "画板里放不下"; return }
+    follow(mut d,s.doc)
+    let _ = keep(mut s,move d)
+}
+
+fn set_ink(mut s:State,key:str,ink:u64) {
+    if !good_ink(ink) { return }
+    let d = s.doc.clone()
+    for i in chosen(s) {
+        if !layer_editable(d,i) { continue }
+        if key == "stroke" { d.layers[i].stroke_ink = ink } else if key == "fill2" { if takes_depth(d.layers[i]) { d.layers[i].ink2 = .Some(ink) } } else { d.layers[i].ink = ink }
+    }
+    let _ = keep(mut s,move d)
+}
+
+/// Gives the selected icons and buttons this icon. Without a name, buttons lose theirs.
+fn set_icon(mut s:State,name:str) {
+    if !name.is_empty() && icon_shape(name).is_empty() { return }
+    let d = s.doc.clone()
+    for i in chosen(s) {
+        let k = d.layers[i].kind
+        if layer_editable(d,i) && (k == "button" || (k == "icon" && !name.is_empty())) { d.layers[i].icon = name.clone() }
+    }
+    let _ = keep(mut s,move d)
+}
+
+fn good_words(t:str) -> bool {
+    if t.len() > 256 { return false }
+    for i in 0..t.len() { if t.byte(i) < 32 { return false } }
+    true
+}
+
+fn set_words(mut s:State,i:u64,typed:str) {
+    if i >= s.doc.layers.len() { return }
+    if s.doc.layers[i].locked { s.note.it = "图层已锁定"; return }
+    let t = fitting(mut s,typed)
+    if !good_words(t) { return }
+    let d = s.doc.clone()
+    d.layers[i].text = t.clone()
+    let _ = keep(mut s,move d)
+}
+
+/// Bytes of a board's name, about 20 Chinese characters.
+const MOST_BOARD:u64 = 64
+
+/// As much of a name as there is room for. That it was shortened is said.
+fn short_name(mut s:State,t:str,most:u64) -> str {
+    let name = t.trim()
+    // On one line, whatever was pasted.
+    if name.len() <= most { return short(name,most) }
+    s.note.it = "名称太长，已截短"
+    // The dots take three bytes.
+    short(name,most-3)
+}
+
+fn name_board(mut s:State,t:str) {
+    let name = short_name(mut s,t,MOST_BOARD)
+    if name.is_empty() || !good_words(name) { return }
+    let d = s.doc.clone()
+    d.name = move name
+    let _ = keep(mut s,move d)
+}
+
+fn move_board(mut s:State,x:i32,y:i32) {
+    if x == s.bx && y == s.by { return }
+    let old = s.doc.clone()
+    remember(mut s,move old)
+    s.bx = bound(x,-1000000,1000000)
+    s.by = bound(y,-1000000,1000000)
+}
+
+fn layer_at(d:Board,id:u64) -> u64 {
+    for i in 0..d.layers.len() { if d.layers[i].id == id { return i } }
+    256
+}
+
+fn flip(mut s:State,i:u64,key:str) {
+    if i >= s.doc.layers.len() { return }
+    let d = s.doc.clone()
+    if key == "locked" { d.layers[i].locked = !d.layers[i].locked } else { d.layers[i].hidden = !d.layers[i].hidden }
+    let _ = keep(mut s,move d)
+}
+
+fn group_layers(mut s:State) {
+    let ids = layout_roots(s)
+    if ids.is_empty() || (ids.len() == 1 && s.doc.layers[ids[0]].kind == "group") { return }
+    let d = s.doc.clone()
+    d.next_id = std.num.max(s.reserve,d.next_id)
+    let g = wrap_stack(mut d,ids,"",0)
+    if g == 256 || !valid(d) { s.note.it = "只能编组同一层级的图层"; return }
+    if keep(mut s,move d) { choose(mut s,g) }
+}
+
+fn drop_flow(mut s:State) {
+    let d = s.doc.clone()
+    for i in chosen(s) { if d.layers[i].kind == "group" && layer_editable(d,i) { d.layers[i].flow = "" } }
+    let _ = keep(mut s,move d)
+}
+
+// To the very front or back, children along with their container.
+fn restack(mut s:State,front:bool) {
+    if layout_roots(s).is_empty() { return }
+    let kept = bits(s)
+    let m = descendants(s.doc,kept)
+    let d = s.doc.clone()
+    let next = Selection {}
+    let ids:Vec<u64> = []
+    d.layers.clear()
+    for last in [false,true] {
+        for i in 0..s.doc.layers.len() {
+            if contains_layer(m,i) != (last == front) { continue }
+            if contains_layer(kept,i) { include_layer(mut next,d.layers.len()); ids.push(d.layers.len()) }
+            d.layers.push(s.doc.layers[i].clone())
+        }
+    }
+    if !settle_values(mut d,ids) { s.note.it = "画板里放不下"; return }
+    if keep(mut s,move d) { set_bits(mut s,next) }
+}
+
+fn copy_layers(mut s:State) -> bool {
+    if count(s) == 0 { return false }
+    let m = descendants(s.doc,bits(s))
+    s.shell.it.clip.clear()
+    for i in 0..s.doc.layers.len() { if contains_layer(m,i) { s.shell.it.clip.push(s.doc.layers[i].clone()) } }
+    true
+}
+
+fn paste_layers(mut s:State) {
+    let clip = s.shell.it.clip.clone()
+    if clip.is_empty() { return }
+    let d = s.doc.clone()
+    if d.layers.len()+clip.len() > 256 { s.note.it = "最多 256 层"; return }
+    identify(mut d)
+    d.next_id = std.num.max(s.reserve,d.next_id)
+    let a = Bounds { x:100000,y:100000 }
+    let same = false
+    for l in clip {
+        a.x = std.num.min(a.x,l.x); a.y = std.num.min(a.y,l.y)
+        a.r = std.num.max(a.r,l.x+l.w); a.b = std.num.max(a.b,l.y+l.h)
+        for old in d.layers { if old.id == l.id && old.x == l.x && old.y == l.y { same = true; break } }
+    }
+    if a.r-a.x > d.w || a.b-a.y > d.h { s.note.it = "画板里放不下"; return }
+    let by = if same { 12i32 } else { 0i32 }
+    let dx = bound(a.x+by,0,d.w-(a.r-a.x))-a.x
+    let dy = bound(a.y+by,0,d.h-(a.b-a.y))-a.y
+    let first = d.next_id
+    let next = Selection {}
+    for i in 0..clip.len() {
+        let l = clip[i].clone()
+        let parent:u64 = 0
+        for j in 0..clip.len() { if clip[j].id == l.parent && l.parent != 0 { parent = first+j; break } }
+        if parent == 0 { l.width_mode = "fixed"; include_layer(mut next,d.layers.len()) }
+        if l.action == "navigate" && !has_frame(s,l.target) { l.action = ""; l.target = 0 }
+        l.parent = parent
+        l.id = first+i
+        l.x += dx
+        l.y += dy
+        d.layers.push(move l)
+    }
+    d.next_id = first+clip.len()
+    if !valid(d) { s.note.it = "无法粘贴到这里"; return }
+    if keep(mut s,move d) { set_bits(mut s,next) }
+}

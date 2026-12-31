@@ -1,0 +1,65 @@
+namespace engine
+
+fn drawn(s: Scene, n: u64) -> DisplayList {
+    display(s, laid(s), id(n)) ?? DisplayList { frame: id(0), clips: [], items: [] }
+}
+
+fn red() -> Rgba { Rgba { r: 255, a: 255 } }
+
+test "each kind becomes its own item, back to front" {
+    let s = Scene.new()
+    put(mut s, 0, Node { fill: red(), radius: 4.0, ..frame(1, 10.0, 20.0, 100.0, 100.0) })
+    put(mut s, 1, Node { kind: .Ellipse, fill: red(), ..box(2, 1.0, 2.0, 3.0, 4.0) })
+    put(mut s, 1, Node { kind: .Text, text: "hi", fill: red(), ..box(3, 0.0, 0.0, 9.0, 9.0) })
+    put(mut s, 1, Node { kind: .Image, source: "a.png", ..box(4, 0.0, 0.0, 9.0, 9.0) })
+    put(mut s, 1, Node { kind: .Path, source: "M0 0L9 9", stroke: red(), stroke_width: 1.0, ..box(5, 0.0, 0.0, 9.0, 9.0) })
+    let l = drawn(s, 1)
+    assert [i.id.value for i in l.items] == [1, 2, 3, 4, 5]
+    assert l.items[0].shape == .Rect { radius: 4.0 }
+    assert l.items[1].shape == .Ellipse
+    assert l.items[1].world == Transform.translate(11.0, 22.0)
+    assert l.items[1].size == Size { w: 3.0, h: 4.0 }
+    assert l.items[2].shape == .Text { text: "hi", font: Font {} }
+    assert l.items[3].shape == .Image { source: "a.png", radius: 0.0 }
+    assert l.items[4].shape == .Path { data: "M0 0L9 9" }
+    assert l.items[4].stroke_width == 1.0
+}
+
+test "a list holds one frame only" {
+    let s = sample()
+    set(mut s, 6, .Fill(red()))
+    set(mut s, 2, .Fill(red()))
+    assert [i.id.value for i in drawn(s, 6).items] == [6]
+    assert [i.id.value for i in drawn(s, 1).items] == [2]
+    assert display(s, laid(s), id(2)).is_none()
+    assert [l.frame.value for l in display_all(s, laid(s))] == [1, 6]
+}
+
+test "opacity multiplies down and what can't be seen is left out" {
+    let s = sample()
+    for n in [1u64, 2, 4, 5] { set(mut s, n, .Fill(red())) }
+    set(mut s, 1, .Opacity(0.5))
+    set(mut s, 3, .Opacity(0.5))
+    set(mut s, 2, .Opacity(0.0))
+    set(mut s, 5, .Hidden(true))
+    let l = drawn(s, 1)
+    assert [i.id.value for i in l.items] == [1, 4]
+    assert l.items[1].opacity == 0.25
+}
+
+test "nested clips chain from the inside out" {
+    let s = sample()
+    for n in [1u64, 2, 4] { set(mut s, n, .Fill(red())) }
+    set(mut s, 1, .Clip(true))
+    set(mut s, 3, .Clip(true))
+    set(mut s, 3, .Rotation(90.0))
+    let l = drawn(s, 1)
+    assert l.clips.len() == 2
+    assert l.items[0].clip == .None
+    assert l.items[1].clip == .Some(0)
+    assert l.items[2].clip == .Some(1)
+    assert l.clips[0].outer == .None
+    assert l.clips[1].outer == .Some(0)
+    assert l.clips[1].size == Size { w: 80.0, h: 80.0 }
+    assert l.clips[1].world.b == 1.0
+}

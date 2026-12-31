@@ -1,0 +1,326 @@
+namespace project
+
+// The *.expected.json files hold what the first editor shows for each project. They were written by its own code:
+// `rgb`, `layer_alpha` and the stored places. `stack.json` was made with its own row, column and fill commands.
+
+@derive(std.Json) struct Seen {
+    frame: u64
+    layer: u64
+    order: u64
+    kind: str
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+    ink: u32
+    stroke: i32
+    stroke_ink: u32
+    radius: i32
+    alpha: f64
+    text: str
+    action: str
+    target: u64
+}
+
+@derive(std.Json) struct SeenFrame { frame: u64, x: i32, y: i32, w: i32, h: i32, paper: u32, name: str }
+
+@derive(std.Json) struct SeenAll { start: u64, frames: Vec<SeenFrame>, layers: Vec<Seen> }
+
+fn solid(c: u32) -> engine.Rgba {
+    engine.Rgba { r: (c >> 16).to_u8(), g: (c >> 8 & 255u32).to_u8(), b: (c & 255u32).to_u8(), a: 255 }
+}
+
+fn lay(s: engine.Scene) -> engine.LayoutResult { engine.layout(s) { _, _ => engine.Size {} } }
+
+fn close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+fn drawn(lists: Vec<engine.DisplayList>, id: engine.NodeId) -> Option<engine.DisplayItem> {
+    for l in lists { for i in l.items { if i.id == id { return .Some(i.clone()) } } }
+    .None
+}
+
+/// Compares every layer with what the first editor showed. `slack` is the most a place may differ, in px.
+fn assert_same(m: Migrated, seen: SeenAll, slack: f64) {
+    let s = m.project.scene
+    let l = lay(s)
+    let lists = engine.display_all(s, l)
+    assert m.project.start == m.node(seen.start, 0)
+    for f in seen.frames {
+        let id = m.node(f.frame, 0)
+        let .Some(n) = s.node(id) else { assert false; return }
+        assert n.name == f.name
+        assert n.clip
+        assert n.fill == solid(f.paper)
+        let .Some(p) = l.find(s, id) else { assert false; return }
+        assert p.bounds == engine.Rect { x: f.x.to_f64(), y: f.y.to_f64(), w: f.w.to_f64(), h: f.h.to_f64() }
+    }
+    for e in seen.layers {
+        let id = m.node(e.frame, e.layer)
+        let .Some(n) = s.node(id) else { assert false; return }
+        assert s.frame_of(id) == .Some(m.node(e.frame, 0))
+        let want: engine.Link = match e.action {
+            "navigate" => .Open(m.node(e.target, 0))
+            "back" => .Back
+            "reset" => .Reset
+            _ => .Nothing
+        }
+        assert n.link == want
+        if e.alpha == 0.0 {
+            assert drawn(lists, id).is_none()
+            continue
+        }
+        let .Some(p) = l.find(s, id) else { assert false; return }
+        assert close(p.bounds.x, e.x.to_f64(), slack)
+        assert close(p.bounds.y, e.y.to_f64(), slack)
+        assert close(p.bounds.w, e.w.to_f64(), slack)
+        assert close(p.bounds.h, e.h.to_f64(), slack)
+        if e.kind == "group" { assert drawn(lists, id).is_none(); continue }
+        let .Some(item) = drawn(lists, id) else { assert false; return }
+        assert close(item.opacity, e.alpha, 0.000001)
+        assert item.stroke_width == e.stroke.to_f64()
+        if e.stroke > 0 { assert item.stroke == solid(e.stroke_ink) }
+        if e.kind != "image" { assert item.fill == solid(e.ink) }
+        match e.kind {
+            "text" => assert item.shape == .Text { text: e.text.clone(), font: engine.Font { size: e.h.to_f64(), weight: 700 } }
+            "circle" | "ellipse" => assert item.shape == .Ellipse
+            "image" => assert item.shape is .Image { .. }
+            _ => assert item.shape == .Rect { radius: e.radius.to_f64() }
+        }
+        if e.kind == "button" {
+            let .Some(label) = drawn(lists, s.children(id)[0]) else { assert false; return }
+            assert label.shape == .Text { text: e.text.clone(), font: engine.Font { size: 16.0, weight: 600, align: .Center } }
+            assert label.fill == solid(e.stroke_ink)
+            assert label.size == engine.Size { w: p.rect.w, h: 20.0 }
+            assert label.world.f + 10.0 == p.bounds.y + p.bounds.h / 2.0
+            assert label.clip.is_some()
+        }
+    }
+}
+
+fn paint_order(m: Migrated, seen: SeenAll) -> Vec<u64> {
+    let place: Map<engine.NodeId, u64> = Map.new()
+    for list in engine.display_all(m.project.scene, lay(m.project.scene)) {
+        for i in list.items { place.insert(i.id, place.len()) }
+    }
+    [place.get(m.node(e.frame, e.layer)) ?? 0 for e in seen.layers if e.alpha > 0.0 && e.kind != "group"]
+}
+
+fn issues(m: Migrated) -> Vec<Issue> { [w.issue for w in m.warnings] }
+
+test "the sample projects look the same" {
+    provide { std.sys.SystemFs } {
+        for name in ["night-run", "orders"] {
+            let m = migrate(std.sys.Fs.read_text("product/project/fixtures/${name}.json")?)?
+            let seen = std.json.decode<SeenAll>(std.sys.Fs.read_text("product/project/fixtures/${name}.expected.json")?)?
+            assert m.project.id == name
+            assert m.warnings.is_empty()
+            assert_same(m, seen, 0.0)
+            let order = paint_order(m, seen)
+            for i in 1..order.len() { assert order[i] > order[i - 1] || seen.layers[i].frame != seen.layers[i - 1].frame }
+        }
+    }
+}
+
+test "rows, columns, groups, opacity, comments and notes carry over" {
+    provide { std.sys.SystemFs } {
+        let m = migrate(std.sys.Fs.read_text("product/project/fixtures/stack.json")?)?
+        let seen = std.json.decode<SeenAll>(std.sys.Fs.read_text("product/project/fixtures/stack.expected.json")?)?
+        // The old row gave 73 and 74 px to two filling children. Both now get 73.5.
+        assert_same(m, seen, 0.5)
+        let moved = [w.layer for w in m.warnings if w.issue is .Moved]
+        assert moved == [1, 2, 3]
+        assert issues(m) == [.RestoreWidth, .RestoreWidth, .RestoreWidth, .Preview, .Moved, .Moved, .Moved]
+        let s = m.project.scene
+        let .Some(column) = s.node(m.node(1, 10)) else { assert false; return }
+        assert column.layout == engine.AutoLayout { flow: .Column, gap: 14.0, top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }
+        assert column.height is .Hug
+        let .Some(row) = s.node(m.node(1, 9)) else { assert false; return }
+        assert row.layout.flow is .Row
+        assert s.children(m.node(1, 9)) == [m.node(1, 1), m.node(1, 2), m.node(1, 3)]
+        let .Some(first) = s.node(m.node(1, 1)) else { assert false; return }
+        assert first.width is .Fill
+        let .Some(box) = s.node(m.node(2, 2)) else { assert false; return }
+        assert box.x == 10.0 && box.y == 10.0
+        let .Some(locked) = s.node(m.node(1, 6)) else { assert false; return }
+        assert locked.locked
+        assert m.project.comments == [
+            Comment { id: "c1", frame: m.node(2, 0), node: .Some(m.node(2, 3)), x: 10.0, y: 20.0, text: "放大", done: false },
+            Comment { id: "c2", frame: m.node(1, 0), node: .None, x: 1.0, y: 2.0, text: "整体", done: true },
+        ]
+        assert m.local.notes.len() == 1
+        assert m.local.notes[0].text == "私有"
+        assert m.local.active == m.node(1, 0)
+    }
+}
+
+/// A layer of an old project, with `more` as extra JSON fields.
+fn layer(id: u64, more: str) -> str {
+    "{\"id\":$id,\"kind\":\"rect\",\"x\":10,\"y\":10,\"w\":40,\"h\":40,\"ink\":2$more}"
+}
+
+fn old(layers: Vec<str>) -> str { project_of([board(1, layers)]) }
+
+fn board(id: u64, layers: Vec<str>) -> str {
+    let all = std.text.join(layers, ",")
+    "{\"id\":$id,\"x\":0,\"y\":0,\"board\":{\"paper\":8,\"w\":200,\"h\":200,\"next_id\":99,\"layers\":[$all]}}"
+}
+
+fn project_of(boards: Vec<str>) -> str {
+    let all = std.text.join(boards, ",")
+    "{\"schema\":1,\"project\":\"p\",\"revision\":4,\"start\":1,\"active\":1,\"next_id\":50,\"frames\":[$all],\"notes\":[],\"comments\":[]}"
+}
+
+fn kind(text: str, k: str) -> str { text.replace("\"kind\":\"rect\"", "\"kind\":\"$k\"") }
+
+test "the same layer ID on two boards gives two nodes" {
+    let m = migrate(project_of([board(1, [layer(7, "")]), board(2, [layer(7, ",\"action\":\"navigate\",\"target\":1")])]))?
+    let a = m.node(1, 7)
+    let b = m.node(2, 7)
+    assert a != b
+    assert m.project.scene.contains(a) && m.project.scene.contains(b)
+    assert m.warnings.is_empty()
+    assert m.ids.len() == 4
+}
+
+test "a repeated ID on one board keeps both layers and points to the first" {
+    let m = migrate(old([layer(7, ""), layer(7, "")]))?
+    assert issues(m) == [.DuplicateId]
+    assert m.project.scene.len() == 3
+    assert m.project.scene.children(m.node(1, 0))[0] == m.node(1, 7)
+}
+
+test "a missing parent leaves the layer on its board" {
+    let m = migrate(old([layer(1, ",\"parent\":9"), layer(2, ",\"parent\":1")]))?
+    // Layer 1 isn't a group, so it holds nothing either.
+    assert m.warnings == [
+        Warning { issue: .MissingParent, frame: 1, layer: 1, was: "9" },
+        Warning { issue: .MissingParent, frame: 1, layer: 2, was: "1" },
+    ]
+    assert m.project.scene.parent(m.node(1, 1)) == .Some(m.node(1, 0))
+}
+
+test "a circle of parents is cut and stays invisible" {
+    let m = migrate(old([kind(layer(1, ",\"parent\":2"), "group"), kind(layer(2, ",\"parent\":1"), "group"), layer(3, ",\"parent\":1"), kind(layer(4, ",\"parent\":4"), "group")]))?
+    assert issues(m) == [.ParentCycle, .ParentCycle, .ParentCycle]
+    let s = m.project.scene
+    let l = lay(s)
+    assert s.parent(m.node(1, 3)) == .Some(m.node(1, 1))
+    for i in 1..5u64 { assert l.find(s, m.node(1, i)).is_none() }
+}
+
+test "a broken link stays broken" {
+    let m = migrate(old([layer(1, ",\"action\":\"navigate\",\"target\":9"), layer(2, ",\"action\":\"jump\"")]))?
+    assert issues(m) == [.BrokenLink, .UnknownAction]
+    assert m.warnings[0].was == "9"
+    let .Some(n) = m.project.scene.node(m.node(1, 1)) else { assert false; return }
+    let .Open(to) = n.link else { assert false; return }
+    assert !m.project.scene.contains(to)
+    // Nothing made later may take that ID and mend the link by accident.
+    assert m.project.scene.next_id().value > to.value
+}
+
+test "a color outside the palette wraps as it did" {
+    let m = migrate(old([layer(1, "").replace("\"ink\":2", "\"ink\":18")]))?
+    assert m.warnings == [Warning { issue: .BadColor, frame: 1, layer: 1, was: "ink=18" }]
+    let .Some(n) = m.project.scene.node(m.node(1, 1)) else { assert false; return }
+    assert n.fill == solid(0x354bff)
+}
+
+test "numbers out of range are pulled in and named" {
+    let m = migrate(old([layer(1, ",\"opacity\":300,\"radius\":-4,\"stroke\":2147483647").replace("\"w\":40", "\"w\":-2147483648").replace("\"x\":10", "\"x\":2147483647")]))?
+    assert issues(m) == [.OutOfRange, .OutOfRange, .OutOfRange, .OutOfRange, .OutOfRange]
+    assert m.warnings[0].was == "x=2147483647"
+}
+
+test "a stack that no longer matches its rule keeps its look and loses the rule" {
+    let row = kind(layer(3, ",\"flow\":\"row\",\"gap\":5,\"padding\":0"), "group").replace("\"w\":40", "\"w\":120")
+    let m = migrate(old([layer(1, ",\"parent\":3"), layer(2, ",\"parent\":3").replace("\"x\":10", "\"x\":90"), row.clone()]))?
+    assert issues(m) == [.StackOff]
+    let s = m.project.scene
+    let .Some(p) = lay(s).find(s, m.node(1, 2)) else { assert false; return }
+    assert p.bounds.x == 90.0
+    let .Some(n) = s.node(m.node(1, 3)) else { assert false; return }
+    assert n.layout.flow is .Free
+    assert n.layout.gap == 5.0
+}
+
+test "a hidden child of a row kept its room, so the row turns free" {
+    let row = kind(layer(3, ",\"flow\":\"row\",\"gap\":0,\"padding\":0"), "group").replace("\"w\":40", "\"w\":80")
+    let m = migrate(old([layer(1, ",\"parent\":3,\"hidden\":true"), layer(2, ",\"parent\":3").replace("\"x\":10", "\"x\":50"), row.clone()]))?
+    assert issues(m) == [.StackOff]
+    let s = m.project.scene
+    let .Some(p) = lay(s).find(s, m.node(1, 2)) else { assert false; return }
+    assert p.bounds.x == 50.0
+}
+
+test "a layer drawn between the parts of a group is reported when they overlap" {
+    let group = kind(layer(9, ""), "group")
+    let m = migrate(old([layer(1, ",\"parent\":9"), layer(2, ""), layer(3, ",\"parent\":9"), group.clone()]))?
+    assert m.warnings == [Warning { issue: .PaintOrder, frame: 1, layer: 3, was: "above 2" }]
+    let apart = layer(2, "").replace("\"x\":10", "\"x\":100")
+    assert migrate(old([layer(1, ",\"parent\":9"), apart.clone(), layer(3, ",\"parent\":9"), group.clone()]))?.warnings.is_empty()
+}
+
+test "everything else that is lost has a name" {
+    let m = migrate(old([
+        layer(1, ",\"width_mode\":\"fill\",\"fixed_w\":9,\"target\":3,\"gap\":1,\"flow\":\"row\",\"blend\":\"multiply\""),
+        kind(layer(2, ",\"flow\":\"grid\",\"action\":\"back\""), "group"),
+        kind(layer(3, ",\"image\":\"https://x\",\"preview\":[1]"), "image"),
+    ]).replace("\"start\":1", "\"start\":7").replace("\"active\":1", "\"active\":8,\"theme\":\"dark\""))?
+    let found = issues(m)
+    let all: Vec<Issue> = [.FillIgnored, .RestoreWidth, .Unused, .UnknownField, .UnknownFlow, .GroupLink, .BadImage, .Preview, .MissingStart, .MissingActive]
+    for want in all { assert found.contains(want) }
+    let gone = [w.was.clone() for w in m.warnings if w.issue is .UnknownField]
+    assert gone == ["theme", "blend"]
+}
+
+test "comments on things that are gone keep their place" {
+    let text = old([layer(1, "")]).replace("\"comments\":[]", "\"comments\":[{\"id\":\"a\",\"frame\":1,\"node\":5,\"x\":1,\"y\":2,\"text\":\"t\"},{\"id\":\"b\",\"frame\":6,\"node\":1,\"x\":1,\"y\":2,\"text\":\"t\"}]")
+    let m = migrate(text)?
+    assert issues(m) == [.LostComment, .LostComment]
+    assert m.project.comments.len() == 2
+    assert !m.project.scene.contains(m.project.comments[1].frame)
+}
+
+test "malformed projects are refused" {
+    let good = old([layer(1, "")])
+    let bad: Vec<str> = [
+        "", "{", "null", "[]", "{}", good[0..good.len() - 1].clone(), good.replace("\"schema\":1", "\"schema\":3"),
+        good.replace("\"ink\":2", "\"ink\":-2"), good.replace("\"x\":10", "\"x\":1e99"), good.replace("\"w\":200", "\"w\":99999999999"),
+        good.replace("\"kind\":\"rect\"", "\"kind\":\"star\""), project_of([]), good.replace("\"project\":\"p\"", "\"project\":\"\""),
+        project_of([board(0, [])]), project_of([board(1, []), board(1, [])]),
+    ]
+    for text in bad { assert (try migrate(text)).is_err() }
+    let crowd = old([layer(i + 1, "") for i in 0..257])
+    assert (try migrate(crowd)) is .Err(.TooLarge)
+}
+
+test "damaged text never stops the program" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("product/project/fixtures/stack.json")?
+        for i in 0..150 {
+            let bytes = std.bytes.of_str(text)
+            for k in 0..1 + r.below(3) {
+                let at = r.below(bytes.len())
+                let marks = std.bytes.of_str("0129-,:\"{}[]e.x")
+                bytes[at] = marks[r.below(marks.len())]
+            }
+            let damaged = std.text.from_utf8(bytes) catch { _ => continue }
+            if (try migrate(damaged)) is .Ok(m) {
+                assert Project.decode(m.project.encode())?.encode() == m.project.encode()
+            }
+        }
+    }
+}
+
+test "a project of 100 boards comes over whole" {
+    let text = big()
+    let m = migrate(text)?
+    assert m.warnings.is_empty()
+    // A board, 63 layers and the labels of the 6 buttons.
+    assert m.project.scene.len() == 100 * 70
+    assert m.ids.len() == 100 * 64
+    let saved = m.project.encode()
+    assert Project.decode(saved)?.encode() == saved
+}

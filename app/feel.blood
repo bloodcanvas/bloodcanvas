@@ -1,0 +1,68 @@
+namespace app
+
+// How things feel: one motion for what comes and goes, one label for buttons without words.
+
+/// The smallest thing a hand should have to aim at.
+const HIT:f32 = 28.0
+
+// 160 ms without a bounce. A spring turns round midway, and someone who asked their system
+// for less motion gets the end at once: FastBlood passes that wish on by itself.
+fn quick() -> motion.Spring { motion.Spring { duration:0.16,bounce:0.0 } }
+
+/// What opens over the canvas fades in from a little below and fades out where it stands.
+fn arrives(st:ui.Style) -> ui.Style {
+    ui.Style { fade_enter:true,fade_exit:true,enter_dy:6.0,group_opacity:true,transition:.Curve(quick()),..st }
+}
+
+fn card_look(radius:f32) -> ui.Style {
+    ui.Style { bg:tint(0xffffff),radius,border_w:1.0,border:tint(0xe3e3e3),shadow_blur:12.0,shadow_dy:4.0,shadow_alpha:0.13 }
+}
+
+/// A bar or card that is only there for a while.
+fn arriving(mut v:ui.View<Msg>,radius:f32) -> ui.StyleId { v.style(arrives(card_look(radius))) }
+
+/// The keys that do the same as a button, by the button's name.
+pub fn keys_of(tip:str) -> str {
+    match tip {
+        "图层" => "L"
+        "选择" => "V"
+        "平移" => "H"
+        "文字" => "T"
+        "播放" => "⌥⌘↩"
+        "锁定" => "⇧⌘L"
+        "解锁" => "⇧⌘L"
+        "隐藏" => "⇧⌘H"
+        "显示" => "⇧⌘H"
+        "关闭属性" => "P"
+        "关闭图层" => "L"
+        "删除便签" => "⌫"
+        "添加自动布局" => "⇧A"
+        "发送给助手" => "↩"
+        _ => ""
+    }
+}
+
+enum Side { Above, Below, Left }
+
+// Says what a button without words is for, once the pointer has rested on it. Call it inside the
+// button's stack. The wait is a spring too, so leaving takes it back and nothing has to be kept.
+fn hint(mut v:ui.View<Msg>,t:str,w:f32,h:f32,side:Side) {
+    let me = v.scope_id()
+    let near:f32 = if v.is_hovered(me) { 1.0 } else { 0.0 }
+    let rest = v.spring("rest",near,motion.Token { enter:motion.Spring { duration:0.75,bounce:0.0 },exit:motion.Spring { duration:0.1,bounce:0.0 } })
+    if near == 0.0 || rest < 0.97 { return }
+    let keys = keys_of(t)
+    let room = fast.width(t,11.0)+6.0
+    let more = if keys.is_empty() { 0.0 } else { fast.width(keys,11.0)+12.0 }
+    let wide = room+more+16.0
+    let x = if side is .Left { w-wide } else { (w-wide)*0.5 }
+    let y = if side is .Above { -34.0 } else { h+6.0 }
+    let over = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("hint",ui.Box { w:.Fixed(1.0),h:.Fixed(1.0),pad:offset(x,y),style:over }) { mut v =>
+        let dark = v.style(arrives(ui.Style { bg:tint(0x1e1e1e),radius:6.0,blocks_input:false }))
+        v.row("words",ui.Box { w:.Fixed(wide),h:.Fixed(26.0),align:.Center,gap:6.0,pad:ui.Insets.xy(8.0,0.0),style:dark }) { mut v =>
+            words(mut v,"text",t,11.0,ui.FACE_REGULAR,0xffffff)
+            if more > 0.0 { words(mut v,"keys",keys,11.0,ui.FACE_REGULAR,0xb8b8b8) }
+        }
+    }
+}

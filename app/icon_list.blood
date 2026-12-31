@@ -1,0 +1,228 @@
+namespace app
+
+// The list of icons to choose from, and what people call each one.
+
+// The name in glyph.blood, the word shown for it, then other words it is found by.
+const ICON_WORDS:[str;148] = [
+    "house 首页 主页 房子 home",
+    "search 搜索 查找 放大镜",
+    "menu 菜单",
+    "x 关闭 叉 close",
+    "check 勾选 对勾 完成 tick",
+    "plus 加号 添加 新增 add",
+    "minus 减号 减少",
+    "chevron-left 向左 上一个 previous",
+    "chevron-right 向右 下一个 next",
+    "chevron-up 向上 收起",
+    "chevron-down 向下 展开",
+    "arrow-left 左箭头 返回 back",
+    "arrow-right 右箭头 前进 forward",
+    "arrow-up 上箭头",
+    "arrow-down 下箭头",
+    "arrow-up-right 右上箭头 跳转",
+    "ellipsis 更多 省略号 more",
+    "settings 设置 齿轮 gear cog",
+    "user 用户 个人 我的 头像 profile account person",
+    "users 多个用户 团队 成员 team people",
+    "user-plus 添加用户 邀请 关注",
+    "bell 铃铛 通知 提醒 notification",
+    "heart 爱心 喜欢 收藏 like",
+    "star 星星 收藏 评分",
+    "bookmark 书签 收藏",
+    "share-2 分享 share",
+    "send 发送 纸飞机",
+    "message-circle 消息 聊天 评论 chat comment",
+    "mail 邮件 信封 email",
+    "phone 电话 拨打",
+    "video 视频 录像",
+    "camera 相机 拍照",
+    "image 图片 照片 相册 photo picture",
+    "mic 麦克风 语音 录音",
+    "play 播放",
+    "pause 暂停",
+    "skip-back 上一首",
+    "skip-forward 下一首",
+    "volume-2 音量 声音 喇叭",
+    "music 音乐 音符",
+    "headphones 耳机 客服",
+    "shopping-cart 购物车 cart",
+    "shopping-bag 购物袋 包",
+    "credit-card 银行卡 信用卡 支付 pay",
+    "wallet 钱包 余额 money",
+    "tag 标签 价格",
+    "gift 礼物 礼品",
+    "ticket 票券 优惠券 门票 coupon",
+    "receipt 收据 账单 订单 小票 order",
+    "package 包裹 快递 商品",
+    "truck 卡车 配送 物流 delivery",
+    "store 商店 店铺 shop",
+    "percent 百分比 折扣",
+    "map-pin 位置 地点 定位 location",
+    "map 地图",
+    "navigation 导航 方向",
+    "compass 指南针 发现 探索",
+    "globe 地球 网站 语言 world web",
+    "calendar 日历 日期 date",
+    "clock 时钟 时间 time",
+    "timer 计时器 闹钟 alarm",
+    "history 历史 最近",
+    "refresh-cw 刷新 同步 重试 sync",
+    "download 下载",
+    "upload 上传",
+    "cloud 云 多云",
+    "link 链接",
+    "external-link 外部链接 打开",
+    "copy 复制 拷贝",
+    "trash-2 垃圾桶 删除 delete",
+    "pencil 铅笔 编辑 修改 edit",
+    "save 保存 磁盘",
+    "file-text 文件 文档 document",
+    "folder 文件夹 目录",
+    "paperclip 回形针 附件 attachment",
+    "clipboard-list 剪贴板 清单 任务",
+    "list 列表",
+    "layout-grid 网格 分类 宫格 应用",
+    "sliders-horizontal 滑块 调节 筛选",
+    "funnel 漏斗 筛选 过滤 filter",
+    "arrow-up-down 排序 上下箭头 sort",
+    "eye 眼睛 查看 显示",
+    "eye-off 隐藏 闭眼 hide",
+    "lock 锁定 锁 密码",
+    "lock-open 解锁 开锁 unlock",
+    "shield-check 盾牌 安全 保障",
+    "key 钥匙 密钥",
+    "log-in 登录 login",
+    "log-out 退出 登出 logout",
+    "circle-check 成功 圆形对勾 完成 success",
+    "circle-x 失败 圆形叉 错误 error",
+    "circle-alert 注意 圆形感叹号",
+    "triangle-alert 警告 三角感叹号 warning",
+    "info 信息 说明",
+    "circle-question-mark 问号 帮助 help",
+    "sun 太阳 晴天 浅色 weather",
+    "moon 月亮 夜间 深色",
+    "thermometer 温度计 温度",
+    "droplet 水滴 喝水 water",
+    "wind 风 刮风",
+    "zap 闪电 快速 能量",
+    "flame 火焰 热门 卡路里 fire",
+    "leaf 叶子 环保 植物",
+    "trophy 奖杯 排行 冠军",
+    "award 奖章 荣誉 勋章",
+    "target 目标 靶心",
+    "activity 心跳 活动 脉搏",
+    "trending-up 上升 增长 趋势",
+    "trending-down 下降 下跌",
+    "chart-column 柱状图 统计 chart",
+    "chart-line 折线图 走势",
+    "chart-pie 饼图 占比",
+    "dumbbell 哑铃 健身 gym",
+    "footprints 脚印 跑步 步数 run",
+    "bike 自行车 骑行",
+    "car 汽车 打车",
+    "plane 飞机 航班 旅行",
+    "train-front 火车 地铁 高铁",
+    "bus 公交 巴士",
+    "building-2 大楼 公司 酒店 hotel",
+    "bed 床 睡眠 住宿",
+    "utensils 餐具 美食 餐厅 food restaurant",
+    "coffee 咖啡 饮品",
+    "book-open 书本 阅读 book",
+    "graduation-cap 学士帽 教育 课程",
+    "briefcase 公文包 工作 商务",
+    "smartphone 手机",
+    "laptop 笔记本 电脑",
+    "monitor 显示器 桌面",
+    "wifi 无线网络 信号",
+    "battery-full 电池 电量",
+    "qr-code 二维码",
+    "scan-line 扫一扫 扫描 scan",
+    "sparkles 闪光 智能 魔法 ai",
+    "bot 机器人 助手",
+    "database 数据库",
+    "server 服务器",
+    "code 代码",
+    "terminal 终端 命令行",
+    "stethoscope 听诊器 医生 看病",
+    "pill 药丸 药品 吃药",
+    "smile 笑脸 表情",
+    "thumbs-up 点赞 赞",
+    "baby 婴儿 宝宝",
+    "paw-print 爪印 宠物 pet",
+    "palette 调色板 主题 颜色",
+    "crown 皇冠 会员 vip",
+    "flag 旗帜 举报 标记",
+]
+
+fn icon_words(name:str) -> str {
+    for w in ICON_WORDS { if w.starts_with("$name ") { return w } }
+    name.clone()
+}
+
+/// What an icon shows, in Chinese.
+pub fn icon_title(name:str) -> str {
+    let all = icon_words(name).split(" ")
+    all[std.num.min(1,all.len()-1)].clone()
+}
+
+/// The icons with a word that begins or contains what was typed. All of them when nothing was.
+pub fn icons_like(typed:str) -> Vec<str> {
+    let q = typed.trim().lower()
+    let out:Vec<str> = []
+    for w in ICON_WORDS { if w.contains(q) { out.push(w.split(" ")[0].clone()) } }
+    out
+}
+
+// The icon there is now. A press opens the list.
+fn icon_choice(mut v:ui.View<Msg>,name:str) {
+    let soft = v.style(ui.Style { bg:tint(SOFT),radius:5.0,border_w:1.0,border:tint(SOFT),hover_border:tint(LINES) })
+    let there = !icon_shape(name).is_empty()
+    v.row("pick",ui.Box { h:.Fixed(32.0),align:.Center,gap:8.0,pad:ui.Insets { left:7.0,top:0.0,right:5.0,bottom:0.0 },style:soft }) { mut v =>
+        v.on_click(.Ui(.Menu("icons",0.0,300.0)))
+        if there { v.stack("now",ui.Box { w:.Fixed(18.0),h:.Fixed(18.0) }) { mut v => icon_draw(mut v,name,ui.Rect.new(0.0,0.0,18.0,18.0),0,1.0) } }
+        words_fill(mut v,"name",if there { icon_title(name) } else if name.is_empty() { "添加图标" } else { name.clone() },11.0,ui.FACE_REGULAR,INK)
+        icon(mut v,"more","down",16.0,MUTED)
+    }
+    v.describe_label("选择图标")
+}
+
+const ICON_COLUMNS:u64 = 8
+
+fn icon_menu(mut v:ui.View<Msg>,s:State) {
+    let names = icons_like(s.shell.it.query)
+    let now = if s.pick < s.doc.layers.len() { s.doc.layers[s.pick].icon.clone() } else { "" }
+    behind(mut v)
+    let wide = 24.0+36.0*ICON_COLUMNS.to_f32()
+    let tall = std.num.min(380.0f32,v.height()-16.0)
+    let x = std.num.max(8.0f32,v.width()-pane_width(s,v.width())-wide-8.0)
+    let y = std.num.clamp(s.shell.it.my-100.0,8.0,std.num.max(8.0f32,v.height()-tall-8.0))
+    let top = v.style(ui.Style { overlay:true,blocks_input:false })
+    v.stack("menu",ui.Box { h:.Fill,pad:offset(x,y),style:top }) { mut v =>
+        let card = floating(mut v,12.0)
+        v.col("icons",ui.Box { w:.Fixed(wide),h:.Fixed(tall),style:card }) { mut v =>
+            v.key(.Escape,ui.Mods {},Msg.Ui(.CloseMenu))
+            let st = v.style(ui.Style { bg:tint(0xffffff),hover_bg:tint(0xffffff),pressed_bg:tint(0xffffff),radius:12.0,font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(if s.shell.it.query.is_empty() { 0x8c8c8c } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(14.0,10.0) })
+            v.field("query","搜索图标，如「购物车」",s.shell.it.query,ui.FieldSpec { h:.Fixed(38.0),style:st }) { move t => Msg.Ui(.Query(move t)) }
+            has_keys(mut v)
+            if !s.shell.it.query.trim().is_empty() && !names.is_empty() { v.on_key(.Enter,ui.Mods {},Msg.Ui(.Icon(names[0].clone()))) }
+            rule(mut v,"line")
+            if names.is_empty() { v.col("none",ui.Box { pad:ui.Insets.all(14.0) }) { mut v => words(mut v,"text","没有这样的图标",11.0,ui.FACE_REGULAR,MUTED) }; return }
+            v.scroll("all",ui.Box { h:.Fill,pad:ui.Insets.all(8.0) }) { mut v =>
+                for r in 0..(names.len()+ICON_COLUMNS-1)/ICON_COLUMNS {
+                    v.row_ix(r,ui.Box { h:.Fixed(36.0) }) { mut v =>
+                        for i in r*ICON_COLUMNS..std.num.min(names.len(),(r+1)*ICON_COLUMNS) {
+                            let name = names[i].clone()
+                            let on = name == now
+                            let box = v.style(ui.Style { radius:6.0,bg:if on { tint(SELECTED) } else { .None },hover_bg:tint(if on { SELECTED } else { SOFT }) })
+                            v.stack(name,ui.Box { w:.Fixed(36.0),h:.Fixed(36.0),style:box }) { mut v =>
+                                v.on_click(Msg.Ui(.Icon(name.clone())))
+                                icon_draw(mut v,name,ui.Rect.new(8.0,8.0,20.0,20.0),0,1.0)
+                            }
+                            v.describe_label(icon_title(name))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

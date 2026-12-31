@@ -1,0 +1,141 @@
+namespace app.tests
+
+// Two boards side by side at half size, 40 points of ground between them. The first is open.
+fn two_boards(move layers:Vec<app.Layer>,move there:Vec<app.Layer>) -> Rig {
+    let r = rig(move layers)
+    let other = app.Board { paper:1,name:"Second",layers:move there }
+    app.identify(mut other)
+    r.p.s.others = [app.Frame { id:2,x:520,y:0,board:move other }]
+    r.p.s.next_id = 3
+    r.p.s.snap = false
+    r.p.s.cx = 500.0
+    r.p.s.zoom = 50
+    r.p.w.invalidate()
+    present(mut r.p)
+    r
+}
+
+// A point of the whole canvas on the screen, whichever board is open.
+fn at_world(r:Rig,x:f32,y:f32) -> (f32,f32) { on_screen(r,x-r.p.s.bx.to_f32(),y-r.p.s.by.to_f32()) }
+
+fn board_with(r:Rig,id:u64) -> app.Board {
+    if r.p.s.active == id { return r.p.s.doc.clone() }
+    for f in r.p.s.others { if f.id == id { return f.board.clone() } }
+    app.Board { paper:0,layers:[] }
+}
+
+test "a layer dragged onto another board belongs to it, and one undo brings it back" {
+    let mine = boxed(100,100,80,60)
+    mine.text = "Mine"
+    let r = two_boards([boxed(300,300,40,40),mine.clone()],[boxed(10,500,40,40)])
+    pull(mut r,at_world(r,140.0,130.0),at_world(r,760.0,230.0),0)
+    assert r.p.s.active == 2 && r.p.s.gesture.it.is_empty()
+    assert board_with(r,1).layers.len() == 1 && board_with(r,2).layers.len() == 2
+    // It moved by 620 and 100, and the second board begins at 520.
+    assert r.p.s.pick == 1 && app.count(r.p.s) == 1 && is_at(r,1,200,200,80,60) && r.p.s.doc.layers[1].text == "Mine"
+    assert app.valid(board_with(r,1)) && app.valid(board_with(r,2)) && r.p.s.past.it.len() == 1
+    tell(mut r.p,.Undo)
+    assert r.p.s.active == 1 && is_at(r,1,100,100,80,60) && board_with(r,2).layers.len() == 1
+    tell(mut r.p,.Redo)
+    assert r.p.s.active == 2 && board_with(r,1).layers.len() == 1 && is_at(r,1,200,200,80,60)
+}
+
+test "the layer is on the other board while it is dragged, comes back with the pointer, and Escape leaves nothing behind" {
+    let r = two_boards([boxed(100,100,80,60)],[boxed(10,500,40,40)])
+    down(mut r,at_world(r,140.0,130.0),0)
+    move_to(mut r,at_world(r,760.0,130.0),0)
+    assert r.p.s.active == 2 && r.p.s.doc.layers.len() == 2 && board_with(r,1).layers.is_empty()
+    // Between the boards it stays on the last one.
+    move_to(mut r,at_world(r,500.0,130.0),0)
+    assert r.p.s.active == 2 && is_at(r,1,0,100,80,60)
+    move_to(mut r,at_world(r,240.0,130.0),0)
+    assert r.p.s.active == 1 && is_at(r,0,200,100,80,60) && board_with(r,2).layers.len() == 1
+    move_to(mut r,at_world(r,760.0,130.0),0)
+    key(mut r,ui.engine.HOST_KEY_ESCAPE,0)
+    assert r.p.s.active == 1 && is_at(r,0,100,100,80,60) && board_with(r,2).layers.len() == 1
+    assert r.p.s.bx == 0 && r.p.s.past.it.is_empty() && r.p.s.gesture.it.is_empty()
+}
+
+test "a group goes with its children and new ids, and what is there already keeps its own" {
+    let g = app.shape("group",100,100,100,100,0)
+    g.id = 1
+    let a = boxed(100,100,40,40)
+    a.id = 2
+    a.parent = 1
+    let r = two_boards([g.clone(),a.clone()],[boxed(10,500,40,40),boxed(60,500,40,40)])
+    pull(mut r,at_world(r,120.0,120.0),at_world(r,720.0,220.0),0)
+    let d = board_with(r,2)
+    assert r.p.s.active == 2 && d.layers.len() == 4 && app.valid(d) && board_with(r,1).layers.is_empty()
+    assert d.layers[0].id == 1 && d.layers[1].id == 2 && d.layers[3].parent == d.layers[2].id
+    assert is_at(r,2,180,200,100,100) && is_at(r,3,180,200,40,40) && r.p.s.pick == 2 && app.count(r.p.s) == 1
+}
+
+test "option leaves the original and puts the copy on the other board" {
+    let r = two_boards([boxed(100,100,80,60)],[])
+    pull(mut r,at_world(r,140.0,130.0),at_world(r,760.0,130.0),OPT)
+    assert board_with(r,1).layers.len() == 1 && board_with(r,2).layers.len() == 1 && r.p.s.active == 2
+    assert is_at(r,0,200,100,80,60) && r.p.s.past.it.len() == 1
+    tell(mut r.p,.Undo)
+    assert r.p.s.active == 1 && r.p.s.doc.layers.len() == 1 && board_with(r,2).layers.is_empty()
+}
+
+test "a layer that is larger than the other board stays, and so does one for a full board" {
+    let r = two_boards([boxed(0,100,300,60)],[])
+    r.p.s.others[0].board.w = 200
+    pull(mut r,at_world(r,150.0,130.0),at_world(r,620.0,130.0),0)
+    assert r.p.s.active == 1 && r.p.s.doc.layers.len() == 1 && r.p.s.others[0].board.layers.is_empty() && !r.p.s.note.it.is_empty()
+    let many:Vec<app.Layer> = []
+    for i in 0..256 { many.push(boxed((i%20).to_i32()*20,(i/20).to_i32()*20,10,10)) }
+    let q = two_boards([boxed(100,100,80,60)],move many)
+    pull(mut q,at_world(q,140.0,130.0),at_world(q,760.0,130.0),0)
+    assert q.p.s.active == 1 && q.p.s.doc.layers.len() == 1 && q.p.s.others[0].board.layers.len() == 256
+}
+
+test "the rest of a stack closes the gap a layer leaves" {
+    let g = app.shape("group",100,100,60,140,0)
+    g.id = 1
+    g.flow = "column"
+    g.gap = 10
+    g.padding = 10
+    let all:Vec<app.Layer> = [g.clone()]
+    for k in 0..2 {
+        let a = boxed(110,110+k.to_i32()*60,40,50)
+        a.id = 2+k
+        a.parent = 1
+        all.push(move a)
+    }
+    let r = two_boards(move all,[])
+    tell(mut r.p,.Select(1))
+    pull(mut r,at_world(r,130.0,130.0),at_world(r,730.0,130.0),CMD)
+    let d = board_with(r,1)
+    assert r.p.s.active == 2 && d.layers.len() == 2 && d.layers[1].y == 110 && d.layers[0].h == 70 && app.valid(d)
+}
+
+test "the history says that a layer went to the other board" {
+    let mine = boxed(100,100,80,60)
+    mine.text = "Mine"
+    let r = two_boards([mine.clone()],[])
+    r.p.s.doc.name = "First"
+    let before = app.project_data(r.p.s)
+    pull(mut r,at_world(r,140.0,130.0),at_world(r,760.0,130.0),0)
+    let after = app.project_data(r.p.s)
+    let ops = app.compare_projects(before,after)
+    assert app.tell(ops,after) == "把矩形「Mine」从「First」移到「Second」"
+}
+
+test "option pressed or let go over the other board leaves or takes the original" {
+    let r = two_boards([boxed(100,100,80,60)],[])
+    let a = at_world(r,140.0,130.0)
+    let b = at_world(r,760.0,130.0)
+    down(mut r,a,0)
+    move_to(mut r,b,0)
+    assert board_with(r,1).layers.is_empty() && board_with(r,2).layers.len() == 1
+    host(mut r,ui.engine.EV_MODS,OPT,0,0)
+    assert board_with(r,1).layers.len() == 1 && board_with(r,2).layers.len() == 1 && is_at(r,0,200,100,80,60)
+    host(mut r,ui.engine.EV_MODS,0,0,0)
+    assert board_with(r,1).layers.is_empty() && board_with(r,2).layers.len() == 1
+    up(mut r,b,0)
+    assert r.p.s.active == 2 && is_at(r,0,200,100,80,60) && r.p.s.past.it.len() == 1
+    tell(mut r.p,.Undo)
+    assert r.p.s.active == 1 && is_at(r,0,100,100,80,60) && board_with(r,2).layers.is_empty()
+}

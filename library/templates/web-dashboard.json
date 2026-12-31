@@ -1,0 +1,622 @@
+{
+  "id": "web-dashboard", "title": "网页看板：面包房今天", "when": "店长每小时看一次，先知道该做什么，再看原因。", "character": "麦色和焦糖橙，大标题直接说结论；左边是事实，右边是现在要做的事。",
+  "palette": [
+    "#2E2017",
+    "#FFFFFF",
+    "#FDF9F2",
+    "#F5ECDF",
+    "#EDE2D3",
+    "#6C5B50",
+    "#D9CBB9",
+    "#B55812",
+    "#F3DFC3",
+    "#DDE8CC",
+    "#55703C"
+  ],
+  "submit": {
+    "intent": "面包房当日经营看板，三屏",
+    "screens": [
+      {
+        "name": "今天", "background": "#FDF9F2", "width": 1440, "height": "hug", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "gap": 48, "padding": [16, 64], "width": "fill", "height": 76,
+            "children": [
+              {
+                "type": "row", "gap": 12,
+                "children": [
+                  {"type": "icon", "icon": "store", "size": 24, "color": "#B55812"},
+                  {"type": "text", "text": "麦仓面包房", "size": 20, "color": "#2E2017"}
+                ]
+              },
+              {
+                "type": "row", "gap": 8,
+                "children": [
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "今天", "size": 16, "color": "#2E2017"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#B55812", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "单品", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "备料", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "门店", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  }
+                ]
+              },
+              {"type": "spacer"},
+              {"type": "text", "text": "3 月 12 日 周四，15 点更新", "size": 14, "color": "#6C5B50"}
+            ]
+          },
+          {"type": "line", "fill": "#D9CBB9"},
+          {
+            "type": "column", "gap": 24, "padding": [48, 64, 32, 64],
+            "children": [
+              {"type": "text", "text": "卖出 412 件，比上周四同时段少 38 件。", "size": 40, "color": "#2E2017"},
+              {"type": "text", "text": "少在 9 点和 12 点两个高峰。牛角包要在晚高峰前补上。", "size": 16, "color": "#6C5B50"}
+            ]
+          },
+          {
+            "type": "row", "gap": 48, "padding": [0, 64, 32, 64], "width": "fill", "align": "stretch",
+            "children": [
+              {
+                "type": "column", "gap": 24, "width": 824,
+                "children": [
+                  {
+                    "type": "row", "gap": 24, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "每小时卖出（件）", "size": 16, "color": "#2E2017"},
+                      {"type": "spacer"},
+                      {
+                        "type": "row", "gap": 8,
+                        "children": [
+                          {"type": "rect", "width": 12, "height": 12, "fill": "#B55812"},
+                          {"type": "text", "text": "今天", "size": 14, "color": "#6C5B50"}
+                        ]
+                      },
+                      {
+                        "type": "row", "gap": 8,
+                        "children": [
+                          {"type": "rect", "width": 12, "height": 12, "fill": "#D9CBB9"},
+                          {"type": "text", "text": "上周四", "size": 14, "color": "#6C5B50"}
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "frame", "direction": "free", "width": 824, "height": 264,
+                    "children": [
+                      {"type": "rect", "x": 36, "y": 236, "width": 788, "height": 1, "fill": "#2E2017"},
+                      {"type": "text", "text": "0", "size": 13, "color": "#6C5B50", "x": 0, "y": 230, "width": 28},
+                      {"type": "rect", "x": 36, "y": 161, "width": 788, "height": 1, "fill": "#EDE2D3"},
+                      {"type": "text", "text": "25", "size": 13, "color": "#6C5B50", "x": 0, "y": 155, "width": 28},
+                      {"type": "rect", "x": 36, "y": 86, "width": 788, "height": 1, "fill": "#EDE2D3"},
+                      {"type": "text", "text": "50", "size": 13, "color": "#6C5B50", "x": 0, "y": 80, "width": 28},
+                      {"type": "rect", "x": 36, "y": 11, "width": 788, "height": 1, "fill": "#EDE2D3"},
+                      {"type": "text", "text": "75", "size": 13, "color": "#6C5B50", "x": 0, "y": 5, "width": 28},
+                      {"type": "rect", "x": 52, "y": 128, "width": 28, "height": 108, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 82, "y": 122, "width": 28, "height": 114, "fill": "#B55812"},
+                      {"type": "text", "text": "7:00", "size": 13, "color": "#6C5B50", "x": 62, "y": 248, "width": 44},
+                      {"type": "rect", "x": 150, "y": 56, "width": 28, "height": 180, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 180, "y": 44, "width": 28, "height": 192, "fill": "#B55812"},
+                      {"type": "text", "text": "8:00", "size": 13, "color": "#6C5B50", "x": 160, "y": 248, "width": 44},
+                      {"type": "rect", "x": 248, "y": 2, "width": 28, "height": 234, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 278, "y": 23, "width": 28, "height": 213, "fill": "#B55812"},
+                      {"type": "text", "text": "9:00", "size": 13, "color": "#6C5B50", "x": 258, "y": 248, "width": 44},
+                      {"type": "rect", "x": 346, "y": 62, "width": 28, "height": 174, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 376, "y": 80, "width": 28, "height": 156, "fill": "#B55812"},
+                      {"type": "text", "text": "10:00", "size": 13, "color": "#6C5B50", "x": 356, "y": 248, "width": 44},
+                      {"type": "rect", "x": 444, "y": 71, "width": 28, "height": 165, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 474, "y": 95, "width": 28, "height": 141, "fill": "#B55812"},
+                      {"type": "text", "text": "11:00", "size": 13, "color": "#6C5B50", "x": 454, "y": 248, "width": 44},
+                      {"type": "rect", "x": 542, "y": 29, "width": 28, "height": 207, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 572, "y": 62, "width": 28, "height": 174, "fill": "#B55812"},
+                      {"type": "text", "text": "12:00", "size": 13, "color": "#6C5B50", "x": 552, "y": 248, "width": 44},
+                      {"type": "rect", "x": 640, "y": 74, "width": 28, "height": 162, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 670, "y": 89, "width": 28, "height": 147, "fill": "#B55812"},
+                      {"type": "text", "text": "13:00", "size": 13, "color": "#6C5B50", "x": 650, "y": 248, "width": 44},
+                      {"type": "rect", "x": 738, "y": 116, "width": 28, "height": 120, "fill": "#D9CBB9"},
+                      {"type": "rect", "x": 768, "y": 137, "width": 28, "height": 99, "fill": "#B55812"},
+                      {"type": "text", "text": "14:00", "size": 13, "color": "#6C5B50", "x": 748, "y": 248, "width": 44}
+                    ]
+                  }
+                ]
+              },
+              {"type": "line", "fill": "#D9CBB9", "width": 1},
+              {
+                "type": "column", "gap": 24, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "现在要做", "size": 14, "color": "#6C5B50"},
+                  {
+                    "type": "column", "gap": 16, "width": "fill", "align": "start",
+                    "children": [
+                      {"type": "text", "text": "补烤牛角包 24 个", "size": 20, "color": "#2E2017"},
+                      {"type": "text", "text": "还剩 6 个，约 15:40 卖完。面团还够 40 个。", "size": 14, "color": "#6C5B50", "line_height": 1.5},
+                      {
+                        "type": "button", "text": "安排补烤", "width": 168, "height": 44, "fill": "#B55812", "color": "#FFFFFF",
+                        "radius": 10, "link": "牛角包", "icon": "timer"
+                      }
+                    ]
+                  },
+                  {"type": "line", "fill": "#D9CBB9"},
+                  {
+                    "type": "column", "gap": 16, "width": "fill", "align": "start",
+                    "children": [
+                      {"type": "text", "text": "红豆包傍晚打八折", "size": 20, "color": "#2E2017"},
+                      {"type": "text", "text": "按现在的速度，打烊时会剩 9 个。", "size": 14, "color": "#6C5B50", "line_height": 1.5},
+                      {
+                        "type": "button", "text": "设置折扣", "width": 168, "height": 44, "fill": "#F5ECDF", "color": "#2E2017",
+                        "radius": 10, "icon": "percent"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column", "padding": [0, 64, 48, 64], "gap": 0,
+            "children": [
+              {
+                "type": "row", "gap": 32, "height": 40, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "单品", "size": 13, "color": "#6C5B50", "width": "fill"},
+                  {"type": "text", "text": "已出炉", "size": 13, "color": "#6C5B50", "width": 96, "align": "right"},
+                  {"type": "text", "text": "已卖出", "size": 13, "color": "#6C5B50", "width": 96, "align": "right"},
+                  {"type": "text", "text": "还剩", "size": 13, "color": "#6C5B50", "width": 96, "align": "right"},
+                  {"type": "text", "text": "卖出进度", "size": 13, "color": "#6C5B50", "width": 320},
+                  {"type": "text", "text": "预计", "size": 13, "color": "#6C5B50", "width": 152, "align": "right"}
+                ]
+              },
+              {"type": "line", "fill": "#D9CBB9"},
+              {
+                "type": "row", "gap": 32, "height": 56, "width": "fill", "link": "牛角包",
+                "children": [
+                  {"type": "text", "text": "牛角包", "size": 16, "width": "fill", "color": "#2E2017"},
+                  {"type": "text", "text": "96", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "90", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "6", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {
+                    "type": "frame", "direction": "free", "width": 320, "height": 16,
+                    "children": [
+                      {"type": "rect", "x": 0, "y": 0, "width": 304, "height": 16, "fill": "#EDE2D3"},
+                      {"type": "rect", "x": 0, "y": 0, "width": 285, "height": 16, "fill": "#B55812"}
+                    ]
+                  },
+                  {"type": "text", "text": "15:40 前后卖完", "size": 14, "width": 152, "align": "right", "color": "#2E2017"}
+                ]
+              },
+              {"type": "line", "fill": "#D9CBB9"},
+              {
+                "type": "row", "gap": 32, "height": 56, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "全麦吐司", "size": 16, "width": "fill", "color": "#2E2017"},
+                  {"type": "text", "text": "60", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "41", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "19", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {
+                    "type": "frame", "direction": "free", "width": 320, "height": 16,
+                    "children": [
+                      {"type": "rect", "x": 0, "y": 0, "width": 304, "height": 16, "fill": "#EDE2D3"},
+                      {"type": "rect", "x": 0, "y": 0, "width": 208, "height": 16, "fill": "#2E2017"}
+                    ]
+                  },
+                  {"type": "text", "text": "18:30 前后卖完", "size": 14, "width": 152, "align": "right", "color": "#2E2017"}
+                ]
+              },
+              {"type": "line", "fill": "#D9CBB9"},
+              {
+                "type": "row", "gap": 32, "height": 56, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "海盐卷", "size": 16, "width": "fill", "color": "#2E2017"},
+                  {"type": "text", "text": "120", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "98", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "22", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {
+                    "type": "frame", "direction": "free", "width": 320, "height": 16,
+                    "children": [
+                      {"type": "rect", "x": 0, "y": 0, "width": 304, "height": 16, "fill": "#EDE2D3"},
+                      {"type": "rect", "x": 0, "y": 0, "width": 248, "height": 16, "fill": "#2E2017"}
+                    ]
+                  },
+                  {"type": "text", "text": "16:50 前后卖完", "size": 14, "width": 152, "align": "right", "color": "#2E2017"}
+                ]
+              },
+              {"type": "line", "fill": "#D9CBB9"},
+              {
+                "type": "row", "gap": 32, "height": 56, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "红豆包", "size": 16, "width": "fill", "color": "#2E2017"},
+                  {"type": "text", "text": "80", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "52", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "28", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {
+                    "type": "frame", "direction": "free", "width": 320, "height": 16,
+                    "children": [
+                      {"type": "rect", "x": 0, "y": 0, "width": 304, "height": 16, "fill": "#EDE2D3"},
+                      {"type": "rect", "x": 0, "y": 0, "width": 198, "height": 16, "fill": "#2E2017"}
+                    ]
+                  },
+                  {"type": "text", "text": "打烊时约剩 9 个", "size": 14, "width": 152, "align": "right", "color": "#2E2017"}
+                ]
+              },
+              {"type": "line", "fill": "#D9CBB9"},
+              {
+                "type": "row", "gap": 32, "height": 56, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "法棍", "size": 16, "width": "fill", "color": "#2E2017"},
+                  {"type": "text", "text": "50", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "31", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {"type": "text", "text": "19", "size": 16, "width": 96, "align": "right", "color": "#2E2017"},
+                  {
+                    "type": "frame", "direction": "free", "width": 320, "height": 16,
+                    "children": [
+                      {"type": "rect", "x": 0, "y": 0, "width": 304, "height": 16, "fill": "#EDE2D3"},
+                      {"type": "rect", "x": 0, "y": 0, "width": 188, "height": 16, "fill": "#2E2017"}
+                    ]
+                  },
+                  {"type": "text", "text": "打烊时约剩 4 根", "size": 14, "width": 152, "align": "right", "color": "#2E2017"}
+                ]
+              },
+              {"type": "line", "fill": "#D9CBB9"},
+              {"type": "spacer", "height": 16},
+              {"type": "text", "text": "另外 7 种单品库存正常，今天不用处理。", "size": 14, "color": "#6C5B50"}
+            ]
+          }
+        ]
+      },
+      {
+        "name": "牛角包", "background": "#FDF9F2", "width": 1440, "height": 720, "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "gap": 48, "padding": [16, 64], "width": "fill", "height": 76,
+            "children": [
+              {
+                "type": "row", "gap": 12,
+                "children": [
+                  {"type": "icon", "icon": "store", "size": 24, "color": "#B55812"},
+                  {"type": "text", "text": "麦仓面包房", "size": 20, "color": "#2E2017"}
+                ]
+              },
+              {
+                "type": "row", "gap": 8,
+                "children": [
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "link": "今天",
+                    "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "今天", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "单品", "size": 16, "color": "#2E2017"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#B55812", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "备料", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "门店", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  }
+                ]
+              },
+              {"type": "spacer"},
+              {"type": "text", "text": "3 月 12 日 周四，15 点更新", "size": 14, "color": "#6C5B50"}
+            ]
+          },
+          {"type": "line", "fill": "#D9CBB9"},
+          {
+            "type": "row", "gap": 64, "padding": [48, 64], "width": "fill", "align": "start",
+            "children": [
+              {
+                "type": "column", "gap": 24, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "牛角包", "size": 40, "color": "#2E2017"},
+                  {"type": "text", "text": "还剩 6 个，按现在的速度 15:40 卖完。", "size": 20, "color": "#2E2017"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "每小时结束时的库存（个）", "size": 14, "color": "#6C5B50"},
+                  {
+                    "type": "frame", "direction": "free", "width": 740, "height": 252,
+                    "children": [
+                      {"type": "rect", "x": 36, "y": 220, "width": 700, "height": 1, "fill": "#2E2017"},
+                      {"type": "text", "text": "0", "size": 13, "color": "#6C5B50", "x": 0, "y": 214, "width": 28},
+                      {"type": "rect", "x": 36, "y": 120, "width": 700, "height": 1, "fill": "#D9CBB9"},
+                      {"type": "text", "text": "25", "size": 13, "color": "#6C5B50", "x": 0, "y": 114, "width": 28},
+                      {"type": "rect", "x": 36, "y": 20, "width": 700, "height": 1, "fill": "#D9CBB9"},
+                      {"type": "text", "text": "50", "size": 13, "color": "#6C5B50", "x": 0, "y": 14, "width": 28},
+                      {"type": "rect", "x": 36, "y": 64, "width": 78, "height": 156, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "39", "size": 14, "x": 64, "y": 42, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "7:00", "size": 13, "color": "#6C5B50", "x": 56, "y": 232, "width": 44},
+                      {"type": "rect", "x": 114, "y": 124, "width": 78, "height": 96, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "24", "size": 14, "x": 142, "y": 102, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "8:00", "size": 13, "color": "#6C5B50", "x": 134, "y": 232, "width": 44},
+                      {"type": "rect", "x": 192, "y": 192, "width": 78, "height": 28, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "7", "size": 14, "x": 220, "y": 170, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "9:00", "size": 13, "color": "#6C5B50", "x": 212, "y": 232, "width": 44},
+                      {"type": "rect", "x": 270, "y": 48, "width": 78, "height": 172, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "43", "size": 14, "x": 298, "y": 26, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "10:00", "size": 13, "color": "#6C5B50", "x": 290, "y": 232, "width": 44},
+                      {"type": "rect", "x": 348, "y": 88, "width": 78, "height": 132, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "33", "size": 14, "x": 376, "y": 66, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "11:00", "size": 13, "color": "#6C5B50", "x": 368, "y": 232, "width": 44},
+                      {"type": "rect", "x": 426, "y": 140, "width": 78, "height": 80, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "20", "size": 14, "x": 454, "y": 118, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "12:00", "size": 13, "color": "#6C5B50", "x": 446, "y": 232, "width": 44},
+                      {"type": "rect", "x": 504, "y": 172, "width": 78, "height": 48, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "12", "size": 14, "x": 532, "y": 150, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "13:00", "size": 13, "color": "#6C5B50", "x": 524, "y": 232, "width": 44},
+                      {"type": "rect", "x": 582, "y": 196, "width": 78, "height": 24, "fill": "#B55812"},
+                      {"type": "text", "text": "6", "size": 14, "x": 610, "y": 174, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "14:00", "size": 13, "color": "#6C5B50", "x": 602, "y": 232, "width": 44},
+                      {
+                        "type": "rect", "x": 660, "y": 124, "width": 76, "height": 96, "fill": "#FDF9F2", "stroke": "#2E2017",
+                        "stroke_width": 2
+                      },
+                      {"type": "text", "text": "+24", "size": 14, "x": 682, "y": 102, "width": 36, "color": "#2E2017"},
+                      {"type": "text", "text": "15:30", "size": 13, "color": "#6C5B50", "x": 678, "y": 232, "width": 44}
+                    ]
+                  },
+                  {
+                    "type": "text", "text": "10:00 补过一炉 48 个。上周四 15 点以后又卖出 22 个。", "size": 16, "color": "#6C5B50",
+                    "line_height": 1.6
+                  }
+                ]
+              },
+              {
+                "type": "column", "gap": 24, "padding": 32, "width": 400, "fill": "#F3DFC3",
+                "children": [
+                  {"type": "text", "text": "现在补烤", "size": 20, "color": "#2E2017"},
+                  {
+                    "type": "row", "justify": "between", "width": "fill", "gap": 0,
+                    "children": [
+                      {
+                        "type": "button", "width": 56, "height": 56, "fill": "#FFFFFF", "color": "#2E2017", "radius": 10,
+                        "icon": "minus"
+                      },
+                      {"type": "text", "text": "24", "size": 64, "color": "#2E2017"},
+                      {
+                        "type": "button", "width": 56, "height": 56, "fill": "#FFFFFF", "color": "#2E2017", "radius": 10,
+                        "icon": "plus"
+                      }
+                    ]
+                  },
+                  {"type": "line", "fill": "#D9CBB9"},
+                  {
+                    "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "15:05 进炉", "size": 14, "color": "#6C5B50"},
+                      {
+                        "type": "column", "gap": 8, "align": "end",
+                        "children": [{"type": "text", "text": "15:30 出炉", "size": 16, "color": "#2E2017"}]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "面团还够", "size": 14, "color": "#6C5B50"},
+                      {
+                        "type": "column", "gap": 8, "align": "end",
+                        "children": [{"type": "text", "text": "40 个", "size": 16, "color": "#2E2017"}]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "预计打烊时剩", "size": 14, "color": "#6C5B50"},
+                      {
+                        "type": "column", "gap": 8, "align": "end",
+                        "children": [{"type": "text", "text": "8 个左右", "size": 16, "color": "#2E2017"}]
+                      }
+                    ]
+                  },
+                  {"type": "spacer", "height": 8},
+                  {
+                    "type": "button", "text": "安排补烤 24 个", "width": "fill", "height": 56, "fill": "#B55812", "color": "#FFFFFF",
+                    "radius": 10, "link": "已安排补烤", "icon": "timer"
+                  }
+                ],
+                "radius": 16
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "已安排补烤", "background": "#FDF9F2", "width": 1440, "height": 720, "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "gap": 48, "padding": [16, 64], "width": "fill", "height": 76,
+            "children": [
+              {
+                "type": "row", "gap": 12,
+                "children": [
+                  {"type": "icon", "icon": "store", "size": 24, "color": "#B55812"},
+                  {"type": "text", "text": "麦仓面包房", "size": 20, "color": "#2E2017"}
+                ]
+              },
+              {
+                "type": "row", "gap": 8,
+                "children": [
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "link": "今天",
+                    "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "今天", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "单品", "size": 16, "color": "#2E2017"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#B55812", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "备料", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  },
+                  {
+                    "type": "column", "width": 64, "height": 44, "padding": [12, 0, 0, 0], "align": "center", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "门店", "size": 16, "color": "#6C5B50"},
+                      {"type": "spacer"},
+                      {"type": "line", "fill": "#FDF9F2", "height": 3}
+                    ]
+                  }
+                ]
+              },
+              {"type": "spacer"},
+              {"type": "text", "text": "3 月 12 日 周四，15 点更新", "size": 14, "color": "#6C5B50"}
+            ]
+          },
+          {"type": "line", "fill": "#D9CBB9"},
+          {
+            "type": "row", "gap": 64, "padding": [48, 64], "width": "fill", "align": "start",
+            "children": [
+              {
+                "type": "column", "gap": 24, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "牛角包", "size": 40, "color": "#2E2017"},
+                  {"type": "text", "text": "已安排补烤，15:30 出炉。", "size": 20, "color": "#2E2017"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "每小时结束时的库存（个）", "size": 14, "color": "#6C5B50"},
+                  {
+                    "type": "frame", "direction": "free", "width": 740, "height": 252,
+                    "children": [
+                      {"type": "rect", "x": 36, "y": 220, "width": 700, "height": 1, "fill": "#2E2017"},
+                      {"type": "text", "text": "0", "size": 13, "color": "#6C5B50", "x": 0, "y": 214, "width": 28},
+                      {"type": "rect", "x": 36, "y": 120, "width": 700, "height": 1, "fill": "#D9CBB9"},
+                      {"type": "text", "text": "25", "size": 13, "color": "#6C5B50", "x": 0, "y": 114, "width": 28},
+                      {"type": "rect", "x": 36, "y": 20, "width": 700, "height": 1, "fill": "#D9CBB9"},
+                      {"type": "text", "text": "50", "size": 13, "color": "#6C5B50", "x": 0, "y": 14, "width": 28},
+                      {"type": "rect", "x": 36, "y": 64, "width": 78, "height": 156, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "39", "size": 14, "x": 64, "y": 42, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "7:00", "size": 13, "color": "#6C5B50", "x": 56, "y": 232, "width": 44},
+                      {"type": "rect", "x": 114, "y": 124, "width": 78, "height": 96, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "24", "size": 14, "x": 142, "y": 102, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "8:00", "size": 13, "color": "#6C5B50", "x": 134, "y": 232, "width": 44},
+                      {"type": "rect", "x": 192, "y": 192, "width": 78, "height": 28, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "7", "size": 14, "x": 220, "y": 170, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "9:00", "size": 13, "color": "#6C5B50", "x": 212, "y": 232, "width": 44},
+                      {"type": "rect", "x": 270, "y": 48, "width": 78, "height": 172, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "43", "size": 14, "x": 298, "y": 26, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "10:00", "size": 13, "color": "#6C5B50", "x": 290, "y": 232, "width": 44},
+                      {"type": "rect", "x": 348, "y": 88, "width": 78, "height": 132, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "33", "size": 14, "x": 376, "y": 66, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "11:00", "size": 13, "color": "#6C5B50", "x": 368, "y": 232, "width": 44},
+                      {"type": "rect", "x": 426, "y": 140, "width": 78, "height": 80, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "20", "size": 14, "x": 454, "y": 118, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "12:00", "size": 13, "color": "#6C5B50", "x": 446, "y": 232, "width": 44},
+                      {"type": "rect", "x": 504, "y": 172, "width": 78, "height": 48, "fill": "#F3DFC3"},
+                      {"type": "text", "text": "12", "size": 14, "x": 532, "y": 150, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "13:00", "size": 13, "color": "#6C5B50", "x": 524, "y": 232, "width": 44},
+                      {"type": "rect", "x": 582, "y": 196, "width": 78, "height": 24, "fill": "#B55812"},
+                      {"type": "text", "text": "6", "size": 14, "x": 610, "y": 174, "width": 28, "color": "#2E2017"},
+                      {"type": "text", "text": "14:00", "size": 13, "color": "#6C5B50", "x": 602, "y": 232, "width": 44},
+                      {
+                        "type": "rect", "x": 660, "y": 124, "width": 76, "height": 96, "fill": "#DDE8CC", "stroke": "#2E2017",
+                        "stroke_width": 2
+                      },
+                      {"type": "text", "text": "+24", "size": 14, "x": 682, "y": 102, "width": 36, "color": "#2E2017"},
+                      {"type": "text", "text": "15:30", "size": 13, "color": "#6C5B50", "x": 678, "y": 232, "width": 44}
+                    ]
+                  },
+                  {
+                    "type": "text", "text": "10:00 补过一炉 48 个。上周四 15 点以后又卖出 22 个。", "size": 16, "color": "#6C5B50",
+                    "line_height": 1.6
+                  }
+                ]
+              },
+              {
+                "type": "column", "gap": 24, "padding": 32, "width": 400, "fill": "#DDE8CC",
+                "children": [
+                  {"type": "icon", "icon": "circle-check", "size": 32, "color": "#55703C"},
+                  {"type": "text", "text": "24 个，15:30 出炉", "size": 28, "color": "#2E2017"},
+                  {"type": "text", "text": "后厨屏幕已收到，15:05 会提醒进炉。", "size": 16, "line_height": 1.6, "color": "#2E2017"},
+                  {"type": "line", "fill": "#D9CBB9"},
+                  {
+                    "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "安排人", "size": 14, "color": "#2E2017"},
+                      {
+                        "type": "column", "gap": 8, "align": "end",
+                        "children": [{"type": "text", "text": "店长 许诺", "size": 16, "color": "#2E2017"}]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "烤箱", "size": 14, "color": "#2E2017"},
+                      {
+                        "type": "column", "gap": 8, "align": "end",
+                        "children": [{"type": "text", "text": "2 号，中层", "size": 16, "color": "#2E2017"}]
+                      }
+                    ]
+                  },
+                  {"type": "spacer", "height": 8},
+                  {
+                    "type": "button", "text": "回到今天", "width": "fill", "height": 56, "fill": "#2E2017", "color": "#FFFFFF",
+                    "radius": 10, "link": "今天"
+                  },
+                  {
+                    "type": "button", "text": "撤销安排", "width": "fill", "height": 56, "fill": "#F5ECDF", "radius": 10,
+                    "link": "牛角包", "icon": "x", "color": "#2E2017"
+                  }
+                ],
+                "radius": 16
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

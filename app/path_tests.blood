@@ -1,0 +1,143 @@
+namespace app.tests
+
+fn chart() -> app.Layer {
+    let l = app.shape("path",20,40,300,120,app.CUSTOM+0xdfe9ff)
+    l.points = [0,8000,2500,3000,5000,5500,7500,1000,10000,0]
+    l.stroke = 3
+    l.stroke_ink = 2
+    l.smooth = true
+    l
+}
+
+test "a path has 2 to 200 points in its box, dots at its ends, and is filled only when it runs to the right" {
+    assert app.valid(holding(chart()))
+    let long = chart()
+    long.points = []
+    for i in 0..200 { long.points.push(i.to_i32()*50); long.points.push(5000) }
+    long.area = true
+    long.head = "dot"
+    assert app.valid(holding(long))
+    for bad in 0..9 {
+        let l = chart()
+        match bad {
+            0 => l.points = [0,0]
+            1 => l.points = [0,0,5]
+            2 => { l = long.clone(); l.points.push(10000); l.points.push(0) }
+            3 => l.points[0] = 0-1
+            4 => l.points[2] = 10001
+            5 => l.head = "arrow"
+            6 => { l.area = true; l.points[4] = 100 }
+            7 => { l.kind = "rect"; l.points = [] }
+            _ => l.kind = "line"
+        }
+        assert !app.valid(holding(l))
+    }
+}
+
+test "files from before paths open, and a path survives saving" {
+    let old = std.json.decode<app.Board>("{\"paper\":8,\"layers\":[{\"kind\":\"rect\",\"x\":0,\"y\":0,\"w\":9,\"h\":9,\"ink\":1}]}")?
+    assert app.valid(old) && !old.layers[0].smooth && !old.layers[0].area
+    let d = holding(chart())
+    let text = std.json.encode<app.Board>(d)
+    assert std.json.encode<app.Board>(std.json.decode<app.Board>(text)?) == text
+}
+
+test "the picture and the page draw the same marks" {
+    let l = chart()
+    l.area = true
+    l.tail = "dot"
+    l.head = "dot"
+    let marks = app.path_marks(l,0.0,0.0)
+    // The fill, closed along the bottom of the box, then the line, then the dots.
+    assert marks.starts_with("<path d='M0 96C") && marks.contains("L300 120L0 120Z' fill='#dfe9ff'/><path d='M0 96C")
+    assert marks.contains("fill='none' stroke='#354bff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/><circle cx='0' cy='96' r='5.5' fill='#354bff'/><circle cx='300' cy='0' r='5.5'")
+    let s = app.State.new()
+    s.doc = holding(l)
+    app.identify(mut s.doc)
+    s.start_id = s.active
+    assert app.svg(s.doc).contains(app.path_marks(l,20.0,40.0)) && app.html(s).contains(marks)
+    l.smooth = false
+    l.area = false
+    l.tail = ""
+    l.head = ""
+    assert app.path_marks(l,0.0,0.0).starts_with("<path d='M0 96L75 36L150 66L225 12L300 0' fill='none'")
+}
+
+test "a path takes a click on its line, or anywhere on its fill" {
+    let l = chart()
+    l.smooth = false
+    let d = holding(l)
+    assert app.hit(d,95.0,76.0) == 0 && app.hit(d,95.0,150.0) == 256 && app.hit(d,30.0,50.0) == 256
+    d.layers[0].area = true
+    assert app.hit(d,95.0,150.0) == 0 && app.hit(d,30.0,50.0) == 256
+}
+
+fn path_state() -> app.State {
+    let s = app.State.new()
+    s.doc = holding(chart())
+    app.identify(mut s.doc)
+    send(mut s,.Select(0))
+    s
+}
+
+test "the panel changes colour, width, form, fill and dots, each in one step" {
+    let s = path_state()
+    ui_do(mut s,.Put("stroke",6))
+    assert s.doc.layers[0].stroke == 6
+    ui_do(mut s,.Put("smooth",0))
+    assert !s.doc.layers[0].smooth
+    s.doc.layers[0].ink = s.doc.layers[0].stroke_ink
+    ui_do(mut s,.Put("area",1))
+    // A new fill is a light tint of the line.
+    assert s.doc.layers[0].area && s.doc.layers[0].ink != s.doc.layers[0].stroke_ink
+    ui_do(mut s,.Put("dots",3))
+    assert s.doc.layers[0].head == "dot" && s.doc.layers[0].tail == "dot"
+    ui_do(mut s,.Put("dots",1))
+    assert s.doc.layers[0].head == "dot" && s.doc.layers[0].tail.is_empty() && s.past.it.len() == 5
+    app.set_value(mut s,"stroke-hex","#FF0000")
+    assert s.doc.layers[0].stroke_ink == app.CUSTOM+0xff0000
+    // These belong to paths only.
+    s.doc.layers[0] = app.shape("rect",0,0,50,50,1)
+    ui_do(mut s,.Put("smooth",1))
+    ui_do(mut s,.Put("area",1))
+    assert !s.doc.layers[0].smooth && !s.doc.layers[0].area
+}
+
+test "a stretched path keeps its points and fills the new box" {
+    let s = path_state()
+    let before = s.doc.layers[0].points.clone()
+    app.set_value(mut s,"w","150")
+    app.set_value(mut s,"h","60")
+    let l = s.doc.layers[0]
+    assert l.w == 150 && l.h == 60 && l.points == before && l.stroke == 3 && app.valid(s.doc)
+    assert app.path_marks(l,0.0,0.0).contains(" 150 0' fill='none'")
+}
+
+test "a path of 200 points is drawn whole, on a screen of any kind and size" {
+    let l = chart()
+    l.points = []
+    for i in 0..200 { l.points.push(i.to_i32()*50); l.points.push(if i%2 == 0 { 2000 } else { 9000 }) }
+    l.area = true
+    l.head = "dot"
+    for flat in [false,true] {
+        for z in [0.02f32,0.2,1.0,8.0] {
+            let v = ui.View.new<app.Msg>(4096,4000.0,3000.0)
+            v.begin()
+            v.stack("page",ui.Box { w:.Fill,h:.Fill }) { mut v => app.path_node(mut v,l,0,1.0,z,flat) }
+            assert v.decl.canvases.len() > 3
+            for c in v.decl.canvases { assert c.dropped == 0 }
+        }
+    }
+}
+
+test "the handoff says where a path runs, and names only the colours it shows" {
+    let s = path_state()
+    s.start_id = s.active
+    s.doc.layers[0].head = "dot"
+    let plain = app.handoff_json(s,[s.active])
+    assert plain.contains("\"shape\":\"path\",\"points\":[20,136,95,76,170,106,245,52,320,40],\"smooth\":true,\"endMark\":\"dot\"")
+    assert !plain.lower().contains("dfe9ff") && !plain.contains("fillBelow")
+    s.doc.layers[0].area = true
+    let filled = app.handoff_json(s,[s.active])
+    assert filled.contains("\"fillBelow\":\"{color.") && filled.lower().contains("dfe9ff")
+}

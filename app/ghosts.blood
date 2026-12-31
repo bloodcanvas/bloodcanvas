@@ -1,0 +1,386 @@
+namespace app
+
+// What an assistant is drawing or offers stands beside the person's own boards: a row for each
+// direction, first as empty places with the names of the screens, then with what is done.
+
+const ROW_GAP:i32 = 180
+const LEAST_ZOOM:i32 = 47
+// As much of the next row as should be in sight.
+const NEXT_ROW:i32 = 160
+const ACROSS:u64 = 5
+const DOWN:i32 = 80
+
+/// A direction on the canvas. `run` or `card` is past the end of its list when there is none.
+pub struct GhostRow { pub key:str,pub batch:str,pub run:u64,pub card:u64,pub x:i32,pub y:i32,pub r:i32,pub b:i32,pub top:bool }
+
+/// Where the first row stands, and where the pages come to lie when they are taken.
+fn ghost_corner(s:State) -> (i32,i32) {
+    if untouched(s) { return (s.bx,s.by) }
+    let x = s.bx+s.doc.w+80
+    for f in s.others { x = std.num.max(x,f.x+f.board.w+80) }
+    (x,s.by)
+}
+
+/// A screen of a direction, from the corner of its row: a finished page, a sketch, or an empty place.
+pub struct Cell { pub x:i32,pub y:i32,pub w:i32,pub h:i32,pub name:str,pub key:str,pub page:u64,pub art:u64,pub live:bool,pub failed:bool }
+
+/// Pages beside each other, five at most, then on the next line.
+fn spots(sizes:Vec<(i32,i32)>) -> Vec<(i32,i32)> {
+    let out:Vec<(i32,i32)> = []
+    let x = 0i32
+    let y = 0i32
+    let tall = 0i32
+    for i in 0..sizes.len() {
+        let (w,h) = sizes[i]
+        if i > 0 && i%ACROSS == 0 { x = 0; y += tall+DOWN; tall = 0 }
+        out.push((x,y))
+        x += w+80
+        tall = std.num.max(tall,h)
+    }
+    out
+}
+
+// Before there is a plan only the words tell a phone from a desktop. The bridge looks for the same ones, see together.py.
+fn likely_size(words:str) -> (i32,i32) {
+    let t = words.lower()
+    for w in ["桌面","网页","网站","官网","后台","控制台","web","desktop"] { if t.contains(w) { return (1440,900) } }
+    (390,844)
+}
+
+// What was said to get this run, or what is on its way when there is none yet.
+fn asked_words(s:State,run:str) -> str {
+    let k = s.link.it
+    if !run.is_empty() { for w in k.said { if w.run == run { return w.words.clone() } } }
+    else if !k.saying.text.is_empty() { return k.saying.text.clone() }
+    else { for w in k.queue { if !w.hold { return w.text.clone() } } }
+    if !k.last.text.is_empty() { return k.last.text.clone() }
+    // After a restart the conversation still has them.
+    for i in 0..k.messages.len() { let m = k.messages[k.messages.len()-1-i]; if m.role == "user" { return m.text.clone() } }
+    ""
+}
+
+pub fn cells(s:State,run:u64,card:u64) -> Vec<Cell> {
+    let k = s.link.it
+    let out:Vec<Cell> = []
+    let none = k.sketches.len()
+    let known = run < k.runs.len()
+    if card < k.cards.len() {
+        let n = k.cards[card].pages.len()
+        let missing:u64 = 0
+        if known { for c in k.runs[run].screens { if page_missing(k.runs[run],c) { missing += 1 } } }
+        // Pages that failed keep their place among those that came.
+        let whole = missing > 0 && k.runs[run].screens.len() == n+missing
+        let at:u64 = 0
+        for i in 0..(if whole { n+missing } else { n }) {
+            if whole {
+                let c = k.runs[run].screens[i]
+                if page_missing(k.runs[run],c) {
+                    out.push(Cell { x:0,y:0,w:c.w,h:c.h,name:page_label(k.runs[run],c),key:c.key.clone(),page:n,art:none,live:c.state == "drawing",failed:page_failed(k.runs[run],c) })
+                    continue
+                }
+            }
+            let d = k.cards[card].pages[at]
+            out.push(Cell { x:0,y:0,w:d.w,h:d.h,name:if d.name.is_empty() { "页面 ${at+1}" } else { d.name.clone() },key:"",page:at,art:none,live:false,failed:false })
+            at += 1
+        }
+    } else if known && !unfinished(k.runs[run]) {
+        for i in left_over(s,k.runs[run]) {
+            let d = k.sketches[i].frame.board
+            out.push(Cell { x:0,y:0,w:d.w,h:d.h,name:d.name.clone(),key:"",page:0,art:i,live:false,failed:false })
+        }
+    } else if known && !k.runs[run].screens.is_empty() {
+        let r = k.runs[run]
+        for c in r.screens {
+            let art = sketch_index(s,r.run,c.key)
+            // Half a page is still being drawn.
+            let blank = art == none || k.sketches[art].part
+            out.push(Cell { x:0,y:0,w:c.w,h:c.h,name:if blank { page_label(r,c) } else { c.name.clone() },key:c.key.clone(),page:0,art,live:blank && c.state == "drawing",failed:blank && page_failed(r,c) })
+        }
+    } else {
+        let (w,h) = likely_size(asked_words(s,if known { k.runs[run].run.clone() } else { "" }))
+        for _ in 0..3 { out.push(Cell { x:0,y:0,w,h,name:"",key:"",page:0,art:none,live:false,failed:false }) } }
+    let sizes:Vec<(i32,i32)> = []
+    for c in out { sizes.push((c.w,c.h)) }
+    let at = spots(sizes)
+    for i in 0..out.len() { let (x,y) = at[i]; out[i].x = x; out[i].y = y }
+    out
+}
+
+fn add_row(s:State,mut out:Vec<GhostRow>,key:str,batch:str,run:u64,card:u64) {
+    let (x,y) = ghost_corner(s)
+    if !out.is_empty() { y = out[out.len()-1].b+ROW_GAP }
+    let top = out.is_empty()
+    let r = x
+    let b = y
+    for c in cells(s,run,card) { r = std.num.max(r,x+c.x+c.w); b = std.num.max(b,y+c.y+c.h) }
+    out.push(GhostRow { key:key.clone(),batch:batch.clone(),run,card,x,y,r,b,top })
+}
+
+pub fn ghost_rows(s:State) -> Vec<GhostRow> {
+    let k = s.link.it
+    let out:Vec<GhostRow> = []
+    let none = k.cards.len()
+    for i in 0..k.cards.len() {
+        let c = k.cards[i]
+        if !c.aside && !c.pages.is_empty() && run_index(s,c.run) >= k.runs.len() { add_row(s,mut out,"c-${c.seq}","c-${c.seq}",k.runs.len(),i) }
+    }
+    let blank = untouched(s)
+    for batch in batches(s) {
+        let gone = settled(s,batch)
+        for i in runs_of(s,batch) {
+            let r = k.runs[i]
+            let c = card_of(s,r.run)
+            if c < none { if !k.cards[c].aside && !k.cards[c].pages.is_empty() { add_row(s,mut out,r.run,batch,i,c) } }
+            else if unfinished(r) && !gone && (blank || r.of > 1 || !r.screens.is_empty()) { add_row(s,mut out,r.run,batch,i,none) }
+            else if !gone && !left_over(s,r).is_empty() { add_row(s,mut out,r.run,batch,i,none) }
+        }
+    }
+    // Asked, and nobody has said yet what it will be.
+    let ways = waiting_ways(s)
+    if out.is_empty() && (blank || ways > 1) { for i in 0..ways { add_row(s,mut out,"soon-$i","soon",k.runs.len(),none) } }
+    out
+}
+
+fn row_with(s:State,seq:u64) -> u64 {
+    let rows = ghost_rows(s)
+    for i in 0..rows.len() { if rows[i].card < s.link.it.cards.len() && s.link.it.cards[rows[i].card].seq == seq { return i } }
+    rows.len()
+}
+
+/// The blank board nobody used makes way for what is being drawn, until a tool asks for it.
+fn makes_way(s:State,rows:Vec<GhostRow>) -> bool { untouched(s) && !rows.is_empty() && (s.tool.it.is_empty() || s.tool.it == "hand") }
+
+// One row as wide as the free canvas, still large enough to read. The others go on below.
+// With many pages it matters more to see all of them.
+fn fit_row(mut s:State,x:i32,y:i32,r:i32,b:i32,many:bool) {
+    let w = if s.link.it.room_w > 200.0 { s.link.it.room_w } else { 940.0 }
+    let h = if s.link.it.room_h > 200.0 { s.link.it.room_h } else { 820.0 }
+    let zw = ((w-64.0)*100.0/(r-x).to_f32()).to_i32()
+    let zh = ((h-206.0)*100.0/(b-y).to_f32()).to_i32()
+    s.zoom = bound(std.num.min(zw,zh),if many { 30 } else { LEAST_ZOOM },100)
+    let z = s.zoom.to_f32()/100.0
+    s.cx = std.num.min((x+r).to_f32()*0.5,x.to_f32()+(w*0.5-32.0)/z)
+    s.cy = y.to_f32()+(h*0.5-122.0)/z
+}
+
+fn camera_of(s:State) -> str { "${s.cx}/${s.cy}/${s.zoom}" }
+
+fn aim_key(s:State) -> str {
+    let rows = ghost_rows(s)
+    if rows.is_empty() { return "" }
+    for k in 0..rows.len() { if rows[k].batch == rows[rows.len()-1].batch { return "${row_key(rows[k])}${if k+1 < rows.len() { "+" } else { "" }}" } }
+    ""
+}
+
+fn row_key(r:GhostRow) -> str { "${r.batch}/${r.x}/${r.y}/${r.r}/${r.b}" }
+
+/// Shows what was asked for as soon as there is something, and leaves a camera the person moved alone.
+fn aim(mut s:State) {
+    let rows = ghost_rows(s)
+    if rows.is_empty() || !(s.link.it.follow || untouched(s)) || !s.gesture.it.is_empty() { return }
+    let batch = rows[rows.len()-1].batch.clone()
+    for k in 0..rows.len() {
+        let r = rows[k]
+        if r.batch != batch { continue }
+        let more = k+1 < rows.len()
+        let key = "${row_key(r)}${if more { "+" } else { "" }}"
+        if key == s.link.it.aimed { return }
+        s.link.it.aimed = move key
+        if !s.link.it.camera.is_empty() && camera_of(s) != s.link.it.camera { return }
+        // The name of the next direction shows below, so nobody takes this one for all there is.
+        fit_row(mut s,r.x,r.y,r.r,r.b+(if more { ROW_GAP+NEXT_ROW } else { 0 }),cells(s,r.run,r.card).len() > ACROSS)
+        s.link.it.camera = camera_of(s)
+        s.link.it.sight = if r.run < s.link.it.runs.len() { s.link.it.runs[r.run].run.clone() } else { "" }
+        return
+    }
+}
+
+fn look_at(mut s:State,seq:u64,w:f32,h:f32) {
+    let i = card_index(s,seq)
+    if i >= s.link.it.cards.len() { return }
+    if s.link.it.cards[i].aside { put_aside(mut s,i,false) }
+    s.link.it.room_w = w
+    s.link.it.room_h = h
+    let rows = ghost_rows(s)
+    let k = row_with(s,seq)
+    if k < rows.len() { fit_row(mut s,rows[k].x,rows[k].y,rows[k].r,rows[k].b,cells(s,rows[k].run,rows[k].card).len() > ACROSS); s.link.it.sight = s.link.it.cards[card_index(s,seq)].run.clone(); s.link.it.camera = camera_of(s) }
+}
+
+/// The pages just taken, where they lie now.
+fn frame_group(mut s:State,n:u64) { frame_pages(mut s,s.next_id-n,s.next_id) }
+
+/// The pages with these numbers, from the first to before the last.
+fn frame_pages(mut s:State,first:u64,end:u64) {
+    let n = end-first
+    let a = Bounds { x:2147483647,y:2147483647,r:-2147483647,b:-2147483647 }
+    if s.active >= first && s.active < end { a = Bounds { x:s.bx,y:s.by,r:s.bx+s.doc.w,b:s.by+s.doc.h } }
+    for f in s.others {
+        if f.id < first || f.id >= end { continue }
+        a.y = std.num.min(a.y,f.y)
+        a.x = std.num.min(a.x,f.x)
+        a.r = std.num.max(a.r,f.x+f.board.w)
+        a.b = std.num.max(a.b,f.y+f.board.h)
+    }
+    if a.r <= a.x { return }
+    s.link.it.follow = false
+    fit_row(mut s,a.x,a.y,a.r,a.b,n > ACROSS)
+}
+
+/// The row at a point of the canvas, counted from its middle.
+fn row_at(s:State,rows:Vec<GhostRow>,x:f32,y:f32) -> str {
+    let z = s.zoom.to_f32()/100.0
+    let wx = s.cx+x/z
+    let wy = s.cy+y/z
+    for r in rows { if wx >= r.x.to_f32() && wx < r.r.to_f32() && wy >= r.y.to_f32()-60.0/z && wy < r.b.to_f32() { return r.key.clone() } }
+    ""
+}
+
+fn blank_page(mut v:ui.View<Msg>,w:f32,h:f32,live:bool,plan:Option<PlanLook>) {
+    let planned = plan is .Some(_)
+    let look = plan ?? PlanLook { background:0xfafaf9,card:0xe9e9e6,line:0xe9e9e6,main:0xe9e9e6 }
+    let paper = v.style(ui.Style { bg:tint(look.background),border_w:1.0,border:tint(if live { BLUE } else { 0xdcdcd9 }) })
+    v.stack("paper",ui.Box { w:.Fixed(w),h:.Fixed(h),style:paper }) { mut v =>
+        if !live || w < 60.0 { return }
+        let bar = v.style(ui.Style { bg:tint(look.line),radius:3.0 })
+        let main = v.style(ui.Style { bg:tint(look.main),radius:3.0 })
+        // A card in the colour of the ground still shows its edge.
+        let card = v.style(ui.Style { bg:tint(look.card),radius:3.0,border_w:if planned { 1.0 } else { 0.0 },border:tint(toned(look.card,look.line,30)) })
+        v.col("bars",ui.Box { pad:ui.Insets.all(w*0.08),gap:w*0.05 }) { mut v =>
+            v.rect("head",ui.Box { w:.Fixed(w*0.45),h:.Fixed(w*0.07),style:main })
+            v.rect("image",ui.Box { w:.Fixed(w*0.84),h:.Fixed(h*0.22),style:card })
+            for i in 0..4u64 { v.row_ix(i,ui.Box { w:.Fixed(w*(if i%2 == 0 { 0.84 } else { 0.62 })),h:.Fixed(w*0.05),style:bar }) { mut v => } }
+        }
+    }
+}
+
+// A little larger than the canvas on every side: the pages may start outside it.
+fn ghosts(mut v:ui.View<Msg>,s:State,rows:Vec<GhostRow>,w:f32,h:f32,flat:bool) {
+    if rows.is_empty() { return }
+    let k = s.link.it
+    let z = s.zoom.to_f32()/100.0
+    let room = ui.Size { w:0.0,h:0.0 }
+    let over = false
+    for r in rows {
+        room.w = std.num.max(room.w,(r.r-r.x).to_f32()*z)
+        room.h = std.num.max(room.h,(r.b-r.y).to_f32()*z+24.0)
+        if r.key == k.over && rows.len() > 1 { over = true }
+    }
+    let ink = inks()
+    let clip = v.style(ui.Style { clip_children:true })
+    v.col("ghosts",ui.Box { w:.Fixed(w),h:.Fixed(h),align:.Center,justify:.Center,style:clip }) { mut v =>
+        v.stack("world",ui.Box { w:.Fixed(w+2.0*room.w),h:.Fixed(h+2.0*room.h) }) { mut v =>
+            for r in rows {
+                let x = w*0.5+(r.x.to_f32()-s.cx)*z
+                let y = h*0.5+(r.y.to_f32()-s.cy)*z
+                let all = cells(s,r.run,r.card)
+                let plan = if r.run < k.runs.len() { plan_look(k.runs[r.run]) } else { Option<PlanLook>.None }
+                // What somebody offers wears their colour until it is taken or refused.
+                let made = r.run < k.runs.len() && by_known(k.runs[r.run].by)
+                let edge = if made { tag_look(k.runs[r.run].by.agent).1 } else { 0xdcdcd9 }
+                for i in 0..all.len() {
+                    let c = all[i]
+                    let left = x+c.x.to_f32()*z
+                    let up = y+c.y.to_f32()*z
+                    let width = c.w.to_f32()*z
+                    let height = c.h.to_f32()*z
+                    if left < w && left+width > 0.0 && up-24.0 < h && up+height > 0.0 {
+                        v.stack_at("ghost-${r.key}",i,ui.Box { h:.Fill,pad:offset(left+room.w,up+room.h-20.0) }) { mut v =>
+                            if width >= 48.0 && !row_tight(s,r) && !c.name.is_empty() {
+                                let st = v.style(ui.Style { color:tint(if c.live { 0x007be5 } else { MUTED }),font:ui.Font.sized(11.0,ui.FACE_MEDIUM) })
+                                v.text_box("title",c.name,.Fixed(width),.Fixed(18.0),st)
+                            }
+                            v.stack("page",ui.Box { h:.Fill,pad:offset(0.0,20.0) }) { mut v =>
+                                if r.card < k.cards.len() && c.page < k.cards[r.card].pages.len() { seen_page(mut v,s,r.card,c.page,z,ink,flat); outline(mut v,"edge",0.0,0.0,width,height,edge,0.0) }
+                                else if c.art < k.sketches.len() { sheet(mut v,k.sketches[c.art].frame.board,z,ink,flat); outline(mut v,"edge",0.0,0.0,width,height,edge,0.0) }
+                                else { blank_page(mut v,width,height,c.live,plan) }
+                                if over && r.key != k.over {
+                                    let pale = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(SOFT,0.6)) })
+                                    v.rect("pale",ui.Box { w:.Fixed(width),h:.Fixed(height),style:pale })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Hardly room for a line between two rows: then the pages go without their names.
+fn row_tight(s:State,a:GhostRow) -> bool { !a.top && ROW_GAP.to_f32()*s.zoom.to_f32()/100.0 < 54.0 }
+
+// The name, the reason and the choice, above each row at its left edge. They stay in sight while any of its pages is.
+fn bar_left(s:State,a:GhostRow,w:f32,free:f32) -> f32 {
+    std.num.clamp(w*0.5+(a.x.to_f32()-s.cx)*s.zoom.to_f32()/100.0,8.0,std.num.max(8.0f32,free-260.0))
+}
+
+/// `y` and `b` are where the row begins and ends in the window, `least` is what other controls leave.
+fn bar_top(s:State,a:GhostRow,y:f32,b:f32,least:f32) -> f32 {
+    std.num.max(std.num.min(y-(if row_tight(s,a) { 34.0 } else { 54.0 }),b-40.0),std.num.min(least,b-40.0))
+}
+
+fn ghost_bars(mut v:ui.View<Msg>,s:State,rows:Vec<GhostRow>,w:f32,free:f32,h:f32) {
+    let z = s.zoom.to_f32()/100.0
+    let k = s.link.it
+    for i in 0..rows.len() {
+        let a = rows[i]
+        let x = w*0.5+(a.x.to_f32()-s.cx)*z
+        let y = h*0.5+(a.y.to_f32()-s.cy)*z
+        let r = w*0.5+(a.r.to_f32()-s.cx)*z
+        let b = h*0.5+(a.b.to_f32()-s.cy)*z
+        if r < 40.0 || x > free-40.0 || b < BAR+60.0 || y > h+24.0 { continue }
+        retry_marks(mut v,s,a,i,x,y,free,h)
+        let offered = a.card < k.cards.len()
+        let known = a.run < k.runs.len()
+        let several = known && k.runs[a.run].of > 1
+        let name = if known && (several || !k.runs[a.run].title.is_empty()) { way_name(k.runs[a.run]) } else if offered { "新页面 · ${k.cards[a.card].pages.len()} 屏" } else if rows.len() > 1 { "方向 ${["A","B","C"][i%3]}" } else { "正在理解需求" }
+        let why = if offered { if known && !k.runs[a.run].why.is_empty() { k.runs[a.run].why.clone() } else { k.cards[a.card].intent.clone() } } else if known { run_step(s,k.runs[a.run]) } else if rows.len() > 1 { "正在理解需求" } else { "" }
+        why = short(why,96)
+        let buttons:f32 = if !offered { 0.0 } else if several { 84.0 } else { 118.0 }
+        let mended = offered && !k.cards[a.card].fixes.is_empty()
+        if mended { buttons += 94.0 }
+        let left_n = if known && !offered { left_over(s,k.runs[a.run]).len() } else { 0 }
+        if left_n > 0 { buttons = 96.0 }
+        let left = bar_left(s,a,w,free)
+        let by_wide = if known && by_known(k.runs[a.run].by) { fast.width(by_words(k.runs[a.run].by,true),11.0)+31.0 } else { 0.0 }
+        let free_wide = free-left-16.0-by_wide-buttons-40.0
+        name = cut_to(name,13.0,std.num.max(80.0f32,free_wide))
+        // What is left goes to the last part, which is cut or left out.
+        let most = free_wide-fast.width(name,13.0)
+        why = if most > 60.0 && !why.is_empty() { cut_to(why,12.0,most) } else { "" }
+        let wide = 18.0+fast.width(name,13.0)+by_wide+(if why.is_empty() { 0.0 } else { fast.width(why,12.0)+12.0 })+(if left_n > 0 { 90.0 } else if !offered { 0.0 } else if several { 84.0 } else { 116.0 })+(if mended { 94.0 } else { 0.0 })
+        // The choice is never beyond the right edge.
+        left = std.num.min(left,std.num.max(8.0f32,free-wide-8.0))
+        let top = bar_top(s,a,y,b,BAR+8.0)
+        // Never under the tools at the bottom. More of the row brings its name.
+        if top+30.0 > h-64.0 { continue }
+        v.stack_at("offer",i,floats(left-6.0,top)) { mut v =>
+            let ground = v.style(ui.Style { bg:tint(SOFT),radius:6.0 })
+            v.row("bar",ui.Box { w:.Fixed(wide),h:.Fixed(30.0),align:.Center,gap:6.0,pad:ui.Insets.xy(6.0,0.0),style:ground }) { mut v =>
+                words(mut v,"what",name,13.0,ui.FACE_SEMIBOLD,INK)
+                if by_wide > 0.0 { by_line(mut v,"by",k.runs[a.run].by,400.0) }
+                if !why.is_empty() { words(mut v,"why",why,12.0,ui.FACE_REGULAR,MUTED) }
+                if left_n > 0 { push_button(mut v,"keep","留下这 $left_n 屏",1,84.0,.Ui(.Keep(k.runs[a.run].run.clone()))) }
+                if offered {
+                    let seq = k.cards[a.card].seq
+                    if mended { sides_of(mut v,seq,k.old_side == seq) }
+                    push_button(mut v,"take",if several { "用这个方向" } else { "采用" },if several && a.key != k.over { 0 } else { 1 },if several { 78.0 } else { 52.0 },.TakeItem(seq))
+                    if !several { push_button(mut v,"drop","拒绝",0,52.0,.DropItem(seq)) }
+                }
+            }
+        }
+    }
+}
+
+// On a page that failed: draw only that one again.
+fn retry_marks(mut v:ui.View<Msg>,s:State,a:GhostRow,row:u64,x:f32,y:f32,free:f32,h:f32) {
+    if a.run >= s.link.it.runs.len() { return }
+    let z = s.zoom.to_f32()/100.0
+    for c in cells(s,a.run,a.card) {
+        if !c.failed { continue }
+        let left = x+(c.x.to_f32()+c.w.to_f32()*0.5)*z-28.0
+        let top = y+(c.y.to_f32()+c.h.to_f32()*0.5)*z-12.0
+        if left < 0.0 || left > free-60.0 || top < 0.0 || top > h-90.0 { continue }
+        v.stack("retry-$row-${c.key}",ui.Box { h:.Fill,pad:offset(left,top) }) { mut v => push_button(mut v,"again","重画",0,56.0,.Ui(.Retry(s.link.it.runs[a.run].run.clone(),c.key.clone()))) }
+    }
+}

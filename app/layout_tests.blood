@@ -1,0 +1,175 @@
+namespace app.tests
+
+fn layout_sample() -> app.State {
+    let s = app.State.new()
+    s.doc.layers = [app.shape("rect",20,40,50,20,1),app.shape("rect",100,80,40,30,1),app.shape("rect",200,110,30,40,1)]
+    app.identify(mut s.doc)
+    send(mut s,.All)
+    s
+}
+
+// A stack with room between and around its layers, whatever they had before.
+fn stacked(mut s:app.State,op:str) {
+    app.arrange(mut s,op,0)
+    s.doc.layers[s.pick].gap = 8
+    s.doc.layers[s.pick].padding = 12
+    assert app.reflow(mut s.doc,s.pick)
+}
+
+fn places_of(d:app.Board,n:u64) -> str {
+    let out = ""
+    for i in 0..n { let l = d.layers[i]; out.push("${l.text} ${l.x},${l.y} ${l.w}x${l.h}; ") }
+    out
+}
+
+fn spread(all:[(i32,i32,i32,i32)]) -> app.State {
+    let s = app.State.new()
+    s.doc.layers = []
+    for i in 0..all.len() {
+        let (x,y,w,h) = all[i]
+        let l = app.shape("rect",x,y,w,h,1)
+        l.text = "$i"
+        s.doc.layers.push(move l)
+    }
+    app.identify(mut s.doc)
+    send(mut s,.All)
+    s
+}
+
+test "automatic layout starts from where the layers are" {
+    // Wide layers under each other, and small ones side by side.
+    for row in [false,true] {
+        let s = if row { spread([(20,40,50,30),(90,40,60,30),(170,40,70,30)]) } else { spread([(20,40,200,30),(20,86,200,30),(20,132,200,30)]) }
+        let was = places_of(s.doc,3)
+        send(mut s,.Layout(app.flow_guess(s),0))
+        let g = s.doc.layers[s.pick].clone()
+        assert places_of(s.doc,3) == was && s.doc.layers.len() == 4 && g.padding == 0
+        assert g.flow == (if row { "row" } else { "column" }) && g.gap == (if row { 20 } else { 16 })
+        assert s.past.it.len() == 1
+        send(mut s,.Undo)
+        assert s.doc.layers.len() == 3 && places_of(s.doc,3) == was
+    }
+}
+
+test "the middle gap counts, never less than none, and the order is the one that is seen" {
+    let s = spread([(20,200,60,20),(20,40,60,20),(20,70,60,20),(20,100,60,20)])
+    send(mut s,.Layout("column",0))
+    assert s.doc.layers[s.pick].gap == 10 && places_of(s.doc,4) == "1 20,40 60x20; 2 20,70 60x20; 3 20,100 60x20; 0 20,130 60x20; "
+    let t = spread([(20,40,60,40),(20,60,60,40)])
+    send(mut t,.Layout("column",0))
+    assert t.doc.layers[t.pick].gap == 0 && t.doc.layers[1].y == 80
+}
+
+test "a group that gets a layout keeps its layers where they are, with the room around them" {
+    let s = spread([(40,60,100,20),(40,90,100,20)])
+    let g = app.shape("group",20,40,140,90,0)
+    g.id = 9
+    s.doc.layers[0].parent = 9
+    s.doc.layers[1].parent = 9
+    s.doc.layers.push(move g)
+    send(mut s,.Select(2))
+    let was = places_of(s.doc,3)
+    send(mut s,.Layout(app.flow_guess(s),0))
+    assert places_of(s.doc,3) == was && s.doc.layers.len() == 3
+    assert s.doc.layers[2].flow == "column" && s.doc.layers[2].gap == 10 && s.doc.layers[2].padding == 20
+}
+
+test "stack wraps editable layers and gap and padding reflow atomically" {
+    let s = layout_sample()
+    stacked(mut s,"row")
+    assert app.valid(s.doc) && s.doc.layers.len() == 4 && s.doc.layers[s.pick].kind == "group"
+    let g = s.doc.layers[s.pick]
+    assert g.w == 160 && g.h == 64 && s.doc.layers[0].parent == g.id
+    assert s.doc.layers[1].x == s.doc.layers[0].x+58
+    app.arrange(mut s,"gap",4)
+    assert s.doc.layers[s.pick].gap == 12 && s.doc.layers[1].x == s.doc.layers[0].x+62
+    app.arrange(mut s,"padding",4)
+    assert s.doc.layers[0].x == s.doc.layers[s.pick].x+16
+    app.arrange(mut s,"column",0)
+    assert s.doc.layers[1].y == s.doc.layers[0].y+32
+    app.arrange(mut s,"ungroup",0)
+    assert s.doc.layers.len() == 3 && s.doc.layers[0].parent == 0
+    send(mut s,.Undo)
+    assert s.doc.layers.len() == 4 && app.valid(s.doc)
+}
+
+test "nudge translates descendants as one and stops at the board edge" {
+    let s = layout_sample()
+    stacked(mut s,"column")
+    app.nudge(mut s,-1000,1)
+    assert s.doc.layers[s.pick].x == 0 && s.doc.layers[0].x == 12
+    assert s.past.it.len() == 2 && app.valid(s.doc)
+    app.nudge(mut s,-1,0)
+    assert s.past.it.len() == 2
+}
+
+test "distribute uses equal space between unequal widths with fixed endpoints" {
+    let s = layout_sample()
+    app.arrange(mut s,"distribute-x",0)
+    assert s.doc.layers[0].x == 20 && s.doc.layers[1].x == 115 && s.doc.layers[2].x == 200
+    app.arrange(mut s,"middle",0)
+    assert s.doc.layers[0].y == 85 && s.doc.layers[2].y == 75
+    app.arrange(mut s,"right",0)
+    assert s.doc.layers[0].x == 180 && s.doc.layers[1].x == 190
+}
+
+test "oversized stack is rejected before recording a change" {
+    let s = layout_sample()
+    s.doc.w = 260
+    s.doc.layers[0].w = 230
+    let before = app.svg(s.doc)
+    app.arrange(mut s,"row",0)
+    assert s.past.it.is_empty() && app.svg(s.doc) == before && s.doc.layers.len() == 3
+}
+
+test "column fill follows inner width and restores original width through undo" {
+    let s = layout_sample()
+    stacked(mut s,"column")
+    send(mut s,.Select(2))
+    app.arrange(mut s,"fill",0)
+    assert s.doc.layers[2].width_mode == "fill" && s.doc.layers[2].w == 50
+    assert s.doc.layers[2].fixed_w == 30
+    send(mut s,.Select(3))
+    app.arrange(mut s,"padding",4)
+    assert s.doc.layers[2].w == s.doc.layers[3].w-32
+    send(mut s,.Select(2))
+    app.arrange(mut s,"fixed",0)
+    assert s.doc.layers[2].w == 30 && s.doc.layers[2].width_mode == "fixed"
+    send(mut s,.Undo)
+    assert s.doc.layers[2].width_mode == "fill"
+}
+
+test "row fill divides residual space, retains fixed widths and restores both" {
+    let s = layout_sample()
+    stacked(mut s,"row")
+    s.doc.layers[3].w = 221
+    send(mut s,.Select(1))
+    send(mut s,.Tool("multi"))
+    send(mut s,.Select(2))
+    app.arrange(mut s,"fill",0)
+    assert s.doc.layers[0].w == 50
+    assert s.doc.layers[1].w+s.doc.layers[2].w == 131
+    assert s.doc.layers[1].w >= 65 && s.doc.layers[1].w <= 66
+    assert s.doc.layers[2].x+s.doc.layers[2].w == s.doc.layers[3].x+209
+    app.arrange(mut s,"fixed",0)
+    assert s.doc.layers[1].w == 40 && s.doc.layers[2].w == 30
+}
+
+test "free group fill preserves initial offset without disturbing siblings" {
+    let s = layout_sample()
+    s.doc.layers.push(app.Layer { kind:"group",id:9,x:10,y:15,w:260,h:200,ink:0 })
+    s.doc.layers[1].parent = 9
+    send(mut s,.Select(1))
+    app.arrange(mut s,"fill",0)
+    assert s.doc.layers[1].x == 22 && s.doc.layers[1].w == 236
+    assert s.doc.layers[1].y == 80 && s.doc.layers[0].x == 20
+    app.arrange(mut s,"fixed",0)
+    assert s.doc.layers[1].x == 100 && s.doc.layers[1].w == 40
+}
+
+test "fill on a free object is ignored without history" {
+    let s = layout_sample()
+    send(mut s,.Select(0))
+    app.arrange(mut s,"fill",0)
+    assert s.past.it.is_empty() && s.doc.layers[0].w == 50
+}

@@ -1,0 +1,523 @@
+namespace app.tests
+
+// The page as the assistant sends it back: the title larger, a search box under it, the note gone.
+fn revised(s:app.State,scope:str,change:str) -> str {
+    let before = std.json.encode<app.Board>(s.doc)
+    let d = s.doc.clone()
+    if change == "title" { d.layers[2].h = d.layers[2].h+8; d.layers[2].text = "HELLO" }
+    if change == "add" { let l = app.shape("rect",20,20,200,40,3); l.id = 900; d.layers.push(move l); d.next_id = 901 }
+    if change == "remove" { let _ = d.layers.remove(2) catch { _ => return "" } }
+    if change == "stray" { d.layers[0].ink = 5; d.layers[2].text = "HELLO" }
+    "{\"id\":\"rev-$change\",\"run\":\"r-1\",\"project\":\"${s.project}\",\"intent\":\"按要求改\",\"scope\":$scope,\"pages\":[{\"frame\":${s.active},\"before\":$before,\"after\":${std.json.encode<app.Board>(d)}}]}"
+}
+
+fn plain_run(state:str) -> str { run_body("r-1",1,1,state,"","") }
+
+// Asked about the title. The run is known.
+fn asked_desk() -> Desk {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Select(2))
+    act(mut d,.Ui(.Quick("标题大一点")))
+    act(mut d,.Ui(.QuickSend))
+    if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\"]}")
+    deliver(mut d,1,item(1,"run",plain_run("working")))
+    d
+}
+
+test "words about a selection stay beside it, count the seconds and draw no empty pages" {
+    let d = asked_desk()
+    assert d.s.link.it.asked.len() == 1 && d.s.link.it.asked[0].run == "r-1" && d.s.link.it.asked[0].about.ids == [d.s.doc.layers[2].id]
+    assert app.ghost_rows(d.s).is_empty() && app.count(d.s) == 1 && app.place_taken(d.s)
+    beat(mut d)
+    beat(mut d)
+    assert d.s.link.it.asked[0].secs >= 2
+    let i = d.s.link.it.asked.len()-1
+    act(mut d,.Ui(.StopAsked(i)))
+    assert waiting(d,"/v1/stop") == 1 && d.s.link.it.asked.is_empty()
+}
+
+test "the assistant keeps the selection it was asked about when the person selects something else" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Select(1))
+    act(mut d,.Ui(.Quick("大一点")))
+    act(mut d,.Ui(.QuickSend))
+    let first = reply(mut d,"/v1/sync",DONE).body.clone()
+    let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\"]}")
+    assert first.contains("\"target\":{\"page\":1,\"layers\":[${d.s.doc.layers[1].id}]}")
+    act(mut d,.Select(2))
+    beat(mut d)
+    beat(mut d)
+    assert waiting(d,"/v1/sync") == 0
+    // Once that is answered the new selection counts.
+    deliver(mut d,1,item(1,"run",plain_run("stopped")))
+    beat(mut d)
+    beat(mut d)
+    assert d.s.link.it.asked.is_empty()
+    assert waiting(d,"/v1/sync") == 1
+    let next = take_call(mut d,"/v1/sync").body.clone()
+    assert next.contains("\"target\":{\"page\":1")
+    assert next.contains("\"layers\":[${d.s.doc.layers[2].id}]")
+}
+
+test "a whole page can be asked about without selecting its layers" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Focus(1))
+    act(mut d,.Select(999))
+    d.s.shell.it.board = true
+    act(mut d,.Ui(.Quick("换成深色")))
+    act(mut d,.Ui(.QuickSend))
+    let sent = std.json.decode<Sent>(take_call(mut d,"/v1/sync").body)?
+    let scope = std.json.decode<app.ProposalData>(sent.selection)?
+    assert scope.scope.len() == d.s.doc.layers.len()
+}
+
+test "a change that was asked for shows in its place and is taken in one step with the selection kept" {
+    let d = asked_desk()
+    let old = d.s.doc.layers[2].h
+    let id = d.s.doc.layers[2].id
+    deliver(mut d,2,item(2,"revision",revised(d.s,"[$id]","title")))
+    assert d.s.link.it.asked.is_empty() && d.s.pending_edits.it.len() == 1 && d.s.doc.layers[2].h == old
+    let p = d.s.pending_edits.it[0].pages[0]
+    assert p.after.layers[2].h == old+8 && p.changed == 1 && p.added == 0 && p.marks.len() == 1
+    act(mut d,.Ui(.Before(true)))
+    assert d.s.link.it.before
+    act(mut d,.AcceptChanges)
+    assert d.s.doc.layers[2].h == old+8 && d.s.past.it.len() == 1 && app.count(d.s) == 1 && d.s.pick == 2
+    assert result_of(mut d).contains("accepted")
+    act(mut d,.Undo)
+    assert d.s.doc.layers[2].h == old && d.s.pick == 2
+}
+
+// The same change once more, said to go on from an earlier one.
+fn gone_on(s:app.State,scope:str,earlier:str) -> str {
+    let body = revised(s,scope,"add")
+    "{\"replaces\":[\"$earlier\"],${body[1..body.len()].clone()}"
+}
+
+test "a correction takes the place of the change that still waits, on the canvas too" {
+    let d = asked_desk()
+    let id = d.s.doc.layers[2].id
+    deliver(mut d,2,item(2,"revision",revised(d.s,"[$id]","title")))
+    assert app.open_item(d.s) == 2
+    deliver(mut d,3,item(3,"revision",gone_on(d.s,"[]","rev-title")))
+    assert d.s.link.it.cards.len() == 1 && d.s.link.it.cards[0].seq == 3 && app.open_item(d.s) == 3
+    let told = result_of(mut d)
+    assert told.contains("rev-title") && told.contains("stale") && told.contains("已并进后面的修改")
+    act(mut d,.AcceptChanges)
+    assert d.s.link.it.cards.is_empty() && app.layer_at(d.s.doc,900) != 256
+}
+
+test "a change of its own leaves the one that waits alone" {
+    let d = asked_desk()
+    deliver(mut d,2,item(2,"revision",revised(d.s,"[]","title")))
+    deliver(mut d,3,item(3,"revision",gone_on(d.s,"[]","rev-other")))
+    assert d.s.link.it.cards.len() == 2 && app.open_item(d.s) == 2
+}
+
+test "the history names the model that made a change, as it does for a new page" {
+    let d = asked_desk()
+    deliver(mut d,2,item(2,"run",signed(plain_run("working"))))
+    deliver(mut d,3,item(3,"revision",revised(d.s,"[${d.s.doc.layers[2].id}]","title")))
+    act(mut d,.AcceptChanges)
+    let e = d.s.log[d.s.log.len()-1].clone()
+    assert app.who_text(e.by) == "反重力 Gemini 4 Neon 画的，我采用" && e.by.run == "r-1"
+}
+
+test "a page that becomes shorter covers the whole old one, so its bar is not there twice" {
+    let p = sample_pane()
+    let before = p.s.doc.clone()
+    let shorter = before.clone()
+    shorter.h = before.h-200
+    let data = app.ProposalData { schema:1,project:p.s.project.clone(),frame:p.s.active,revision:p.s.revision,scope:[],id:"rev-1",intent:"短一点",changes:[] }
+    p.s.pending_edits.it.push(app.Proposal { data:move data,changes:[],enabled:[],summaries:[],from:1,pages:[app.redone(p.s.active,before,shorter)] })
+    let z = p.s.zoom.to_f32()/100.0
+    let world = ui.key("studio").child("desk").child("stage").child("redone").child("world")
+    tell(mut p,.Ui(.Before(false)))
+    let cover = p.w.rect_of(world.child("old").index(0).child("cover")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let sheet = p.w.rect_of(world.child("page").index(0).child("board")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert (sheet.h-shorter.h.to_f32()*z).abs() < 1.0
+    assert cover.y <= sheet.y && cover.y+cover.h >= sheet.y+before.h.to_f32()*z
+    assert cover.x <= sheet.x && cover.x+cover.w >= sheet.x+before.w.to_f32()*z
+    // The old page is shown as it is.
+    tell(mut p,.Ui(.Before(true)))
+    assert p.w.rect_of(world.child("old").index(0).child("cover")) is .None
+}
+
+test "layers can be added and removed, and what was not selected must stay" {
+    let d = asked_desk()
+    let id = d.s.doc.layers[2].id
+    let n = d.s.doc.layers.len()
+    deliver(mut d,2,item(2,"revision",revised(d.s,"[$id]","stray")))
+    assert d.s.link.it.cards.is_empty() && result_of(mut d).contains("invalid")
+    deliver(mut d,3,item(3,"revision",revised(d.s,"[$id]","add")))
+    act(mut d,.TakeItem(3))
+    assert d.s.doc.layers.len() == n+1 && result_of(mut d).contains("accepted")
+    deliver(mut d,4,item(4,"revision",revised(d.s,"[$id]","remove")))
+    act(mut d,.SeeItem(4))
+    assert d.s.pending_edits.it[0].pages[0].removed == 1 && app.proposal_words(d.s.pending_edits.it[0]) == "删除 1 处"
+    act(mut d,.AcceptChanges)
+    assert d.s.doc.layers.len() == n && app.count(d.s) == 0
+}
+
+test "a changed page is never overwritten" {
+    let d = asked_desk()
+    deliver(mut d,2,item(2,"revision",revised(d.s,"[]","title")))
+    assert d.s.pending_edits.it.len() == 1
+    act(mut d,.Edit("Mine"))
+    act(mut d,.AcceptChanges)
+    assert d.s.doc.layers[2].text == "Mine" && d.s.pending_edits.it.is_empty() && result_of(mut d).contains("stale")
+}
+
+test "changed values show in place too, and only the ticked ones" {
+    let d = desk()
+    let scope = connect(mut d)
+    deliver(mut d,1,item(1,"proposal",scope.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"").replace("\"after\":\"1\"","\"after\":\"4\"")))
+    // It came from outside, so it waits.
+    assert d.s.pending_edits.it.is_empty()
+    act(mut d,.SeeItem(1))
+    assert d.s.pending_edits.it[0].pages[0].after.layers[2].text == "WAVE" && d.s.doc.layers[2].text == "ORBIT"
+    act(mut d,.ToggleChange(0))
+    act(mut d,.ToggleChange(1))
+    assert std.json.encode<app.Board>(d.s.pending_edits.it[0].pages[0].after) == std.json.encode<app.Board>(d.s.doc)
+}
+
+test "another one asks the same again about the same things" {
+    let d = asked_desk()
+    deliver(mut d,2,item(2,"revision",revised(d.s,"[]","title")))
+    act(mut d,.Select(1))
+    act(mut d,.Ui(.Another))
+    assert d.s.pending_edits.it.is_empty() && d.s.pick == 2 && result_of(mut d).contains("rejected")
+    if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    let said = take_call(mut d,"/v1/chat").body.clone()
+    assert said.contains("换一种做法") && said.contains("标题大一点") && d.s.link.it.asked[0].about.words == "标题大一点"
+}
+
+test "nothing changed is said in clear words beside the selection" {
+    let d = asked_desk()
+    deliver(mut d,3,"${item(2,"message","{\"role\":\"agent\",\"text\":\"现在还不能改字号。\"}")},${item(3,"run",plain_run("done"))}")
+    assert d.s.link.it.asked[0].ended && d.s.link.it.asked[0].why == "现在还不能改字号。"
+    act(mut d,.Select(1))
+    act(mut d,.Ui(.CloseAsked(0,true)))
+    assert d.s.link.it.asked.is_empty() && d.s.pick == 2 && d.s.shell.it.quick == "标题大一点"
+}
+
+test "the change is decided with real presses beside the selection" {
+    let d = asked_desk()
+    let stage = ui.key("studio").child("desk").child("stage")
+    let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,1440.0,900.0) }
+    present(mut p)
+    assert p.w.rect_of(stage.child("quick")) is .None
+    deliver(mut d,2,item(2,"revision",revised(d.s,"[]","title")))
+    p.s = d.s.clone()
+    p.w.invalidate()
+    present(mut p)
+    let bar = stage.child("change").child("bar")
+    press_id(mut p,bar.child("sides").child("two").child("before"))
+    assert p.s.link.it.before
+    press_id(mut p,bar.child("sides").child("two").child("after"))
+    press_id(mut p,bar.child("take"))
+    assert p.s.doc.layers[2].text == "HELLO" && p.s.pending_edits.it.is_empty()
+}
+
+// ---- words with nothing selected ----
+
+// A change of these pages, the way the assistant sends it: a new layer on each.
+fn changed_pages(s:app.State,run:str,ids:Vec<u64>) -> str {
+    let out = ""
+    for id in ids {
+        let d = app.board_of(s,id) ?? s.doc.clone()
+        let before = std.json.encode<app.Board>(d)
+        let l = app.shape("rect",20,20,100,40,3)
+        l.id = 900
+        d.layers.push(move l)
+        d.next_id = 901
+        if !out.is_empty() { out.push(",") }
+        out.push("{\"frame\":$id,\"before\":$before,\"after\":${std.json.encode<app.Board>(d)}}")
+    }
+    "{\"id\":\"rev-$run-${ids[0]}\",\"run\":\"$run\",\"project\":\"${s.project}\",\"intent\":\"按要求改\",\"scope\":[],\"pages\":[$out]}"
+}
+
+// Three pages, the first one open, nothing selected, and words said in the conversation.
+fn said_desk() -> Desk {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Blank(390,844))
+    act(mut d,.Blank(390,844))
+    act(mut d,.Focus(1))
+    act(mut d,.Ui(.Deselect))
+    beat(mut d)
+    beat(mut d)
+    if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    d.s.link.it.text = "日期改成周六"
+    act(mut d,.Ui(.Send(900.0,800.0)))
+    while waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    d
+}
+
+fn answered(mut d:Desk) { let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\"]}") }
+
+fn shown_pages(d:Desk) -> Vec<u64> {
+    let out:Vec<u64> = []
+    if !d.s.pending_edits.it.is_empty() { for p in d.s.pending_edits.it[0].pages { out.push(p.frame) } }
+    out
+}
+
+test "a change asked for in words alone opens on the page by itself, and one from outside waits" {
+    let d = said_desk()
+    answered(mut d)
+    deliver(mut d,1,item(1,"revision",changed_pages(d.s,"r-9",[1])))
+    assert d.s.pending_edits.it.is_empty() && d.s.link.it.cards.len() == 1
+    deliver(mut d,2,item(2,"revision",changed_pages(d.s,"r-1",[1])))
+    assert shown_pages(d) == [1u64] && d.s.active == 1 && d.s.link.it.cards.len() == 2
+    let n = d.s.doc.layers.len()
+    act(mut d,.AcceptChanges)
+    assert d.s.doc.layers.len() == n+1 && result_of(mut d).contains("accepted")
+}
+
+test "a change that comes before the bridge names its run opens too" {
+    let d = said_desk()
+    deliver(mut d,1,item(1,"revision",changed_pages(d.s,"r-1",[1])))
+    assert d.s.pending_edits.it.is_empty()
+    answered(mut d)
+    assert shown_pages(d) == [1u64]
+}
+
+test "a change of other pages goes there, stays on the open page when that is one of them, and leaves a selection alone" {
+    let d = said_desk()
+    answered(mut d)
+    let at = d.s.others[1].id
+    deliver(mut d,1,item(1,"revision",changed_pages(d.s,"r-1",[at])))
+    assert shown_pages(d) == [at] && d.s.active == at
+    let e = said_desk()
+    answered(mut e)
+    let two = e.s.others[0].id
+    deliver(mut e,1,item(1,"revision",changed_pages(e.s,"r-1",[two,1])))
+    assert e.s.active == 1 && shown_pages(e) == [two,1u64]
+    assert app.other_pages(e.s) == [two]
+    act(mut e,.Focus(two))
+    assert app.other_pages(e.s) == [1u64] && shown_pages(e).len() == 2
+    // Out of sight it is brought into view.
+    let g = said_desk()
+    answered(mut g)
+    g.s.cx = 90000.0
+    deliver(mut g,1,item(1,"revision",changed_pages(g.s,"r-1",[1])))
+    assert app.in_sight(g.s) && g.s.active == 1
+    // Somebody who took hold of something meanwhile is not pulled away.
+    let f = said_desk()
+    answered(mut f)
+    act(mut f,.Select(1))
+    let far = f.s.others[0].id
+    deliver(mut f,1,item(1,"revision",changed_pages(f.s,"r-1",[far])))
+    assert f.s.active == 1 && f.s.pending_edits.it.is_empty() && f.s.link.it.cards.len() == 1
+}
+
+test "a run that drew new pages does not open the links it proposes for old ones" {
+    let d = said_desk()
+    answered(mut d)
+    deliver(mut d,1,item(1,"run",run_body("r-1",1,1,"done","",screen("home","首页","done"))))
+    deliver(mut d,2,item(2,"revision",changed_pages(d.s,"r-1",[1])))
+    assert d.s.pending_edits.it.is_empty() && d.s.link.it.cards.len() == 1
+}
+
+test "another one after words alone asks again about the pages that changed" {
+    let d = said_desk()
+    answered(mut d)
+    let two = d.s.others[0].id
+    deliver(mut d,1,item(1,"revision",changed_pages(d.s,"r-1",[1,two])))
+    act(mut d,.Ui(.Another))
+    assert d.s.pending_edits.it.is_empty() && result_of(mut d).contains("rejected")
+    while waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+    assert take_call(mut d,"/v1/chat").body.contains("日期改成周六")
+    assert d.s.link.it.asked[0].about.pages == [1u64,two]
+}
+
+test "the bar on the page names the other pages that change and goes to them" {
+    let d = said_desk()
+    answered(mut d)
+    let two = d.s.others[0].id
+    deliver(mut d,1,item(1,"revision",changed_pages(d.s,"r-1",[1,two])))
+    let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,1440.0,900.0) }
+    present(mut p)
+    let bar = ui.key("studio").child("desk").child("stage").child("change").child("bar")
+    assert button_names(p).contains("还改了「${app.frame_name(app.board_of(p.s,two) ?? p.s.doc,two)}」")
+    press_id(mut p,bar.child("next"))
+    assert p.s.active == two && p.w.rect_of(bar.child("take")) is .Some
+    press_id(mut p,bar.child("take"))
+    assert p.s.pending_edits.it.is_empty() && p.s.others.len() == 2
+}
+
+fn button_names(p:Pane) -> str {
+    let nodes:Vec<ui.engine.A11yNode> = []
+    let gone:Vec<u64> = []
+    let bytes:Vec<u8> = []
+    let _ = p.w.a11y.pack_full(mut nodes,mut gone,mut bytes)
+    let out = ""
+    for n in nodes {
+        if n.role != 7 { continue }
+        let from = n.label_at.to_u64()
+        let name:Vec<u8> = []
+        for b in bytes[from..from+n.label_len.to_u64()] { name.push(b) }
+        out.push(std.text.from_utf8(name) catch { _ => "?" })
+        out.push("|")
+    }
+    out
+}
+
+test "looking at a change of several pages stays on the open one" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Blank(390,844))
+    let two = d.s.active
+    act(mut d,.Focus(1))
+    deliver(mut d,1,item(1,"revision",changed_pages(d.s,"r-9",[two,1])))
+    act(mut d,.SeeItem(1))
+    assert d.s.active == 1 && shown_pages(d) == [two,1u64]
+    act(mut d,.AcceptChanges)
+    assert d.s.active == 1
+}
+
+// ---- where a change shows ----
+
+// Words alone changed another page: a phone page taller than the window, its title and the button at `low`.
+fn far_change(low:i32) -> Desk {
+    let d = said_desk()
+    answered(mut d)
+    d.s.zoom = 64
+    d.s.others[0].board.h = 1092
+    let at = d.s.others[0].id
+    let was = d.s.others[0].board.clone()
+    let now = was.clone()
+    for k in 0..2u64 { let l = app.shape("rect",16,if k == 0 { 48 } else { low },358,40,3); l.id = 900+k; now.layers.push(move l) }
+    now.next_id = 902
+    deliver(mut d,1,item(1,"revision","{\"id\":\"rev-far\",\"run\":\"r-1\",\"project\":\"${d.s.project}\",\"intent\":\"改标题\",\"scope\":[],\"pages\":[{\"frame\":$at,\"before\":${std.json.encode<app.Board>(was)},\"after\":${std.json.encode<app.Board>(now)}}]}"))
+    d
+}
+
+// The top and the bottom of the changed places on a stage this tall, and where the page begins.
+fn change_edges(s:app.State,h:f32) -> (f32,f32,f32) {
+    let z = s.zoom.to_f32()/100.0
+    let top = h*0.5+(s.by.to_f32()-s.cy)*z
+    let a = 100000.0f32
+    let b = 0.0f32
+    for p in s.pending_edits.it[0].pages { if p.frame == s.active { for m in p.marks { a = std.num.min(a,top+m.y.to_f32()*z); b = std.num.max(b,top+m.b.to_f32()*z) } } }
+    (top,a,b)
+}
+
+test "a change of a page taller than the window shows its name, the changed places and room for the bar" {
+    let d = far_change(300)
+    let (top,a,b) = change_edges(d.s,800.0)
+    // The bar above, the name of the page, then the page.
+    assert top-68.0 >= 48.0 && top < 160.0
+    assert a > top && b < 732.0 && d.s.zoom == 64
+    // Far down it is made smaller, as much as it takes.
+    let e = far_change(1000)
+    let (up,c,low) = change_edges(e.s,800.0)
+    assert up-68.0 >= 48.0 && c > up && low < 732.0 && e.s.zoom < 64 && e.s.zoom >= 47
+    // The button that goes to the next page shows it the same way.
+    act(mut e,.Focus(1))
+    act(mut e,.Focus(e.s.pending_edits.it[0].pages[0].frame))
+    let (again,_,_) = change_edges(e.s,800.0)
+    assert again-68.0 >= 48.0 && again < 160.0
+}
+
+test "the bar of a change stands above its page and covers nothing that changed" {
+    let d = far_change(300)
+    let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,1240.0,800.0) }
+    present(mut p)
+    let bar = p.w.rect_of(ui.key("studio").child("desk").child("stage").child("change").child("bar")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let (top,_,_) = change_edges(p.s,800.0)
+    assert bar.w > 100.0 && bar.y >= 48.0 && bar.y+bar.h <= top-24.0
+}
+
+fn apart(a:ui.canvas.Pt,wide:f32,b:ui.Rect) -> bool { a.x+wide <= b.x || a.x >= b.x+b.w || a.y+40.0 <= b.y || a.y >= b.y+b.h }
+
+test "a bar without room above keeps off the changed places and the page's own bars" {
+    // As tall as the window and more: the title is changed, the navigation ends above the tools.
+    let page = ui.Rect.new(345.0,60.0,250.0,690.0)
+    let title = ui.Rect.new(355.0,90.0,230.0,20.0)
+    let nav = ui.Rect.new(345.0,692.0,250.0,58.0)
+    let near:Vec<ui.Rect> = [ui.Rect.new(45.0,60.0,250.0,540.0),ui.Rect.new(645.0,60.0,250.0,600.0)]
+    let at = app.bar_spot(page,[title],near,450.0,940.0,820.0,0.64)
+    assert apart(at,450.0,title) && apart(at,450.0,nav) && at.y >= 48.0 && at.y <= 712.0
+    // With an empty place beside the page it goes there.
+    let side = app.bar_spot(ui.Rect.new(45.0,60.0,250.0,690.0),[ui.Rect.new(55.0,90.0,230.0,20.0)],[],450.0,940.0,820.0,0.64)
+    assert side.x >= 295.0 && side.x+450.0 <= 940.0
+    // Between two changed places there is room as well.
+    let low = ui.Rect.new(355.0,640.0,230.0,100.0)
+    let mid = app.bar_spot(page,[title,low],near,450.0,940.0,820.0,0.64)
+    assert apart(mid,450.0,title) && apart(mid,450.0,low)
+}
+
+// Words alone changed three pages as tall as this, each from its top to its bottom, in a window this wide.
+fn wide_change(w:f32,tall:i32) -> Pane {
+    let d = said_desk()
+    answered(mut d)
+    let pages = ""
+    d.s.doc.h = tall
+    for k in 0..d.s.others.len() { d.s.others[k].board.h = tall }
+    let ids:Vec<u64> = [d.s.active]
+    for f in d.s.others { ids.push(f.id) }
+    for id in ids {
+        let was = app.board_of(d.s,id) ?? continue
+        let now = was.clone()
+        for k in 0..9u64 { let l = app.shape("rect",16,60+k.to_i32()*(tall-160)/8,358,40,3); l.id = 900+k; now.layers.push(move l) }
+        now.next_id = 910
+        if !pages.is_empty() { pages.push(",") }
+        pages.push("{\"frame\":$id,\"before\":${std.json.encode<app.Board>(was)},\"after\":${std.json.encode<app.Board>(now)}}")
+    }
+    // The open page lies in the middle and can be seen whole, so nothing calls for another view but the bar.
+    d.s.zoom = 64
+    d.s.link.it.room_w = w-340.0
+    d.s.link.it.room_h = 820.0
+    app.center(mut d.s)
+    deliver(mut d,1,item(1,"revision","{\"id\":\"rev-wide\",\"run\":\"r-1\",\"project\":\"${d.s.project}\",\"intent\":\"换成深蓝色\",\"scope\":[],\"pages\":[$pages]}"))
+    let p = Pane { s:d.s.clone(),w:ui.Scene.open<app.Msg>(4096,w,820.0) }
+    present(mut p)
+    p
+}
+
+// The bar on the stage, and whether it touches a page or the name over one.
+fn bar_on_page(p:Pane) -> (ui.Rect,bool) {
+    let none = ui.Rect.new(0.0,0.0,0.0,0.0)
+    let stage = p.w.rect_of(ui.key("studio").child("desk").child("stage")) ?? none
+    let bar = p.w.rect_of(ui.key("studio").child("desk").child("stage").child("change").child("bar")) ?? none
+    bar.x -= stage.x
+    let over = bar.w < 100.0
+    let ids:Vec<u64> = [p.s.active]
+    for f in p.s.others { ids.push(f.id) }
+    for id in ids {
+        let b = app.board_of(p.s,id) ?? continue
+        let page = app.lies_at(p.s,id,app.Bounds { x:0,y:0,r:b.w,b:b.h },stage.w,stage.h)
+        // The name is as tall at every zoom.
+        if app.rects_meet(bar,ui.Rect.new(page.x,page.y-24.0,page.w,page.h+24.0)) { over = true }
+    }
+    (bar,over)
+}
+
+test "the bar of a change on several pages stands outside all of them" {
+    for w in [1280.0f32,900.0] {
+        let p = wide_change(w,948)
+        assert p.s.pending_edits.it.len() == 1 && p.s.pending_edits.it[0].pages.len() == 3
+        let (bar,over) = bar_on_page(p)
+        assert !over && bar.y >= 48.0 && bar.y+bar.h <= 752.0
+    }
+}
+
+test "a page that changes far beyond the window keeps the bar over its name" {
+    for w in [1280.0f32,900.0] {
+        let p = wide_change(w,3000)
+        let (bar,over) = bar_on_page(p)
+        let (_,first,_) = change_edges(p.s,820.0)
+        assert !over && bar.y >= 48.0 && first > bar.y+bar.h && first < 700.0
+    }
+}
+
+test "a bar goes past the next page before it goes onto its own" {
+    let next = ui.Rect.new(335.0,60.0,150.0,690.0)
+    let at = app.bar_spot(ui.Rect.new(45.0,60.0,250.0,690.0),[ui.Rect.new(55.0,90.0,230.0,20.0)],[next],430.0,940.0,820.0,0.64)
+    assert at.x >= 485.0 && at.x+430.0 <= 940.0
+}

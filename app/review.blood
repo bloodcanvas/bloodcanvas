@@ -1,0 +1,352 @@
+namespace app
+
+// One at a time: what waits for a decision, large, with a key for each answer. A refusal is only told
+// to the assistant once the person leaves, so that it can be taken back until then.
+
+/// An answer given here: "take", "no" or "later".
+pub struct Answer { pub seq:u64,pub what:str }
+
+@derive(std.Default)
+pub struct Review { pub on:bool = false,pub given:Vec<Answer> = [],pub look:Lens = Lens {} }
+
+/// How the pages under review are looked at: nearer than all at once, and moved. It goes with the one it was made for.
+@derive(Copy)
+pub struct Lens { pub seq:u64 = 0,pub near:f32 = 1.0,pub x:f32 = 0.0,pub y:f32 = 0.0,pub held:bool = false,px:f32 = 0.0,py:f32 = 0.0,ox:f32 = 0.0,oy:f32 = 0.0,pub w:f32 = 0.0,pub h:f32 = 0.0 }
+
+fn answered(s:State,seq:u64) -> bool {
+    for a in s.shell.it.review.given { if a.seq == seq { return true } }
+    false
+}
+
+/// What still waits for an answer, in the order it came.
+pub fn waiting_for(s:State) -> Vec<u64> {
+    let out:Vec<u64> = []
+    for c in s.link.it.cards { if !c.aside && !(s.shell.it.review.on && answered(s,c.seq)) { out.push(c.seq) } }
+    out
+}
+
+/// The one being looked at, or 0 when all have an answer.
+pub fn in_view(s:State) -> u64 { let all = waiting_for(s); if all.is_empty() { 0 } else { all[0] } }
+
+fn begin_review(mut s:State,mut fx:fast.Fx<Msg>) {
+    if waiting_for(s).len() < 2 { return }
+    if !s.pending_edits.it.is_empty() && open_item(s) == 0 { s.note.it = "请先结束当前操作"; return }
+    close_item(mut s)
+    s.shell.it.review = Review { on:true,given:[] }
+    show_next(mut s,mut fx)
+}
+
+// A change is opened to be seen as it would be. One that no longer fits closes itself, and the next one follows.
+fn show_next(mut s:State,mut fx:fast.Fx<Msg>) {
+    for _ in 0..s.link.it.cards.len()+1 {
+        let seq = in_view(s)
+        if open_item(s) != seq { close_item(mut s) }
+        if seq == 0 { return }
+        let i = card_index(s,seq)
+        if !s.link.it.cards[i].pages.is_empty() || open_item(s) == seq { return }
+        let note = s.note.it.clone()
+        if open_proposal(mut s,i,mut fx) { s.note.it = note; return }
+        if card_index(s,seq) < s.link.it.cards.len() { s.shell.it.review.given.push(Answer { seq,what:"later" }) }
+    }
+}
+
+fn leave_review(mut s:State,mut fx:fast.Fx<Msg>) {
+    let given = std.mem.take(mut s.shell.it.review).given
+    close_item(mut s)
+    for a in given { if a.what == "no" { finish_item(mut s,a.seq,"rejected",mut fx) } }
+    fx.ui.focus(page_id())
+}
+
+fn forget_answer(mut s:State) {
+    let n = s.shell.it.review.given.len()
+    if n > 0 { let _ = s.shell.it.review.given.remove(n-1) catch { _ => return } }
+}
+
+fn judge(mut s:State,what:str,mut fx:fast.Fx<Msg>) {
+    if what == "start" { begin_review(mut s,mut fx); return }
+    if !s.shell.it.review.on { return }
+    let seq = in_view(s)
+    match what {
+        "leave" => leave_review(mut s,mut fx)
+        "back" => { forget_answer(mut s); show_next(mut s,mut fx) }
+        "say" => if seq != 0 { say_change(mut s,seq,mut fx) }
+        _ => if seq != 0 && (what == "no" || what == "later") {
+            s.shell.it.review.given.push(Answer { seq,what:what.clone() })
+            show_next(mut s,mut fx)
+        }
+    }
+}
+
+// Out of here, to the words: beside what a change was about, or in the conversation for a direction.
+fn say_change(mut s:State,seq:u64,mut fx:fast.Fx<Msg>) {
+    let c = s.link.it.cards[card_index(s,seq)].clone()
+    leave_review(mut s,mut fx)
+    if c.pages.is_empty() {
+        if !to_frame(mut s,c.frame) { return }
+        if c.about.ids.is_empty() { choose(mut s,256); s.shell.it.board = true } else { pick_ids(mut s,c.about.ids) }
+        ask_about(mut s,"beside",mut fx)
+        return
+    }
+    if s.link.it.text.trim().is_empty() {
+        let r = run_index(s,c.run)
+        let name = if r < s.link.it.runs.len() { way_name(s.link.it.runs[r]) } else { short(c.intent,24) }
+        s.link.it.text = "在「$name」的基础上改："
+    }
+    ask_about(mut s,"side",mut fx)
+}
+
+// Those settled up to the place of the inbox are no longer listed one by one.
+fn settled_item(s:State,seq:u64) -> bool { seq <= s.inbox_at || holds(s.inbox_done,seq) }
+
+/// After a page was taken or a step undone the next one comes by itself. The last one taken shows on the canvas.
+fn review_goes_on(mut s:State,taken:u64,undone:bool,mut fx:fast.Fx<Msg>) {
+    if !s.shell.it.review.on { return }
+    if taken != 0 && card_index(s,taken) == s.link.it.cards.len() && settled_item(s,taken) {
+        s.shell.it.review.given.push(Answer { seq:taken,what:"take" })
+        if in_view(s) == 0 { leave_review(mut s,mut fx); return }
+    }
+    let n = s.shell.it.review.given.len()
+    if undone && n > 0 && s.shell.it.review.given[n-1].what == "take" { forget_answer(mut s) }
+    show_next(mut s,mut fx)
+}
+
+/// What takes back the last answer. A page that was taken is undone like anything else.
+fn take_back(s:State) -> Msg {
+    let n = s.shell.it.review.given.len()
+    if n > 0 && s.shell.it.review.given[n-1].what == "take" { Msg.Undo } else { Msg.Ui(.Judge("back")) }
+}
+
+// ---- what is seen ----
+
+fn review_view(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let all = waiting_for(s)
+    let given = s.shell.it.review.given.len()
+    let seq = in_view(s)
+    let i = card_index(s,seq)
+    let there = i < s.link.it.cards.len()
+    let w = v.width()-e.safe.left-e.safe.right
+    let h = v.height()-e.safe.top-e.safe.bottom
+    let room = std.num.max(80.0f32,h-53.0-84.0)
+    let white = fill(mut v,0xffffff)
+    let soft = fill(mut v,SOFT)
+    let r = if there { run_index(s,s.link.it.cards[i].run) } else { s.link.it.runs.len() }
+    let known = r < s.link.it.runs.len()
+    v.key(.Escape,ui.Mods {},Msg.Ui(.Judge("leave")))
+    if given > 0 {
+        v.key(.Char { ch:122 },ui.Mods {},take_back(s))
+        v.key(.Char { ch:122 },ui.Mods { cmd:true },take_back(s))
+    }
+    if there {
+        v.key(.Right,ui.Mods {},.TakeItem(seq))
+        v.key(.Left,ui.Mods {},Msg.Ui(.Judge("no")))
+        v.key(.Down,ui.Mods {},Msg.Ui(.Judge("later")))
+        v.key(.Up,ui.Mods {},Msg.Ui(.Judge("say")))
+        for ch in [43u32,61] { v.key(.Char { ch },ui.Mods {},Msg.Ui(.PeekTo("in",w,room))) }
+        v.key(.Char { ch:45 },ui.Mods {},Msg.Ui(.PeekTo("out",w,room)))
+        v.key(.Char { ch:48 },ui.Mods {},Msg.Ui(.PeekTo("all",w,room)))
+    } else { v.key(.Enter,ui.Mods {},Msg.Ui(.Judge("leave"))) }
+    v.stack("review",ui.Box { h:.Fill,style:soft,pad:e.safe }) { mut v =>
+        whole_frame(mut v,s,e,0)
+        v.col("all",ui.Box { h:.Fill }) { mut v =>
+            v.row("head",ui.Box { h:.Fixed(52.0),align:.Center,gap:10.0,pad:ui.Insets { left:if e.platform is .Desktop { 84.0 } else { 16.0 },top:0.0,right:16.0,bottom:0.0 },style:white }) { mut v =>
+                if there {
+                    let c = s.link.it.cards[i]
+                    let name = if known && !c.pages.is_empty() { way_name(s.link.it.runs[r]) } else if c.pages.is_empty() { "对画板的修改" } else { "新页面 · ${c.pages.len()} 屏" }
+                    words(mut v,"count","${given+1} / ${given+all.len()}",13.0,ui.FACE_SEMIBOLD,MUTED)
+                    words(mut v,"name",cut_to(name,13.0,220.0),13.0,ui.FACE_SEMIBOLD,INK)
+                    if known && by_known(s.link.it.runs[r].by) { by_line(mut v,"by",s.link.it.runs[r].by,260.0) }
+                    let why = if known && !s.link.it.runs[r].why.is_empty() { s.link.it.runs[r].why.clone() } else { c.intent.clone() }
+                    words_fill(mut v,"why",cut_to(short(why,96),12.0,std.num.max(40.0f32,w-760.0)),12.0,ui.FACE_REGULAR,MUTED)
+                } else { words_fill(mut v,"name","都看过了",13.0,ui.FACE_SEMIBOLD,INK) }
+                push_button(mut v,"leave","回到画布",0,68.0,.Ui(.Judge("leave")))
+            }
+            rule(mut v,"line")
+            v.col("body",ui.Box { h:.Fixed(room),align:.Center,justify:.Center }) { mut v =>
+                if there { shown_pages(mut v,s,i,w,room,e.platform is .Web) } else { review_sum(mut v,s) }
+            }
+        }
+        if there { answers(mut v,s,seq,w,h) }
+        toast(mut v,s,w,h,112.0)
+    }
+}
+
+// A change shows each page before and after.
+fn review_pages(s:State,i:u64) -> (Vec<Board>,Vec<str>) {
+    let c = s.link.it.cards[i]
+    let pages:Vec<Board> = []
+    let names:Vec<str> = []
+    if c.pages.is_empty() {
+        if s.pending_edits.it.is_empty() { return (pages,names) }
+        for p in s.pending_edits.it[0].pages {
+            pages.push(p.before.clone())
+            names.push("改前")
+            pages.push(p.after.clone())
+            names.push("改后")
+        }
+    } else {
+        for k in 0..c.pages.len() {
+            pages.push(c.pages[k].clone())
+            names.push(if c.pages[k].name.is_empty() { "页面 ${k+1}" } else { c.pages[k].name.clone() })
+        }
+    }
+    (pages,names)
+}
+
+// Where the pages stand: `cw` by `ch` is the room of one, x,y the corner of the first, `whole` its scale when all are seen.
+@derive(Copy)
+struct Rows { cw:f32,ch:f32,across:u64,rows:u64,x:f32,y:f32,wide:f32,tall:f32,whole:f32 }
+
+// All pages side by side, as large as they can be: one row when it can still be read there, else more rows.
+fn review_rows(pages:Vec<Board>,w:f32,h:f32,near:f32) -> Rows {
+    let most_w:f32 = 1.0
+    let most_h:f32 = 1.0
+    for d in pages { most_w = std.num.max(most_w,d.w.to_f32()); most_h = std.num.max(most_h,d.h.to_f32()) }
+    let n = std.num.max(1u64,pages.len())
+    let tall = h-48.0
+    let one = std.num.min(tall/most_h,(w-48.0-24.0*(n-1).to_f32())/(n.to_f32()*most_w))
+    let z = std.num.min(1.0f32,if most_w*one < 220.0 && n > 1 { std.num.min((w-48.0)/most_w,std.num.max(240.0/most_w,tall*0.8/most_h)) } else { one })
+    let across = std.num.clamp(((w-48.0+24.0)/(most_w*z+24.0)).to_u64(),1u64,n)
+    let rows = (n+across-1)/across
+    let cw = most_w*z*near
+    let ch = most_h*z*near
+    let wide = across.to_f32()*(cw+24.0)-24.0
+    let high = rows.to_f32()*(ch+48.0)-24.0
+    Rows { cw,ch,across,rows,wide,tall:high,whole:z,x:if wide+48.0 <= w || near <= 1.0 { (w-wide)*0.5 } else { 24.0 },y:if high+24.0 <= h { (h-high)*0.5 } else { 12.0 } }
+}
+
+fn lens(s:State) -> Lens {
+    let seq = in_view(s)
+    if s.shell.it.review.look.seq == seq { s.shell.it.review.look } else { Lens { seq } }
+}
+
+// The pages may be pushed aside, but part of them always stays in sight.
+fn kept(at:f32,rest:f32,long:f32,room:f32) -> f32 {
+    let slack = room*0.4
+    std.num.clamp(at,std.num.min(rest,room-24.0-long)-slack,std.num.max(rest,24.0)+slack)-rest
+}
+
+fn set_lens(mut s:State,l:Lens,r:Rows) {
+    let out = l
+    out.x = kept(r.x+l.x,r.x,r.wide,l.w)
+    out.y = kept(r.y+l.y,r.y,r.tall,l.h)
+    s.shell.it.review.look = out
+}
+
+// Nearer or farther, with what is at px,py staying there.
+fn nearer(mut s:State,l:Lens,to:f32,px:f32,py:f32) {
+    let pages = review_pages(s,card_index(s,l.seq)).0
+    let a = review_rows(pages,l.w,l.h,l.near)
+    let near = std.num.clamp(to,0.5,std.num.max(1.0f32,8.0/a.whole))
+    let b = review_rows(pages,l.w,l.h,near)
+    let k = near/l.near
+    let out = l
+    out.near = near
+    out.x = px-(px-a.x-l.x)*k-b.x
+    out.y = py-(py-a.y-l.y)*k-b.y
+    set_lens(mut s,out,b)
+}
+
+fn peek(mut s:State,e:ui.InputEvent) {
+    if !s.shell.it.review.on || card_index(s,in_view(s)) >= s.link.it.cards.len() { return }
+    let l = lens(s)
+    l.w = e.rect.w
+    l.h = e.rect.h
+    let r = review_rows(review_pages(s,card_index(s,l.seq)).0,l.w,l.h,l.near)
+    match e.kind {
+        .Down { clicks,.. } => {
+            if clicks == 2 { nearer(mut s,l,if l.near > 1.01 { 1.0 } else { std.num.max(2.0f32,1.0/r.whole) },e.x,e.y); return }
+            l.held = true
+            l.px = e.x; l.py = e.y; l.ox = l.x; l.oy = l.y
+            set_lens(mut s,l,r)
+        }
+        .Move if l.held => { l.x = l.ox+e.x-l.px; l.y = l.oy+e.y-l.py; set_lens(mut s,l,r) }
+        .Up { .. } | .Cancel => { l.held = false; set_lens(mut s,l,r) }
+        .Wheel { dx,dy,precise } => {
+            // A wheel with steps goes through more pages than fit, and otherwise comes nearer, as on the canvas.
+            if e.mods.cmd || e.mods.ctrl || (!precise && r.tall+24.0 <= l.h) { nearer(mut s,l,l.near*std.num.clamp(1.0-dy/240.0,0.5,2.0),e.x,e.y) }
+            else { l.x -= dx; l.y -= dy; set_lens(mut s,l,r) }
+        }
+        _ => {}
+    }
+}
+
+/// From the keyboard: "in", "out", or all pages at once again.
+fn peek_to(mut s:State,how:str,w:f32,h:f32) {
+    if !s.shell.it.review.on || card_index(s,in_view(s)) >= s.link.it.cards.len() { return }
+    let l = lens(s)
+    l.w = w
+    l.h = h
+    if how == "all" { s.shell.it.review.look = Lens {}; return }
+    nearer(mut s,l,l.near*(if how == "in" { 1.25f32 } else { 0.8 }),l.w*0.5,l.h*0.5)
+}
+
+fn shown_pages(mut v:ui.View<Msg>,s:State,i:u64,w:f32,h:f32,flat:bool) {
+    let c = s.link.it.cards[i]
+    let (pages,names) = review_pages(s,i)
+    if pages.is_empty() { return }
+    let l = lens(s)
+    let r = review_rows(pages,w,h,l.near)
+    let left = r.x+l.x
+    let top = r.y+l.y
+    let come = v.style(arrives(ui.Style { clip_children:true }))
+    v.stack("one-${c.seq}",ui.Box { w:.Fixed(w),h:.Fixed(h),style:come }) { mut v =>
+        v.stack("pages",ui.Box { w:.Fixed(w),h:.Fixed(h) }) { mut v =>
+            for row in 0..r.rows {
+                let y = top+row.to_f32()*(r.ch+48.0)
+                if y > h || y+r.ch+24.0 < 0.0 { continue }
+                let from = row*r.across
+                let to = std.num.min(from+r.across,pages.len())
+                v.stack("place-$row",ui.Box { h:.Fill,pad:offset(left,y) }) { mut v =>
+                    v.row("row-$row",ui.Box { w:.Fixed((to-from).to_f32()*(r.cw+24.0)-24.0),h:.Fixed(r.ch+24.0),gap:24.0 }) { mut v =>
+                        for k in from..to {
+                            v.col_ix(k,ui.Box { w:.Fixed(r.cw),gap:6.0 }) { mut v =>
+                                words(mut v,"name",cut_to(names[k],12.0,r.cw),12.0,ui.FACE_REGULAR,if names[k] == "改后" { BLUE } else { MUTED })
+                                let x = left+(k-from).to_f32()*(r.cw+24.0)
+                                if x < w && x+r.cw > 0.0 { proof(mut v,pages[k],r.cw,r.ch,flat) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.on_input { move e => peek_input(l.held,e) }
+    }
+}
+
+fn peek_input(held:bool,e:ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } | .Wheel { .. } => .Send(Msg.Ui(.Peek(e.clone())))
+        .Move | .Up { .. } | .Cancel => if held { .Send(Msg.Ui(.Peek(e.clone()))) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+fn answers(mut v:ui.View<Msg>,s:State,seq:u64,w:f32,h:f32) {
+    let back = !s.shell.it.review.given.is_empty()
+    let way = !s.link.it.cards[card_index(s,seq)].pages.is_empty()
+    let wide:f32 = if back { 482.0 } else { 402.0 }
+    v.stack("answers",floats((w-wide)*0.5,h-62.0)) { mut v =>
+        v.row("bar",ui.Box { w:.Fixed(wide),h:.Fixed(44.0),align:.Center,gap:8.0,pad:ui.Insets.xy(8.0,0.0),style:floating(mut v,10.0) }) { mut v =>
+            if back { push_button(mut v,"back","撤回  Z",0,72.0,take_back(s)) }
+            push_button(mut v,"no","←  不要",0,72.0,.Ui(.Judge("no")))
+            push_button(mut v,"later","↓  稍后",0,72.0,.Ui(.Judge("later")))
+            push_button(mut v,"say","↑  说说怎么改",0,104.0,.Ui(.Judge("say")))
+            push_button(mut v,"take",if way { "用这个  →" } else { "采用  →" },1,114.0,.TakeItem(seq))
+        }
+    }
+}
+
+fn review_sum(mut v:ui.View<Msg>,s:State) {
+    let count_of = [0u64,0u64,0u64]
+    for a in s.shell.it.review.given { count_of[if a.what == "take" { 0 } else if a.what == "no" { 1 } else { 2 }] += 1 }
+    let come = v.style(arrives(card_look(13.0)))
+    v.col("sum",ui.Box { w:.Fixed(280.0),h:.Fixed(124.0),align:.Center,justify:.Center,gap:8.0,style:come }) { mut v =>
+        words(mut v,"title","都看过了",14.0,ui.FACE_SEMIBOLD,INK)
+        let st = v.style(ui.Style { color:tint(MUTED),font:ui.Font.aligned(12.0,ui.FACE_REGULAR,.Center) })
+        v.text_box("how","采用 ${count_of[0]} · 不要 ${count_of[1]} · 稍后 ${count_of[2]}",.Fixed(240.0),.Fixed(18.0),st)
+        v.row("do",ui.Box { w:.Fixed(170.0),h:.Fixed(HIT),gap:8.0 }) { mut v =>
+            push_button(mut v,"back","撤回  Z",0,76.0,take_back(s))
+            push_button(mut v,"done","完成  ↩",1,86.0,.Ui(.Judge("leave")))
+        }
+    }
+}

@@ -1,0 +1,30 @@
+flowchart TD
+  U([用户]) --> W[Web 端<br/>React]
+  U --> M[移动端<br/>iOS / Android]
+  W --> CDN[静态资源 CDN]
+  W -->|HTTPS| GW{{API 网关}}
+  M -->|HTTPS| GW
+  subgraph svc [业务服务]
+    AUTH[认证服务]
+    ORD[订单服务]
+    PAY[支付服务]
+    INV[库存服务]
+    ORD -->|扣减| INV
+    ORD -->|发起支付| PAY
+  end
+  GW --> AUTH
+  GW --> ORD
+  GW --> PAY
+  subgraph data [数据层]
+    PG[(PostgreSQL)]
+    RD[(Redis 缓存)]
+    MQ[[消息队列 Kafka]]
+  end
+  AUTH --> RD
+  ORD --> PG
+  INV --> PG
+  PAY --> PG
+  ORD -.->|订单事件| MQ
+  MQ -.-> NOTI[通知服务]
+  NOTI --> SMS[/短信与邮件/]
+  PAY <-->|回调| ALI[第三方支付平台]

@@ -1,0 +1,6 @@
+/// Diagrams written as Mermaid text, laid out and kept as ordinary nodes of a scene. See README.md.
+Package {
+    name: "diagram"
+    caps: []
+    deps: [Dep { name: "engine", caps: [] }]
+}

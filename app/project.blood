@@ -1,0 +1,298 @@
+namespace app
+
+@derive(std.Json)
+pub struct Comment {
+    pub id:str
+    pub frame:u64
+    pub node:u64
+    pub x:i32
+    pub y:i32
+    pub text:str
+    pub done:bool = false
+    // Who settled it, who wrote it and when, and which remark it answers. See remarks.blood.
+    pub settled:str = ""
+    pub by:str = ""
+    pub at:u64 = 0
+    pub about:str = ""
+    /// The team project it belongs to. Empty: only on this computer.
+    pub home:str = ""
+}
+
+@derive(std.Json)
+struct Feedback { project:str,revision:u64,comments:Vec<Comment> }
+
+@derive(std.Json)
+pub struct Project {
+    pub reserve:u64 = 1
+    pub schema:u64
+    pub project:str
+    /// What people call it. Empty in files from before it was kept.
+    pub title:str = ""
+    pub revision:u64
+    pub start:u64
+    pub active:u64
+    pub next_id:u64
+    pub frames:Vec<Frame>
+    pub notes:Vec<Sticky>
+    pub comments:Vec<Comment>
+}
+
+pub fn project_data(s:State) -> Project {
+    let frames = s.others.clone()
+    frames.push(frame(s,s.doc.clone()))
+    Project { reserve:s.reserve,schema:1,project:s.project.clone(),title:s.title.clone(),revision:s.revision,start:s.start_id,active:s.active,
+        next_id:s.next_id,frames:move frames,notes:[],comments:[] }
+}
+
+// Shared projects contain editable artwork. Review text belongs to the local workspace.
+fn checkpoint(s:State) -> Step {
+    let p = project_data(s)
+    p.notes = s.notes.clone()
+    p.comments = s.comments.clone()
+    Step { snapshot:[move p] }
+}
+
+fn restore_project(mut s:State,p:Project) -> Step {
+    let inverse = checkpoint(s)
+    if p.project != s.project {
+        s.exported_scope.it = ""
+        s.pending_edits.it.clear()
+        s.changes.it.clear()
+    }
+    s.others.clear()
+    for f in p.frames {
+        if f.id == p.active { install(mut s,f.clone()) }
+        else { s.others.push(f.clone()) }
+    }
+    if p.project != "local" || s.project == "local" { s.project = p.project.clone() }
+    s.next_id = std.num.max(s.next_id,p.next_id)
+    s.reserve = std.num.max(s.reserve,p.reserve)
+    s.start_id = p.start
+    s.notes = p.notes.clone()
+    s.comments = p.comments.clone()
+    s.revision = std.num.max(s.revision,p.revision)
+    center(mut s)
+    inverse
+}
+
+// What `valid` does not look at: the action, its target and the image preview.
+fn valid_extras(l:Layer) -> bool {
+    if l.action != "" && l.action != "navigate" && l.action != "back" && l.action != "reset" { return false }
+    l.target <= 9007199254740991 && (l.preview.len() == 0 || l.preview.len() == 1089)
+}
+
+fn valid_project(p:Project) -> bool {
+    if p.reserve > 9007199254740735 || p.schema != 1 || p.project.is_empty() || p.project.len() > 128 || p.frames.is_empty() || p.frames.len() > 1000 || p.next_id > 9007199254740991 || p.revision > 9007199254740991 { return false }
+    if p.comments.len() > 2000 || p.notes.len() > 2000 { return false }
+    for n in p.notes {
+        if n.x < -10000000 || n.y < -10000000 || n.x > 10000000 || n.y > 10000000 || n.text.len() > 256 || n.lines.len() > 6 { return false }
+        for line in n.lines { if line.len() > 256 { return false } }
+    }
+    for c in p.comments { if c.text.len() > MOST_REMARK || c.id.len() > 128 || c.x < 0 || c.y < 0 || c.x > MOST_SIDE || c.y > MOST_SIDE { return false } }
+    let active = false
+    let start = false
+    for i in 0..p.frames.len() {
+        let f = p.frames[i]
+        if f.id == 0 || f.id >= p.next_id || !valid(f.board) || f.board.next_id > 9007199254740991 { return false }
+        if f.x < -10000000 || f.y < -10000000 || f.x > 10000000 || f.y > 10000000 { return false }
+        if f.id == p.active { active = true }
+        if f.id == p.start { start = true }
+        for j in 0..i { if p.frames[j].id == f.id { return false } }
+        for k in 0..f.board.layers.len() {
+            let l = f.board.layers[k]
+            if !valid_extras(l) { return false }
+            if l.id == 0 || l.id >= f.board.next_id { return false }
+            for j in 0..k { if f.board.layers[j].id == l.id { return false } }
+        }
+    }
+    active && start
+}
+
+fn load_project(mut s:State,t:str) {
+    s.note.it = "项目格式或版本无效，已保留原稿"
+    if t.len() > MOST_PROJECT { return }
+    let p = std.json.decode<Project>(t) catch { _ => return }
+    if !valid_project(p) { return }
+    if p.project == s.project {
+        p.notes = s.notes.clone()
+        p.comments = s.comments.clone()
+    }
+    s.exported_scope.it = ""
+    s.pending_edits.it.clear()
+    s.changes.it.clear()
+    s.jobs.it.clear()
+    if p.project == "local" { rename_origins(mut s,"") }
+    let inverse = restore_project(mut s,p)
+    inverse.action = "load"
+    inverse.named = true
+    inverse.title = s.title.clone()
+    s.title = short(p.title.trim(),MOST_TITLE)
+    record(mut s,move inverse)
+    s.zoom = if s.doc.w > 800 { 42 } else { 70 }
+    s.note.it = "已载入项目，可撤销"
+}
+
+fn feedback(mut s:State,t:str) {
+    s.note.it = "批注包无效或项目不匹配"
+    if t.len() > MOST_MESSAGE { return }
+    let p = std.json.decode<Feedback>(t) catch { _ => return }
+    if p.project != s.project || p.comments.len() > 1000 { return }
+    for c in p.comments {
+        if c.text.trim().is_empty() || c.text.len() > MOST_WORDS || c.id.is_empty() || c.id.len() > 128 || c.x < 0 || c.y < 0 || c.x > MOST_SIDE || c.y > MOST_SIDE { return }
+    }
+    let n = s.comments.len()
+    for c in p.comments {
+        let seen = false
+        for old in s.comments { if c.id == old.id { seen = true; break } }
+        if !seen { let item = c.clone(); item.done = false; s.comments.push(move item) }
+    }
+    s.note.it = "新增 ${s.comments.len()-n} 条 · 来自版本 ${p.revision}"
+}
+
+fn locate(mut s:State,i:u64) {
+    if i >= s.comments.len() { return }
+    let c = s.comments[i].clone()
+    activate(mut s,c.frame)
+    if s.active != c.frame { s.note.it = "画板已移除，批注待定位"; return }
+    choose(mut s,NO_LAYER)
+    s.cx = s.bx.to_f32()+c.x.to_f32()
+    s.cy = s.by.to_f32()+c.y.to_f32()
+    if c.node == 0 { return }
+    for k in 0..s.doc.layers.len() {
+        if s.doc.layers[k].id == c.node { choose(mut s,k); fit_selection(mut s,480.0,480.0); return }
+    }
+    s.note.it = "对象已移除，保留原始位置"
+}
+
+fn has_frame(s:State,id:u64) -> bool {
+    if s.active == id { return true }
+    for f in s.others { if f.id == id { return true } }
+    false
+}
+
+fn set_link(mut s:State,a:str,id:u64) {
+    if s.pick >= s.doc.layers.len() || s.doc.layers[s.pick].locked || count(s) != 1 { return }
+    if a == "navigate" && !has_frame(s,id) { return }
+    if a != "navigate" && a != "" && a != "reset" && a != "back" { return }
+    let old = s.doc.clone()
+    s.doc.layers[s.pick].action = a.clone()
+    s.doc.layers[s.pick].target = if a == "navigate" { id } else { 0 }
+    remember(mut s,move old)
+}
+
+fn handle_project(mut s:State,msg:Msg,mut fx:fast.Fx<Msg>) -> bool {
+    match msg {
+        .Play(_) | .Present | .Reset | .Hotspot(_,_) | .Back | .Follow(_) | .Tour(_) => play(mut s,msg,mut fx)
+        _ if s.play.it != 0 => {}
+        .Tab(t) => s.tab.it = t.clone()
+        .StartHere => {
+            let old = checkpoint(s)
+            s.start_id = s.active
+            record(mut s,move old)
+        }
+        .Link(a,id) => set_link(mut s,a,id)
+        .Rename(t) => {
+            let name = if t.len() > MOST_BOARD { short_name(mut s,t,MOST_BOARD) } else { t.clone() }
+            let old = s.doc.clone()
+            s.doc.name = move name
+            remember(mut s,move old)
+        }
+        .Identity(t,publish) => {
+            name_project(mut s,t)
+            deliver_file(mut s,mut fx,publish)
+        }
+        .ProjectCopy => deliver_file(mut s,mut fx,false)
+        .LoadProject(t) => load_project(mut s,t)
+        .Reviews(t) => feedback(mut s,t)
+        .Locate(i) => locate(mut s,i)
+        .Resolve(i) => if i < s.comments.len() { let id = s.comments[i].id.clone(); settle_remark(mut s,id) }
+        .Import(k) => { s.import_kind.it = k.clone(); fx.paste() }
+        .Device(.Pasted { text }) if !s.import_kind.it.is_empty() => {
+            let k = std.mem.take(mut s.import_kind.it)
+            if k == "proposal" { let _ = proposal_action(mut s,Msg.ReviewProposal(text.clone()),mut fx) }
+            else if k == "reviews" { feedback(mut s,text) }
+            else if k == "project" { load_project(mut s,text) }
+            else if k == "reference" { take_picture(mut s,text,"剪贴板里没有图片") }
+            else { import_image(mut s,text) }
+        }
+        .Device(.No { name,.. }) if name == "clipboard" => { s.import_kind.it = ""; s.note.it = "无法读取剪贴板" }
+        .Publish => deliver_file(mut s,mut fx,true)
+        .OpenFile(k) => {
+            if k == "proposal" {
+                s.import_kind.it = "proposal"
+                fx.asset("bc-import/board")
+            } else if k == "project" || k == "board" || k == "image" || k == "reviews" {
+                s.import_kind.it = k.clone()
+                fx.asset("bc-import/$k")
+            }
+        }
+        .Device(.Asset { name,bytes }) if name.starts_with("bc-import/") => {
+            let expected = if s.import_kind.it == "proposal" { "bc-import/board" } else if s.import_kind.it == "reference" { if name == "bc-import/clip" { "bc-import/clip" } else { "bc-import/image" } } else { "bc-import/${s.import_kind.it}" }
+            if s.import_kind.it.is_empty() || name != expected { return true }
+            let k = std.mem.take(mut s.import_kind.it)
+            s.note.it = "文件过大或格式无效"
+            if bytes.len() > MOST_PROJECT { return true }
+            let t = std.text.from_utf8_slice(bytes) catch { _ => return true }
+            if k == "proposal" { let _ = proposal_action(mut s,Msg.ReviewProposal(t.clone()),mut fx) }
+            else if k == "reviews" { feedback(mut s,t) }
+            else if k == "project" { load_project(mut s,t) }
+            else if k == "reference" { take_picture(mut s,t,"这张图无法读取") }
+            else if k == "board" {
+                let d = std.json.decode<Board>(t) catch { _ => return true }
+                if valid(d) { s.draft.it.push(move d); s.note.it = "" }
+            } else { import_image(mut s,t) }
+        }
+        .Device(.Asset { name,.. }) if name.starts_with("bc-save/") => s.note.it = "文件已保存"
+        // No picture there, or this host knows only text: the picture helper copies pictures as text.
+        .Device(.No { name,.. }) if name == "bc-import/clip" => if s.import_kind.it == "reference" { fx.paste() }
+        .Device(.No { name,why }) if name.starts_with("bc-import/") || name.starts_with("bc-save/") => {
+            s.import_kind.it = ""
+            s.note.it = if why is .Missing { "已取消" } else { "无法读取或保存文件" }
+        }
+        _ => return false
+    }
+    true
+}
+
+fn save_as(mut s:State,mut fx:fast.Fx<Msg>,kind:str,t:str) {
+    if s.file_host.it {
+        fx.clip("bc-save/$kind\n$t")
+        s.note.it = "请选择保存位置"
+    } else {
+        fx.clip(t)
+        s.note.it = "已请求复制 $kind"
+    }
+}
+
+fn deliver_file(mut s:State,mut fx:fast.Fx<Msg>,publish:bool) {
+    if publish {
+        let error = delivery_error(s)
+        if error.is_empty() {
+            fx.clip(html(s))
+            let dead = dead_links(s)
+            s.note.it = if s.file_host.it { "请选择 HTML 保存位置" } else { "已导出 HTML，请检查下载或剪贴板" }
+            // The toast may cut the end, so what is missing comes first.
+            if !dead.is_empty() { s.note.it = "$dead。${s.note.it}" }
+        } else { s.note.it = error.clone() }
+    } else {
+        let p = project_data(s)
+        if !valid_project(p) { s.note.it = "项目校验失败，未写入文件"; return }
+        let t = std.json.encode<Project>(p)
+        if t.len() > MOST_PROJECT { s.note.it = "项目超过 16 MiB，请缩小图片后保存"; return }
+        save_as(mut s,mut fx,"project",t)
+    }
+}
+
+// A replacement is new artwork even when the pasted layers happen to have identical IDs.
+fn rekey(mut d:Board,first:u64) {
+    let ids:Vec<u64> = []
+    for l in d.layers { ids.push(l.id) }
+    for i in 0..d.layers.len() {
+        let parent = d.layers[i].parent
+        if parent != 0 {
+            for j in 0..ids.len() { if ids[j] == parent { d.layers[i].parent = first+j; break } }
+        }
+        d.layers[i].id = first+i
+    }
+    d.next_id = first+d.layers.len()
+}

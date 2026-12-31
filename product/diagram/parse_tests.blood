@@ -1,0 +1,138 @@
+namespace diagram
+
+fn problems(text: str) -> Vec<str> {
+    ["${if p.level is .Error { "E" } else { "W" }}${p.line} ${p.text}" for p in parse(text).problems]
+}
+
+fn graph(text: str) -> Graph {
+    let p = parse(text)
+    if move p.diagram is .Some(d) { if move d is .Graph(g) { return g } }
+    for q in p.problems { assert q.text == "no problem" }
+    Graph {}
+}
+
+fn talk(text: str) -> Talk {
+    let p = parse(text)
+    if move p.diagram is .Some(d) { if move d is .Talk(t) { return t } }
+    for q in p.problems { assert q.text == "no problem" }
+    Talk {}
+}
+
+test "flowchart shapes, links and chains" {
+    let g = graph("%% note\nflowchart LR\n  A[矩形] --> B(圆角) & C([胶囊]); C ---|是| D{判断}\n D -- 否 --> E((圆))\n E -.-> F[(库)] ==> G[[模块]]\n G -. 异步 .-> H{{六边}} x--x I[/输入/]\n A ----> I\n my-node.1 <--> A --o B")
+    assert g.dir is .Right
+    assert [d.key.clone() for d in g.dots] == ["A", "B", "C", "D", "E", "F", "G", "H", "I", "my-node.1"]
+    assert [d.label.clone() for d in g.dots] == ["矩形", "圆角", "胶囊", "判断", "圆", "库", "模块", "六边", "输入", "my-node.1"]
+    assert [d.form for d in g.dots] == [Form.Box, .Round, .Pill, .Diamond, .Circle, .Cylinder, .Module, .Hexagon, .Slant, .Box]
+    assert [e.label.clone() for e in g.edges] == ["", "", "是", "否", "", "", "异步", "", "", "", ""]
+    assert [e.dashed for e in g.edges] == [false, false, false, false, true, false, true, false, false, false, false]
+    assert g.edges[2].head is .Nothing && g.edges[2].span == 1
+    assert g.edges[5].thick
+    assert g.edges[7].head is .Cross && g.edges[7].tail is .Cross
+    assert g.edges[8].span == 3
+    assert g.edges[9].tail is .Triangle && g.edges[9].head is .Triangle
+    assert g.edges[10].head is .Circle
+}
+
+test "labels" {
+    let g = graph("graph TD;A[\"含 [括号] 和 #quot;引号#quot;<br/>第二行\"];B[\"`粗`\"] --> C[#9829; #x]")
+    assert [d.label.clone() for d in g.dots] == ["含 [括号] 和 \"引号\"\n第二行", "粗", "♥ #x"]
+}
+
+test "subgraphs nest, take their nodes and can be linked" {
+    let g = graph("flowchart TD\nX --> one\nsubgraph one [第一组]\n A --> B\n subgraph two\n  C\n end\nend\nsubgraph 第三 组\n D\nend\nB --> two\nB --> D")
+    assert [d.key.clone() for d in g.dots] == ["X", "A", "B", "C", "D"]
+    assert [d.group for d in g.dots] == [Option.None, .Some(0), .Some(0), .Some(1), .Some(2)]
+    assert [x.label.clone() for x in g.groups] == ["第一组", "two", "第三 组"]
+    assert [x.parent for x in g.groups] == [Option.None, .Some(0), .None]
+    assert g.edges[0].to == .Group(0)
+    assert problems("flowchart TD\nsubgraph a\nB\nend\nB --> a") == ["W0 子图和它里面的内容之间不能连线，已忽略"]
+}
+
+test "sequence messages, notes and blocks" {
+    let t = talk("sequenceDiagram\n autonumber\n actor U as 用户\n participant S as 服务\n U->>S: 登录\n S-->>U: 好: 的\n S->>S: 检查\n Note over U,S: 说明\n Note right of S: 旁注\n alt 成功\n  S-)U: a\n else 失败\n  S--xDB: b\n end\n loop 每天\n U->S: c\n end")
+    assert [p.label.clone() for p in t.people] == ["用户", "服务", "DB"]
+    assert t.people[0].actor && !t.people[1].actor
+    let .Say { from, to, text, dashed, tail: _, head } = t.events[0] else { assert false; return }
+    assert from == 0 && to == 1 && text == "1. 登录" && !dashed && head is .Triangle
+    let .Say { text: second, dashed: broken, .. } = t.events[1] else { assert false; return }
+    assert second == "2. 好: 的" && broken
+    assert t.events[3] is .Note { .. }
+    assert t.events[5] is .Open { .. }
+    let .Say { head: open, .. } = t.events[6] else { assert false; return }
+    assert open is .Arrow
+    assert t.events[7] is .Part { .. }
+    let .Say { head: cross, .. } = t.events[8] else { assert false; return }
+    assert cross is .Cross
+    assert t.events[9] is .Close
+    assert t.events.len() == 13
+}
+
+test "entities and relationships" {
+    let g = graph("erDiagram\n direction LR\n 用户 ||--o{ 订单 : 下单\n ORDER-ITEM }|..o| \"商品 表\" : \"含有\"\n 用户 {\n  bigint id PK \"主键\"\n  varchar(64) name\n }\n 订单[\"订单表\"] { int id PK, FK }\n 空")
+    assert g.entities && g.dir is .Right
+    assert [d.key.clone() for d in g.dots] == ["用户", "订单", "ORDER-ITEM", "商品 表", "空"]
+    assert g.dots[1].label == "订单表"
+    assert g.dots[0].rows == [Row { kind: "bigint", name: "id", note: "PK  主键" }, Row { kind: "varchar(64)", name: "name", note: "" }]
+    assert g.dots[1].rows == [Row { kind: "int", name: "id", note: "PK, FK" }]
+    assert g.edges[0].tail is .One && g.edges[0].head is .ZeroMany && !g.edges[0].dashed
+    assert g.edges[1].tail is .Many && g.edges[1].head is .ZeroOne && g.edges[1].dashed && g.edges[1].label == "含有"
+}
+
+test "what can't be drawn is told with its line" {
+    let cases: Vec<(str, Vec<str>)> = [
+        ("", ["E0 没有内容。第一行写 flowchart TD、sequenceDiagram 或 erDiagram"]),
+        ("\npie title x", ["E2 不支持的图：pie。可用 flowchart、sequenceDiagram、erDiagram"]),
+        ("flowchart XX\nA", ["E1 未知方向 XX，可用 TD、TB、BT、LR、RL"]),
+        ("flowchart TD\nA[x\nB --> \nC -- y\nend", ["E2 缺少 ]", "E3 这里缺少节点", "E4 连线缺少 --> 结尾", "E5 多余的 end"]),
+        ("flowchart TD\nA -> B\nA --> B C\nA@{ shape: x }", ["E2 不支持的连线：-> B。可用 -->、---、-.->、==>", "E3 看不懂：C", "E4 不支持 @{…} 写法，请用 A[文字]"]),
+        ("flowchart TD\nsubgraph a\nA:::red --> B\nstyle A fill:#fff", ["W3 不支持 ::: 样式，已忽略", "W4 不支持 style，已忽略", "E2 subgraph 没有对应的 end"]),
+        ("flowchart TD\nA[/x\\] --> B(((y)))", ["W2 梯形按平行四边形画", "W2 双圈按单圈画"]),
+        ("%%{init: {}}%%\nflowchart TD\nA", ["W1 不支持 %%{…}%% 配置，已忽略"]),
+        ("---\ntitle: t\nconfig: x\n---\nflowchart TD\nA", ["W3 不支持的配置，已忽略：config: x", "W5 流程图不显示标题，已忽略"]),
+        ("sequenceDiagram\nA->>B\nA->>B：好\nend\nelse x\nalt y\nhello", ["E2 消息缺少冒号和文字", "E3 请用半角冒号 : 分隔文字", "E4 多余的 end", "E5 else 要写在 alt 里", "E7 看不懂：hello", "E6 这个区块没有对应的 end"]),
+        ("sequenceDiagram\nA->>+B: x\nactivate B\nrect rgb(1,2,3)\nB->>A: y\nend", ["W2 不画激活条，已忽略 + 或 -", "W3 不支持 activate，已忽略", "W4 不画 rect 的底色，里面的内容照常画"]),
+        ("sequenceDiagram\nactivate A", ["W2 不支持 activate，已忽略", "E0 图里没有参与者"]),
+        ("flowchart TD\nclick A b", ["W2 不支持 click，已忽略", "E0 图里没有节点"]),
+        ("erDiagram\nstyle A b", ["W2 不支持 style，已忽略", "E0 图里没有实体"]),
+        ("erDiagram\nA ||--|| \nA one to many B\nB {\n string\n", ["E2 这里缺少实体", "E3 看不懂的数量关系：one to many B。可用 ||、|o、}|、}o", "E5 属性写成：类型 名称 PK \"说明\"", "E4 实体缺少结尾的 }"]),
+    ]
+    for (text, want) in cases { assert problems(text) == want }
+}
+
+test "limits" {
+    let many = "flowchart TD\n"
+    for i in 0..2001 { many.push("N$i\n") }
+    assert problems(many) == ["E2002 节点超过 2000 个"]
+    let big = "flowchart TD\nA"
+    while big.len() <= MAX_TEXT { big.push("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") }
+    assert problems(big) == ["E0 文字超过 256 KiB"]
+    let bad = "flowchart TD\n"
+    for i in 0..80 { bad.push("A ->\n") }
+    assert problems(bad).len() == 51
+    // Every pair of two long lists is an edge.
+    let wide = "A0"
+    for i in 1..70 { wide.push(" & A$i") }
+    assert problems("flowchart TD\n$wide --> $wide") == ["E2 连线超过 4000 条"]
+}
+
+/// Pieces of the three languages, put together at random.
+fn noise(mut r: std.rand.Rng, kind: u64) -> str {
+    let heads = ["flowchart TD\n", "sequenceDiagram\n", "erDiagram\n", "---\n", "graph LR;"]
+    let pieces = [
+        "A", "B", "节点", "end", "\n", "\n", "\n", " ", " ", "-->", "---", "-.->", "==>", "-- ", "-.", "==", "|", "[", "]", "(", ")", "{", "}", "((", "))", "[/", "/]", "\"", "`", "#quot;", "#", ";", "&",
+        "subgraph ", "alt ", "else ", "loop ", "Note over ", "Note left of ", "participant ", " as ", ",", ":", "->>", "-->>", "-x", "--)", "<<->>", "||--o{", "}|..|{", "o|", " PK ", "string id\n", "<br/>", "%%", "%%{", "~~~", ":::", "@{", ">", "x--x", "autonumber", "、", "é", "\r\n", "\t", "\\", "\u{0}",
+    ]
+    let out = heads[if r.below(4) == 0 { r.below(5) } else { kind % 3 }].clone()
+    for i in 0..r.below(60) { out.push(pieces[r.below(pieces.len())]) }
+    out
+}
+
+test "no text traps the reader" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for i in 0..1500 {
+        let text = noise(mut r, i)
+        let p = parse(text)
+        assert p.diagram.is_some() || p.problems.len() > 0
+    }
+}

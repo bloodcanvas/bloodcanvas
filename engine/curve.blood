@@ -1,0 +1,100 @@
+namespace engine
+
+// The one place that says how a free line runs, so that every picture of it is the same.
+
+priv fn slope(a: Point, b: Point) -> f64 { if b.x > a.x { (b.y - a.y) / (b.x - a.x) } else { 0.0 } }
+
+priv fn sign(v: f64) -> f64 { if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 } }
+
+/// Whether the points never go back to the left, as those of a chart.
+pub fn rising(points: [Point]) -> bool {
+    for i in 1..points.len() { if points[i].x < points[i - 1].x { return false } }
+    true
+}
+
+/// A soft line through all the points: the first one, then for each of the others two control points and itself,
+/// as SVG's `C` takes them. The line of a chart never goes above or below the values it joins.
+pub fn curve(points: [Point]) -> Vec<Point> {
+    let n = points.len()
+    let out: Vec<Point> = []
+    if n == 0 { return out }
+    out.push(points[0])
+    if n == 1 { return out }
+    if rising(points) {
+        // Monotone cubic interpolation after Steffen.
+        let lean: Vec<f64> = []
+        for i in 0..n {
+            if i == 0 || i == n - 1 { lean.push(0.0); continue }
+            let h0 = points[i].x - points[i - 1].x
+            let h1 = points[i + 1].x - points[i].x
+            let s0 = slope(points[i - 1], points[i])
+            let s1 = slope(points[i], points[i + 1])
+            let p = if h0 + h1 > 0.0 { (s0 * h1 + s1 * h0) / (h0 + h1) } else { 0.0 }
+            lean.push((sign(s0) + sign(s1)) * std.f64.min(std.f64.min(s0.abs(), s1.abs()), 0.5 * p.abs()))
+        }
+        lean[0] = (3.0 * slope(points[0], points[1]) - lean[1]) / 2.0
+        lean[n - 1] = (3.0 * slope(points[n - 2], points[n - 1]) - lean[n - 2]) / 2.0
+        if n == 2 { lean[0] = slope(points[0], points[1]); lean[1] = lean[0] }
+        for i in 1..n {
+            let a = points[i - 1]
+            let b = points[i]
+            let h = (b.x - a.x) / 3.0
+            // Straight up or down has no slope to follow.
+            if h <= 0.0 { out.push(a); out.push(b); out.push(b); continue }
+            out.push(Point { x: a.x + h, y: a.y + h * lean[i - 1] })
+            out.push(Point { x: b.x - h, y: b.y - h * lean[i] })
+            out.push(b)
+        }
+        return out
+    }
+    for i in 1..n {
+        let a = points[i - 1]
+        let b = points[i]
+        let far = std.f64.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+        out.push(handle(a, if i > 1 { points[i - 2] } else { a }, b, far))
+        out.push(handle(b, if i + 1 < n { points[i + 1] } else { b }, a, far))
+        out.push(b)
+    }
+    out
+}
+
+// Where the line leaves `at` on its way to `to`, coming from `from`. Close points get short handles, or it would loop.
+priv fn handle(at: Point, from: Point, to: Point, far: f64) -> Point {
+    let x = (to.x - from.x) / 6.0
+    let y = (to.y - from.y) / 6.0
+    let long = std.f64.sqrt(x * x + y * y)
+    let k = if long > far * 0.4 { far * 0.4 / long } else { 1.0 }
+    Point { x: at.x + x * k, y: at.y + y * k }
+}
+
+/// The point `t` of the way along the piece that starts at `c[i]` of a softened line.
+pub fn curve_point(c: [Point], i: u64, t: f64) -> Point {
+    let u = 1.0 - t
+    let (a, b, d, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+    Point {
+        x: a * c[i].x + b * c[i + 1].x + d * c[i + 2].x + e * c[i + 3].x
+        y: a * c[i].y + b * c[i + 1].y + d * c[i + 2].y + e * c[i + 3].y
+    }
+}
+
+/// Points so close together that straight lines between them stay within `slack` of the softened line.
+pub fn curve_steps(c: [Point], slack: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    if c.is_empty() { return out }
+    out.push(c[0])
+    let i: u64 = 0
+    while i + 3 < c.len() {
+        let bend = std.f64.max(off(c[i], c[i + 1], c[i + 2]), off(c[i + 1], c[i + 2], c[i + 3]))
+        let steps = std.num.clamp(std.f64.ceil(std.f64.sqrt(0.75 * bend / slack)).to_u64(), 1, 32)
+        for k in 1..steps { out.push(curve_point(c, i, k.to_f64() / steps.to_f64())) }
+        out.push(c[i + 3])
+        i += 3
+    }
+    out
+}
+
+priv fn off(a: Point, b: Point, c: Point) -> f64 {
+    let x = a.x - 2.0 * b.x + c.x
+    let y = a.y - 2.0 * b.y + c.y
+    std.f64.sqrt(x * x + y * y)
+}

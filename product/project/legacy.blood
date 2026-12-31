@@ -1,0 +1,111 @@
+namespace project
+
+// The first editor's project file, schema 1, field for field: app/project.blood, app/board.blood and app/notes.blood.
+
+@derive(std.Json) priv struct OldLayer {
+    kind: str
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+    ink: u64
+    text: str = ""
+    id: u64 = 0
+    action: str = ""
+    target: u64 = 0
+    radius: i32 = 0
+    hidden: bool = false
+    locked: bool = false
+    image: str = ""
+    preview: Vec<u32> = []
+    parent: u64 = 0
+    flow: str = ""
+    width_mode: str = "fixed"
+    fixed_w: i32 = 0
+    fixed_offset: i32 = 0
+    gap: i32 = 8
+    padding: i32 = 12
+    opacity: i32 = 100
+    stroke: i32 = 0
+    stroke_ink: u64 = 0
+}
+
+@derive(std.Json) priv struct OldBoard {
+    paper: u64
+    layers: Vec<OldLayer>
+    w: i32 = 480
+    h: i32 = 600
+    name: str = ""
+    next_id: u64 = 1
+}
+
+@derive(std.Json) priv struct OldFrame { id: u64, x: i32, y: i32, board: OldBoard }
+
+/// A sticky note on the canvas. Notes are private to one computer, so a project file has none.
+@derive(Eq, Show, std.Json) pub struct Note {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub text: str = ""
+    pub lines: Vec<str> = []
+    pub color: u64 = 0
+}
+
+@derive(std.Json) priv struct OldComment { id: str, frame: u64, node: u64, x: i32, y: i32, text: str, done: bool = false }
+
+@derive(std.Json) priv struct OldProject {
+    reserve: u64 = 1
+    schema: u64
+    project: str
+    revision: u64
+    start: u64
+    active: u64
+    next_id: u64
+    frames: Vec<OldFrame>
+    notes: Vec<Note>
+    comments: Vec<OldComment>
+}
+
+@derive(std.Json) priv struct Head { schema: u64 }
+
+/// The colors the first editor draws, by number.
+priv fn palette(i: u64) -> engine.Rgba {
+    let colors: [u32; 16] = [0x171822, 0xfffcf2, 0x354bff, 0xd4ff42, 0xff5935, 0xffb5ca, 0x00775f, 0x88dfff, 0xffffff, 0xf3f5f9, 0xdfe4ec, 0x5b677e, 0x273344, 0xaab8ca, 0xe7ecff, 0xb4fa53]
+    let c = colors[i % 16]
+    engine.Rgba { r: (c >> 16).to_u8(), g: (c >> 8 & 255u32).to_u8(), b: (c & 255u32).to_u8(), a: 255 }
+}
+
+/// Names the fields the first editor didn't know, which decoding skips.
+priv fn find_unknown(text: str, mut out: Vec<Warning>) fails { std.json.Bad } {
+    let top = std.json.Cursor.new(text)
+    let project: Vec<str> = ["reserve", "schema", "project", "revision", "start", "active", "next_id", "frames", "notes", "comments"]
+    let note: Vec<str> = ["x", "y", "text", "lines", "color"]
+    let comment: Vec<str> = ["id", "frame", "node", "x", "y", "text", "done"]
+    let frame: Vec<str> = ["id", "x", "y", "board"]
+    let board: Vec<str> = ["paper", "layers", "w", "h", "name", "next_id"]
+    let layer: Vec<str> = [
+        "kind", "x", "y", "w", "h", "ink", "text", "id", "action", "target", "radius", "hidden", "locked", "image", "preview",
+        "parent", "flow", "width_mode", "fixed_w", "fixed_offset", "gap", "padding", "opacity", "stroke", "stroke_ink",
+    ]
+    only(top, project, 0, 0, mut out)?
+    let notes = top.field("notes")?
+    while notes.next_elem()? is .Some(n) { only(n, note, 0, 0, mut out)? }
+    let comments = top.field("comments")?
+    while comments.next_elem()? is .Some(c) { only(c, comment, 0, 0, mut out)? }
+    let frames = top.field("frames")?
+    while frames.next_elem()? is .Some(f) {
+        let id = f.field("id")?.as_u64()?
+        only(f, frame, id, 0, mut out)?
+        let b = f.field("board")?
+        only(b, board, id, 0, mut out)?
+        let layers = b.field("layers")?
+        while layers.next_elem()? is .Some(l) { only(l, layer, id, l.u64_or("id", 0)?, mut out)? }
+    }
+}
+
+priv fn only(at: std.json.Cursor, known: Vec<str>, frame: u64, layer: u64, mut out: Vec<Warning>) fails { std.json.Bad } {
+    let c = at
+    while c.next_field()? is .Some(f) {
+        let key = f.key_str()?
+        if !known.contains(key) { out.push(Warning { issue: .UnknownField, frame, layer, was: move key }) }
+    }
+}

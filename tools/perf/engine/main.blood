@@ -1,0 +1,105 @@
+namespace enginebench
+
+struct Case { name: str, frames: u64, each: u64 }
+
+fn node(id: u64, i: u64) -> engine.Node {
+    let kind: engine.Kind = if i % 5 == 0 { .Text } else if i % 3 == 0 { .Ellipse } else { .Rect }
+    engine.Node {
+        id: engine.NodeId { value: id }, kind, name: "Layer $i", text: if i % 5 == 0 { "Text $i" } else { "" }
+        x: (i % 10).to_f64() * 46.0, y: (i / 10 % 10).to_f64() * 57.0, w: 40.0, h: 40.0
+        width: if i % 5 == 0 { .Hug } else { .Fixed }, height: if i % 5 == 0 { .Hug } else { .Fixed }
+        fill: engine.Rgba { r: (i % 200).to_u8(), a: 255 }
+    }
+}
+
+/// Each frame holds groups of up to ten nodes, itself and the groups counted in `each`.
+/// Every other group is a row, so a move there also means laying out its siblings.
+fn scene(c: Case) -> engine.Scene {
+    let s = engine.Scene.new()
+    let next: u64 = 1
+    for f in 0..c.frames {
+        let frame = engine.NodeId { value: next }
+        let x = (f % 10).to_f64() * 560.0
+        let y = (f / 10).to_f64() * 680.0
+        let nodes: Vec<engine.Entry> = [engine.Entry {
+            parent: engine.NodeId.canvas()
+            node: engine.Node { id: frame, kind: .Frame, x, y, w: 480.0, h: 600.0, clip: true, fill: engine.Rgba { r: 255, a: 255 } }
+        }]
+        let group = frame
+        for i in 1..c.each {
+            let id = next + i
+            if i % 11 == 1 {
+                group = engine.NodeId { value: id }
+                let flow: engine.Flow = if i % 22 == 1 { .Row } else { .Free }
+                nodes.push(engine.Entry { parent: frame, node: engine.Node {
+                    id: group, kind: .Frame, x: 4.0, y: (i / 11 % 10).to_f64() * 57.0, w: 470.0, h: 50.0
+                    layout: engine.AutoLayout { flow, gap: 6.0, left: 4.0 }
+                } })
+            } else {
+                nodes.push(engine.Entry { parent: group, node: node(id, i) })
+            }
+        }
+        next += c.each
+        let ok = (try engine.commit(mut s, [.Insert { index: f, nodes: move nodes }])).is_ok()
+        assert ok
+    }
+    s
+}
+
+fn lay(s: engine.Scene) -> engine.LayoutResult {
+    engine.layout(s) { n, wrap => engine.Size { w: n.text.len().to_f64() * 8.0, h: 20.0 } }
+}
+
+const WARM: u64 = 30
+const SAMPLES: u64 = 200
+
+fn report(c: Case, what: str, round: u64, ns: Vec<u64>) needs { std.sys.Stdio } {
+    let nodes = c.frames * c.each
+    let data = std.json.encode<Vec<u64>>(ns)
+    std.sys.Stdio.eprintln("{\"scene\":\"${c.name}\",\"nodes\":$nodes,\"op\":\"$what\",\"round\":$round,\"samples_ns\":$data}")
+}
+
+fn measure(c: Case, round: u64) needs { std.sys.Stdio } {
+    let s = scene(c)
+    let r = std.rand.seeded(round)
+    let times: Vec<Vec<u64>> = [[], [], [], [], [], []]
+    let total = c.frames * c.each
+    let sink: u64 = 0
+    for i in 0..WARM + SAMPLES {
+        // A leaf: the third node of a random frame.
+        let id = engine.NodeId { value: r.below(c.frames) * c.each + 4 }
+        let at = engine.Point { x: r.unit() * 5600.0, y: r.unit() * (c.frames / 10 + 1).to_f64() * 680.0 }
+        let marks: Vec<u64> = Vec.with_capacity(7)
+        marks.push(std.perf.now_ns())
+        let done = try engine.commit(mut s, [.Set { id, prop: .Position { x: r.unit() * 400.0, y: 3.0 } }])
+        marks.push(std.perf.now_ns())
+        let l = lay(s)
+        marks.push(std.perf.now_ns())
+        let hit = engine.hit_test(s, l, at)
+        marks.push(std.perf.now_ns())
+        let box = engine.Rect { x: at.x, y: at.y, w: 40.0, h: 40.0 }
+        // A group, whose siblings are all the groups of its frame.
+        let snapped = engine.snap(s, l, [engine.NodeId { value: id.value - 2 }], box, 6.0)
+        marks.push(std.perf.now_ns())
+        let one = engine.display(s, l, s.frame_of(id) ?? id)
+        marks.push(std.perf.now_ns())
+        let all = engine.display_all(s, l)
+        marks.push(std.perf.now_ns())
+        assert done.is_ok() && one.is_some() && l.items.len() == total
+        sink += all.len() + snapped.guides.len() + (if hit.is_some() { 1u64 } else { 0u64 })
+        if i >= WARM { for k in 0..6u64 { times[k].push(marks[k + 1] - marks[k]) } }
+    }
+    let kept = sink.black_box()
+    let names: Vec<str> = ["commit_move", "layout_full", "hit_test", "snap", "display_one_frame", "display_all"]
+    for k in 0..6u64 { report(c, names[k], round, times[k]) }
+}
+
+pub fn main() {
+    provide { std.sys.SystemStdio } {
+        for round in 1..4 {
+            measure(Case { name: "20x100", frames: 20, each: 100 }, round)
+            measure(Case { name: "100x64", frames: 100, each: 64 }, round)
+            measure(Case { name: "1x10000", frames: 1, each: 10000 }, round)
+        }
+    }
+}

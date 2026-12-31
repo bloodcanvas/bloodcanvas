@@ -1,0 +1,717 @@
+namespace app
+
+// What the assistant is drawing right now: one run for each direction, with its list of screens and
+// the screens that are done. Only for looking at. The finished candidate comes as a card of its own.
+
+const MOST_RUNS:u64 = 24
+// How many that ended badly are kept for the next start.
+const MOST_ENDED:u64 = 4
+const MOST_SCREENS:u64 = 12
+const MOST_QUEUE:u64 = 8
+
+@derive(std.Json)
+pub struct RunScreen { pub key:str = "",pub name:str = "",pub w:i32 = 390,pub h:i32 = 844,pub state:str = "waiting" }
+
+/// A run as the bridge tells it, always whole.
+@derive(std.Json)
+pub struct Run {
+    pub run:str
+    pub batch:str = ""
+    pub direction:u64 = 1
+    pub of:u64 = 1
+    pub state:str = "queued"
+    pub title:str = ""
+    pub why:str = ""
+    pub step:str = ""
+    // What it waits for before it goes on by itself.
+    pub hold:str = ""
+    pub screens:Vec<RunScreen> = []
+    pub error:str = ""
+    pub session:str = ""
+    pub by:By = By {}
+    pub colors:PlanColors = PlanColors {}
+    // What it was really given, see the sixth version in docs/v1-chat.md.
+    pub style:str = ""
+    pub reference:bool = false
+    pub check:Check = Check {}
+    // Who made it and its title as they came. Both can be hidden, see rivals.blood.
+    pub who:By = By {}
+    pub plain:str = ""
+    // Its number in the inbox when it was first heard of, so that it stands after the words that asked for it.
+    pub at:u64 = 0
+}
+
+/// A screen that is done, before the whole candidate is.
+@derive(std.Json)
+pub struct Sketch {
+    pub run:str
+    pub key:str
+    pub frame:Frame
+    // Still being written: only what stands above is there.
+    pub part:bool = false
+}
+
+@derive(std.Json)
+struct Stop { run:str }
+
+/// Words on their way to the assistant, and how many directions they ask for.
+@derive(std.Default)
+pub struct Wish { pub text:str,pub ways:u64,pub about:About = About {},pub with:Vec<With> = [],pub talk:str = "",pub style:str = "",pub reference:Raster = Raster {},pub check:bool = false,pub hold:bool = false }
+
+fn unfinished(r:Run) -> bool { r.state == "queued" || r.state == "working" }
+
+fn run_index(s:State,id:str) -> u64 {
+    for i in 0..s.link.it.runs.len() { if s.link.it.runs[i].run == id { return i } }
+    s.link.it.runs.len()
+}
+
+fn receive_run(mut s:State,seq:u64,body:str) {
+    if body.len() > MOST_REPLY { return }
+    let r = std.json.decode<Run>(body) catch { _ => return }
+    if !plain_value(r.run,64) || r.screens.len() > MOST_SCREENS { return }
+    if r.state != "queued" && r.state != "working" && r.state != "done" && r.state != "failed" && r.state != "stopped" { return }
+    if !plain_value(r.batch,64) { r.batch = r.run.clone() }
+    r.of = std.num.clamp(r.of,1,3)
+    r.direction = std.num.clamp(r.direction,1,r.of)
+    r.title = short(r.title,60)
+    r.why = short(r.why,120)
+    r.step = short(r.step,90)
+    r.error = short(r.error,300)
+    r.hold = short(r.hold,90)
+    r.check = tidy_check(r.check)
+    r.who = r.by.clone()
+    r.plain = r.title.clone()
+    for i in 0..r.screens.len() {
+        let c = r.screens[i].clone()
+        r.screens[i] = RunScreen { key:c.key.clone(),name:if c.name.trim().is_empty() { "页面 ${i+1}" } else { short(c.name,40) },w:bound(c.w,120,4096),h:bound(c.h,120,4096),state:c.state.clone() }
+    }
+    let i = run_index(s,r.run)
+    // A word that comes late or twice does not bring an ended run back.
+    if i < s.link.it.runs.len() && !unfinished(s.link.it.runs[i]) && unfinished(r) && !redrawing(s,r.run) { return }
+    if !unfinished(r) { settle_redraw(mut s,r.run) }
+    drop_halves(mut s,r)
+    end_asked(mut s,r)
+    let fresh = i >= s.link.it.runs.len()
+    r.at = if fresh || s.link.it.runs[i].at == 0 { seq } else { s.link.it.runs[i].at }
+    if fresh { s.link.it.sent.clear() }
+    // Asked for elsewhere, in a plugin or before the app was closed: its pages come into view as well.
+    if fresh && unfinished(r) && s.link.it.last.text.is_empty() { s.link.it.follow = true }
+    if fresh { s.link.it.runs.push(move r) } else { s.link.it.runs[i] = move r }
+    if fresh { s.link.it.phantom = 0 }
+    while s.link.it.runs.len() > MOST_RUNS {
+        let at = s.link.it.runs.len()
+        for k in 0..s.link.it.runs.len() { if !unfinished(s.link.it.runs[k]) { at = k; break } }
+        if at == s.link.it.runs.len() { at = 0 }
+        forget_run(mut s,at)
+    }
+}
+
+/// A page that could not be drawn while the others were.
+fn page_failed(r:Run,c:RunScreen) -> bool { c.state == "failed" || (r.state == "done" && !r.error.is_empty() && c.state != "ready" && c.state != "queued") }
+
+/// Not among the pages of the candidate: failed, or being drawn again.
+fn page_missing(r:Run,c:RunScreen) -> bool { page_failed(r,c) || c.state == "queued" || c.state == "drawing" }
+
+fn page_label(r:Run,c:RunScreen) -> str {
+    if page_failed(r,c) { return "${c.name}  没有画成" }
+    if c.state == "queued" { return "${c.name}  排队中" }
+    if c.state == "drawing" && unfinished(r) { "${c.name}  正在画" } else { c.name.clone() }
+}
+
+fn page_done(r:Run,c:RunScreen) -> bool { c.state == "ready" || (r.state == "done" && !page_failed(r,c) && c.state != "queued") }
+
+fn redrawing(s:State,run:str) -> bool {
+    for id in s.link.it.redo { if id == run { return true } }
+    false
+}
+
+fn settle_redraw(mut s:State,run:str) {
+    let keep:Vec<str> = []
+    for id in s.link.it.redo { if id != run { keep.push(id.clone()) } }
+    s.link.it.redo = move keep
+}
+
+@derive(std.Json)
+struct Retry { run:str,key:str }
+
+fn retry_page(mut s:State,run:str,key:str,mut fx:fast.Fx<Msg>) {
+    let i = run_index(s,run)
+    if i >= s.link.it.runs.len() { return }
+    if !s.link.it.online { s.note.it = "还没有连接助手"; return }
+    for k in 0..s.link.it.runs[i].screens.len() { if s.link.it.runs[i].screens[k].key == key { s.link.it.runs[i].screens[k].state = "queued" } }
+    if !redrawing(s,run) { s.link.it.redo.push(run.clone()) }
+    let body = std.json.encode<Retry>(Retry { run:run.clone(),key:key.clone() })
+    let _ = bridge_call(mut s,"retry","POST","/v1/retry",body,10000,mut fx)
+}
+
+/// Draws what is missing of everything in a batch that ended badly. What is there stays.
+fn retry_batch(mut s:State,batch:str,mut fx:fast.Fx<Msg>) {
+    if !s.link.it.online { s.note.it = "还没有连接助手"; return }
+    for i in runs_of(s,batch) {
+        if s.link.it.runs[i].state != "failed" && s.link.it.runs[i].state != "stopped" { continue }
+        let run = s.link.it.runs[i].run.clone()
+        s.link.it.runs[i].state = "queued"
+        s.link.it.runs[i].step = ""
+        s.link.it.runs[i].error = ""
+        if !redrawing(s,run) { s.link.it.redo.push(run.clone()) }
+        let body = std.json.encode<Retry>(Retry { run:move run,key:"" })
+        let _ = bridge_call(mut s,"retry","POST","/v1/retry",body,10000,mut fx)
+    }
+    s.link.it.away = false
+}
+
+// Nothing is being drawn again: the pages show as failed, as before.
+fn retry_failed(mut s:State,why:str) {
+    s.note.it = if why.is_empty() { "没有开始重画，请重试" } else { why.clone() }
+    for i in 0..s.link.it.runs.len() {
+        if !redrawing(s,s.link.it.runs[i].run) || s.link.it.runs[i].state == "working" { continue }
+        if s.link.it.runs[i].state == "queued" { s.link.it.runs[i].state = "failed"; s.link.it.runs[i].error = s.note.it.clone() }
+        for k in 0..s.link.it.runs[i].screens.len() { if s.link.it.runs[i].screens[k].state == "queued" { s.link.it.runs[i].screens[k].state = "failed" } }
+    }
+    s.link.it.redo.clear()
+}
+
+fn forget_run(mut s:State,at:u64) {
+    let old = s.link.it.runs.remove(at) catch { _ => return }
+    drop_sketches(mut s,old.run)
+}
+
+fn drop_sketches(mut s:State,run:str) {
+    let keep:Vec<Sketch> = []
+    for k in s.link.it.sketches { if k.run != run { keep.push(k.clone()) } }
+    s.link.it.sketches = move keep
+}
+
+// Half a page is nothing once nobody writes it any more.
+fn drop_halves(mut s:State,r:Run) {
+    let keep:Vec<Sketch> = []
+    for k in s.link.it.sketches {
+        let over = !unfinished(r)
+        for c in r.screens { if c.key == k.key && page_failed(r,c) { over = true } }
+        if k.run != r.run || !k.part || !over { keep.push(k.clone()) }
+    }
+    s.link.it.sketches = move keep
+}
+
+fn receive_sketch(mut s:State,body:str) {
+    if body.len() > MOST_BODY { return }
+    let k = std.json.decode<Sketch>(body) catch { _ => return }
+    if run_index(s,k.run) >= s.link.it.runs.len() || !valid(k.frame.board) { return }
+    if k.part && !unfinished(s.link.it.runs[run_index(s,k.run)]) && !redrawing(s,k.run) { return }
+    let same:u64 = 0
+    for i in 0..s.link.it.sketches.len() {
+        if s.link.it.sketches[i].run != k.run { continue }
+        if s.link.it.sketches[i].key == k.key { s.link.it.sketches[i] = move k; return }
+        same += 1
+    }
+    if same < MOST_SCREENS { s.link.it.sketches.push(move k) }
+}
+
+fn sketch_index(s:State,run:str,key:str) -> u64 {
+    for i in 0..s.link.it.sketches.len() { if s.link.it.sketches[i].run == run && s.link.it.sketches[i].key == key { return i } }
+    s.link.it.sketches.len()
+}
+
+/// The screens of a run that failed or was stopped, as far as they were done and nobody has kept them.
+fn left_over(s:State,r:Run) -> Vec<u64> {
+    let out:Vec<u64> = []
+    if r.state != "failed" && r.state != "stopped" { return out }
+    for id in s.applied_ids { if id == "run/${r.run}" { return out } }
+    for c in r.screens {
+        let i = sketch_index(s,r.run,c.key)
+        if i < s.link.it.sketches.len() && !s.link.it.sketches[i].part { out.push(i) }
+    }
+    // A run that ended without its list still has what was drawn.
+    if out.is_empty() { for i in 0..s.link.it.sketches.len() { if s.link.it.sketches[i].run == r.run && !s.link.it.sketches[i].part { out.push(i) } } }
+    out
+}
+
+/// Puts what a run left behind on the canvas.
+fn keep_left(mut s:State,run:str) {
+    let k = run_index(s,run)
+    if k >= s.link.it.runs.len() || occupied(s) { return }
+    let pages:Vec<Board> = []
+    let ids:Vec<u64> = []
+    for i in left_over(s,s.link.it.runs[k]) {
+        pages.push(s.link.it.sketches[i].frame.board.clone())
+        ids.push(s.link.it.sketches[i].frame.id)
+    }
+    // A way to a screen that was never drawn would lead to one of the person's own boards.
+    for p in 0..pages.len() { for l in 0..pages[p].layers.len() {
+        if pages[p].layers[l].action != "navigate" { continue }
+        let there = false
+        for id in ids { if id == pages[p].layers[l].target { there = true } }
+        if !there { pages[p].layers[l].action = ""; pages[p].layers[l].target = 0 }
+    } }
+    if !add_group(mut s,pages,ids,0) { return }
+    note_taken(mut s,"run/$run",[],pages.len(),0)
+    note_made(mut s,run,pages.len())
+    s.shell.it.next = ["play","code","color","page"]
+    frame_group(mut s,pages.len())
+    s.note.it = "已加入 ${pages.len()} 屏，可一次撤销"
+}
+
+/// The candidate a run ended with, while nobody has decided about it.
+fn card_of(s:State,run:str) -> u64 {
+    if !run.is_empty() { for i in 0..s.link.it.cards.len() { if s.link.it.cards[i].run == run { return i } } }
+    s.link.it.cards.len()
+}
+
+fn batch_of(s:State,run:str) -> str {
+    let i = run_index(s,run)
+    if run.is_empty() || i >= s.link.it.runs.len() { "" } else { s.link.it.runs[i].batch.clone() }
+}
+
+fn settled(s:State,batch:str) -> bool {
+    for b in s.link.it.settled { if b == batch { return true } }
+    false
+}
+
+/// The batches still known, the oldest first.
+fn batches(s:State) -> Vec<str> {
+    let out:Vec<str> = []
+    for r in s.link.it.runs {
+        let known = false
+        for b in out { if b == r.batch { known = true; break } }
+        if !known { out.push(r.batch.clone()) }
+    }
+    out
+}
+
+/// The runs of a batch, in the order of their directions.
+fn runs_of(s:State,batch:str) -> Vec<u64> {
+    let out:Vec<u64> = []
+    for way in 1..4u64 { for i in 0..s.link.it.runs.len() { if s.link.it.runs[i].batch == batch && s.link.it.runs[i].direction == way { out.push(i) } } }
+    out
+}
+
+/// Whether anything of this batch is still to be seen in the chat: work, a choice, or why it failed.
+fn batch_shown(s:State,batch:str,newest:bool) -> bool {
+    for r in s.link.it.runs {
+        if r.batch != batch { continue }
+        // A change that was asked for says beside its place how it goes.
+        if waits_for(s,r.run) || !talk_here(s,r.session) { continue }
+        if unfinished(r) || (newest && (r.state == "failed" || r.state == "stopped")) { return true }
+        let k = card_of(s,r.run)
+        if k < s.link.it.cards.len() && !s.link.it.cards[k].aside { return true }
+        if run_taken(s,r.run) { return true }
+    }
+    false
+}
+
+/// Asked for by one, and not yet planned: how many directions to leave room for.
+fn waiting_ways(s:State) -> u64 {
+    let k = s.link.it
+    if !k.saying.text.is_empty() { return std.num.max(1u64,k.saying.ways) }
+    for w in k.queue { if !w.hold { return std.num.max(1u64,w.ways) } }
+    k.phantom
+}
+
+// Runs end without a word when the bridge was replaced by one that never knew them.
+fn lost_runs(mut s:State,b:BridgeState) {
+    if b.busy || !b.runs.is_empty() || b.seq > s.link.it.cursor || s.link.it.state_old { return }
+    s.link.it.phantom = 0
+    for i in 0..s.link.it.runs.len() {
+        if unfinished(s.link.it.runs[i]) { s.link.it.runs[i].state = "stopped"; s.link.it.runs[i].step = "" }
+    }
+    keep_ended(mut s)
+}
+
+fn stop_batch(mut s:State,batch:str,mut fx:fast.Fx<Msg>) {
+    for i in runs_of(s,batch) {
+        if !unfinished(s.link.it.runs[i]) { continue }
+        s.link.it.runs[i].step = "正在停止"
+        let body = std.json.encode<Stop>(Stop { run:s.link.it.runs[i].run.clone() })
+        let _ = bridge_call(mut s,"stop","POST","/v1/stop",body,10000,mut fx)
+    }
+}
+
+/// Whether something is being drawn for the open conversation.
+fn talk_live(s:State) -> bool {
+    for r in s.link.it.runs { if unfinished(r) && talk_here(s,r.session) { return true } }
+    false
+}
+
+/// The pages that are done and those that are planned, of everything asked for together with what is still drawn.
+fn talk_progress(s:State) -> (u64,u64) {
+    let ready:u64 = 0
+    let all:u64 = 0
+    for b in batches(s) {
+        let live = false
+        for i in runs_of(s,b) { if unfinished(s.link.it.runs[i]) && talk_here(s,s.link.it.runs[i].session) { live = true } }
+        if !live { continue }
+        for i in runs_of(s,b) {
+            let r = s.link.it.runs[i]
+            if r.state == "failed" || r.state == "stopped" { continue }
+            all += r.screens.len()
+            for c in r.screens { if page_done(r,c) { ready += 1 } }
+        }
+    }
+    (ready,all)
+}
+
+fn live_batches(s:State) -> u64 {
+    let n:u64 = 0
+    for b in batches(s) { for i in runs_of(s,b) { if unfinished(s.link.it.runs[i]) && talk_here(s,s.link.it.runs[i].session) { n += 1; break } } }
+    n
+}
+
+fn stop_talk(mut s:State,mut fx:fast.Fx<Msg>) {
+    for b in batches(s) {
+        for i in runs_of(s,b) { if unfinished(s.link.it.runs[i]) && talk_here(s,s.link.it.runs[i].session) { stop_batch(mut s,b,mut fx); break } }
+    }
+}
+
+fn close_batch(mut s:State,batch:str) {
+    let n = s.link.it.runs.len()
+    for k in 0..n {
+        let i = n-1-k
+        if s.link.it.runs[i].batch == batch && !unfinished(s.link.it.runs[i]) && card_of(s,s.link.it.runs[i].run) >= s.link.it.cards.len() { forget_run(mut s,i) }
+    }
+    keep_ended(mut s)
+}
+
+/// One direction was taken. The others make way, and stay where they can be found again.
+fn settle_batch(mut s:State,run:str) {
+    let batch = batch_of(s,run)
+    if batch.is_empty() { return }
+    if !settled(s,batch) { s.link.it.settled.push(batch.clone()) }
+    tell_names(mut s,batch)
+    compose_log(mut s)
+    while s.link.it.settled.len() > MOST_RUNS { let _ = s.link.it.settled.remove(0) catch { _ => break } }
+    for i in 0..s.link.it.cards.len() {
+        if batch_of(s,s.link.it.cards[i].run) == batch { put_aside(mut s,i,true) }
+    }
+}
+
+fn put_aside(mut s:State,i:u64,aside:bool) {
+    s.link.it.cards[i].aside = aside
+    let seq = s.link.it.cards[i].seq
+    for k in 0..s.inbox_from.len() { if s.inbox_from[k].seq == seq { s.inbox_from[k].aside = aside } }
+}
+
+fn asides(s:State) -> u64 {
+    let n:u64 = 0
+    for c in s.link.it.cards { if c.aside { n += 1 } }
+    n
+}
+
+/// Letters for people: A, B and C.
+fn way_name(r:Run) -> str {
+    let letter = if r.direction == 1 { "A" } else if r.direction == 2 { "B" } else { "C" }
+    let t = if r.title.is_empty() { "方向 $letter" } else { r.title.clone() }
+    if r.of > 1 && !r.title.is_empty() { "$letter · $t" } else { t }
+}
+
+fn run_step(s:State,r:Run) -> str {
+    match r.state {
+        "done" => "画好了"
+        "failed" => "没有画成"
+        "stopped" => "已停止"
+        _ => {
+            if !s.link.it.online { return "连接断开" }
+            if !r.hold.is_empty() { return r.hold.clone() }
+            if r.state == "queued" { return "排队中" }
+            if r.step.is_empty() { "正在理解需求" } else { r.step.clone() }
+        }
+    }
+}
+
+/// What to say before there is a plan. That takes a while, so it counts.
+fn understanding(s:State) -> str {
+    with_seconds(s,"已收到，正在理解",s.link.it.waited)
+}
+
+fn with_seconds(s:State,t:str,secs:u64) -> str { if secs < 2 || !s.link.it.online { t.clone() } else { "$t  ${secs-1} 秒" } }
+
+// A run without pages: what the assistant says it is at, once that is more than having begun.
+fn begun_words(s:State,r:Run) -> str {
+    if r.step.is_empty() || r.step == "正在理解需求" || r.step == "排队中" || !s.link.it.online { return understanding(s) }
+    if r.step.len() > 48 { r.step.clone() } else { with_seconds(s,r.step,s.link.it.waited) }
+}
+
+/// The line of a batch at work: `ready` of `all` pages are done, and `begun` is whether any is being drawn.
+fn work_words(ways:u64,ready:u64,all:u64,begun:bool) -> str {
+    if !begun { return if ways > 1 { "正在规划 $ways 个方向，已定 $all 页" } else { "正在规划，已定 $all 页" } }
+    if ready == all { return "$all 页都画好了，正在检查" }
+    if ways > 1 { "正在画 $ways 个方向，好了 $ready/$all 页" } else { "正在画第 ${ready+1} 页，共 $all 页" }
+}
+
+/// Whether a run still has something to show, on the canvas or in the chat.
+fn any_run(s:State) -> bool {
+    for r in s.link.it.runs { if unfinished(r) { return true } }
+    false
+}
+
+// ---- in the chat ----
+
+fn tick_name(c:RunScreen) -> str { if c.state == "queued" { "${c.name} 排队中" } else { c.name.clone() } }
+
+// Screens beside each other, as many as fit on a line: for each line the first one after it.
+fn tick_lines(r:Run,width:f32) -> Vec<u64> {
+    let ends:Vec<u64> = []
+    let used = 0.0f32
+    for i in 0..r.screens.len() {
+        let w = fast.width(tick_name(r.screens[i]),12.0)+34.0+(if page_failed(r,r.screens[i]) { 36.0 } else { 0.0 })
+        if i > 0 && used+w > width { ends.push(i); used = 0.0 }
+        used += w
+    }
+    if !r.screens.is_empty() { ends.push(r.screens.len()) }
+    ends
+}
+
+// A line with a page to draw again has room to press that.
+fn tick_height(r:Run,from:u64,end:u64) -> f32 {
+    for i in from..end { if page_failed(r,r.screens[i]) { return HIT } }
+    22.0
+}
+
+fn open_card(s:State,run:str) -> u64 {
+    let k = card_of(s,run)
+    if k < s.link.it.cards.len() && s.link.it.cards[k].aside { s.link.it.cards.len() } else { k }
+}
+
+/// Whether its pages were put into the project.
+fn run_taken(s:State,run:str) -> bool {
+    let there = taken_there(s)
+    for i in 0..there.len() { if there[i] { for c in s.link.it.taken[i].cards { if c.run == run { return true } } } }
+    false
+}
+
+fn any_page(r:Run) -> bool { for c in r.screens { if page_done(r,c) { return true } }; false }
+
+/// All directions met the same before there was a page: it is said once.
+fn same_fault(s:State,r:Run) -> bool {
+    if r.state != "failed" || r.error.is_empty() || any_page(r) { return false }
+    for i in runs_of(s,r.batch) {
+        let one = s.link.it.runs[i]
+        if one.run == r.run { return false }
+        if one.state == "failed" && one.error == r.error && !any_page(one) { return true }
+    }
+    false
+}
+
+// Nothing is said about a direction that was dropped or put aside.
+fn run_shown(s:State,r:Run) -> bool { if same_fault(s,r) { return false }; r.state != "done" || open_card(s,r.run) < s.link.it.cards.len() || run_taken(s,r.run) }
+
+/// What a run did is one line until it is opened. One with a page missing stands open, and in the detailed view all do.
+fn run_open(s:State,r:Run) -> bool {
+    let open = s.detail || r.state == "failed" || r.state == "stopped" || !r.error.is_empty()
+    if r.state == "done" { for c in r.screens { if page_missing(r,c) { open = true } } }
+    for id in s.link.it.folds { if id == r.batch { return !open } }
+    open
+}
+
+fn batch_open(s:State,batch:str) -> bool {
+    for i in runs_of(s,batch) { if run_open(s,s.link.it.runs[i]) { return true } }
+    false
+}
+
+/// `run` may be any of the batch: they open together.
+fn fold_run(mut s:State,run:str) {
+    let batch = batch_of(s,run)
+    let keep:Vec<str> = []
+    for id in s.link.it.folds { if id != batch { keep.push(id.clone()) } }
+    if keep.len() == s.link.it.folds.len() { keep.push(move batch) }
+    while keep.len() > MOST_RUNS { let _ = keep.remove(0) catch { _ => break } }
+    s.link.it.folds = move keep
+}
+
+// A space is about half as wide as `fast.width` allows for, and these words have many.
+fn facts_width(t:str) -> f32 { fast.width(t,11.0)-3.0*(t.split(" ").len()-1).to_f32() }
+
+fn pages_text(r:Run) -> str {
+    let ready:u64 = 0
+    for c in r.screens { if page_done(r,c) { ready += 1 } }
+    if ready == r.screens.len() { "$ready 页" } else { "$ready/${r.screens.len()} 页" }
+}
+
+/// How many pages, by whom and how long: as much of it as fits.
+fn run_facts(r:Run,most:f32) -> str {
+    let pages = pages_text(r)
+    if !by_known(r.by) { return pages }
+    for b in [r.by.clone(),By { level:"",..r.by.clone() },By { level:"",seconds:0,..r.by.clone() }] {
+        let t = "$pages · ${by_words(b,true)}"
+        if facts_width(t) <= most { return t }
+    }
+    pages
+}
+
+// ---- one batch: a quiet line, what is behind it, and the designs ----
+
+const STEP_LEFT:f32 = 20.0
+
+fn act_height(s:State,r:Run) -> f32 { if left_over(s,r).is_empty() { 0.0 } else { HIT+4.0 } }
+
+fn run_height(s:State,r:Run,width:f32) -> f32 {
+    let h = if has_design(s,r) { design_height(s,r) } else { 0.0 }
+    if !run_open(s,r) { return h }
+    let w = width-STEP_LEFT
+    h += 22.0+check_height(s,r,w)+act_height(s,r)+6.0
+    if by_known(r.by) { h += 20.0 }
+    if !run_used(r).is_empty() { h += 20.0 }
+    if !r.why.is_empty() { h += lines_height(r.why,12.0,w) }
+    if !r.error.is_empty() { h += lines_height(r.error,12.0,w) }
+    let from:u64 = 0
+    for end in tick_lines(r,w) { h += tick_height(r,from,end); from = end }
+    h
+}
+
+fn batch_height(s:State,batch:str,width:f32) -> f32 {
+    let h = HIT
+    for i in runs_of(s,batch) { if run_shown(s,s.link.it.runs[i]) { h += run_height(s,s.link.it.runs[i],width) } }
+    h+rivals_height(s,batch)
+}
+
+/// The words of the line, whether it is still at work, and whether something went wrong.
+fn batch_title(s:State,batch:str) -> (str,bool,bool) {
+    let live = false
+    let queued = true
+    let hold = ""
+    let bad = false
+    let failed = false
+    let ready:u64 = 0
+    let all:u64 = 0
+    let long:u64 = 0
+    let fixed:u64 = 0
+    let begun = false
+    let first = s.link.it.runs.len()
+    let ways = runs_of(s,batch).len()
+    for i in runs_of(s,batch) {
+        let r = s.link.it.runs[i]
+        if unfinished(r) { if first == s.link.it.runs.len() { first = i }; live = true; if hold.is_empty() { hold = r.hold.clone() }; if r.state != "queued" { queued = false } }
+        if r.state == "failed" { failed = true }
+        if r.state == "failed" || r.state == "stopped" { bad = true }
+        long = std.num.max(long,r.by.seconds)
+        all += r.screens.len()
+        for c in r.screens { if page_done(r,c) { ready += 1 }; if c.state != "waiting" { begun = true } }
+        for c in r.check.changed { fixed += c.what.len() }
+    }
+    // A closed line says what is behind it.
+    if live && !hold.is_empty() { return (hold,live,bad) }
+    if live { return (if all == 0 { if queued { "排队中" } else { begun_words(s,s.link.it.runs[first]) } } else { work_words(ways,ready,all,begun) },live,bad) }
+    let end = if bad { if failed { "没有画成" } else { "已停止" } } else { "" }
+    if ready == 0 { return (if bad { move end } else { "没有画成" },live,bad) }
+    let t = if ready < all { "画好 $ready/$all 页" } else if ways > 1 { "画好 $ways 个方向 · $all 页" } else { "画好 $all 页" }
+    if fixed > 0 { t.push(" · 改了 $fixed 处") }
+    if long > 0 { t.push(" · $long 秒") }
+    if bad { t = "$end · $t" }
+    (t,live,bad)
+}
+
+fn batch_card(mut v:ui.View<Msg>,s:State,batch:str,width:f32,look:ui.Size) {
+    v.col("batch-$batch",ui.Box { h:.Fixed(batch_height(s,batch,width)) }) { mut v =>
+        batch_line(mut v,s,batch,width)
+        for i in runs_of(s,batch) {
+            let r = s.link.it.runs[i]
+            if !run_shown(s,r) { continue }
+            v.col("run-${r.run}",ui.Box { h:.Fixed(run_height(s,r,width)) }) { mut v =>
+                if run_open(s,r) { run_details(mut v,s,r,width) }
+                if has_design(s,r) { design_card(mut v,s,r,width,look) }
+            }
+        }
+        rivals_button(mut v,s,batch)
+    }
+}
+
+// How wide the words of the line can be beside its fold mark and its buttons.
+fn title_room(s:State,live:bool,bad:bool,width:f32) -> f32 {
+    width-(if live { if live_batches(s) > 1 { 92.0 } else { 40.0 } } else if bad { 130.0 } else { 40.0 })
+}
+
+fn batch_line(mut v:ui.View<Msg>,s:State,batch:str,width:f32) {
+    let (title,live,bad) = batch_title(s,batch)
+    let open = batch_open(s,batch)
+    let first = runs_of(s,batch)[0]
+    v.row("head",ui.Box { h:.Fixed(HIT),align:.Center,gap:6.0 }) { mut v =>
+        v.row("line",ui.Box { w:.Hug,h:.Fixed(HIT),align:.Center,gap:2.0,style:v.style(ui.Style { radius:ROUND,hover_bg:tint(QUIET),pad:ui.Insets { left:0.0,top:0.0,right:8.0,bottom:0.0 } }) }) { mut v =>
+            v.on_click(.Ui(.Fold(s.link.it.runs[first].run.clone())))
+            icon(mut v,"fold",if open { "down" } else { "right" },16.0,MUTED)
+            words(mut v,"title",cut_to(title,13.0,title_room(s,live,bad,width)),13.0,ui.FACE_REGULAR,MUTED); v.decorative()
+        }
+        v.describe_label("$title，${if open { "收起" } else { "展开" }}")
+        v.space()
+        // The box for words stops everything. One of several is stopped here.
+        if live && live_batches(s) > 1 { push_button(mut v,"stop","停止",0,48.0,.Ui(.Stop(batch.clone()))) }
+        else if bad && !live {
+            push_button(mut v,"again","重试",0,48.0,.Ui(.RetryBatch(batch.clone())))
+            icon_button(mut v,"close","x","收起",HIT,16.0,false,.Ui(.CloseBatch(batch.clone())))
+        }
+    }
+}
+
+// Behind the line: who draws what, how far it is and what was put right.
+fn run_details(mut v:ui.View<Msg>,s:State,r:Run,width:f32) {
+    let w = width-STEP_LEFT
+    let tall = run_height(s,r,width)-(if has_design(s,r) { design_height(s,r) } else { 0.0 })
+    v.col("details",ui.Box { h:.Fixed(tall),pad:ui.Insets { left:STEP_LEFT,top:0.0,right:0.0,bottom:6.0 } }) { mut v =>
+        v.row("name",ui.Box { h:.Fixed(22.0),align:.Center,gap:6.0 }) { mut v =>
+            let step = if r.state == "done" { pages_text(r) } else { short(run_step(s,r),60) }
+            words_fill(mut v,"way",cut_to(way_name(r),12.0,std.num.max(60.0f32,w-fast.width(step,12.0)-16.0)),12.0,ui.FACE_MEDIUM,INK)
+            words(mut v,"step",step,12.0,ui.FACE_REGULAR,MUTED)
+        }
+        if by_known(r.by) { by_line(mut v,"by",r.by,w-24.0) }
+        check_line(mut v,s,r,true,w)
+        used_line(mut v,r)
+        if !r.why.is_empty() { lines_of(mut v,"why",r.why,12.0,w,MUTED) }
+        if !r.error.is_empty() { lines_of(mut v,"error",r.error,12.0,w,WRONG) }
+        let from:u64 = 0
+        for end in tick_lines(r,w) {
+            v.row_ix(end,ui.Box { h:.Fixed(tick_height(r,from,end)),align:.Center,gap:12.0 }) { mut v => for c in from..end { page_tick(mut v,r,c) } }
+            from = end
+        }
+        let left = left_over(s,r).len()
+        if left > 0 { v.row("act",ui.Box { h:.Fixed(HIT+4.0),align:.End }) { mut v => push_button(mut v,"keep","留下这 $left 页",0,84.0,.Ui(.Keep(r.run.clone()))) } }
+    }
+}
+
+fn page_tick(mut v:ui.View<Msg>,r:Run,c:u64) {
+    let one = r.screens[c]
+    let done = page_done(r,one)
+    let bad = page_failed(r,one)
+    let now = one.state == "drawing" && unfinished(r)
+    v.row_ix(c,ui.Box { w:.Hug,align:.Center,gap:2.0 }) { mut v =>
+        v.row("mark",ui.Box { w:.Fixed(16.0),h:.Fixed(16.0),align:.Center,justify:.Center }) { mut v =>
+            if done { icon(mut v,"check","check",16.0,0x1e8e4e) } else {
+                let dot = v.style(ui.Style { radius:3.0,bg:tint(if now { BLUE } else if bad { WRONG } else { 0xd0d0cd }) })
+                v.rect("dot",ui.Box { w:.Fixed(6.0),h:.Fixed(6.0),style:dot })
+            }
+        }
+        words(mut v,"name",tick_name(one),12.0,ui.FACE_REGULAR,if done || now { INK } else { MUTED })
+        if bad {
+            small_press(mut v,"again",34.0,22.0,ui.Style { radius:4.0,hover_bg:tint(QUIET) },"重画 ${one.name}",.Ui(.Retry(r.run.clone(),one.key.clone()))) { mut v =>
+                words(mut v,"text","重画",12.0,ui.FACE_MEDIUM,0x007be5)
+            }
+        }
+    }
+}
+
+// Directions nobody took, out of the way but never lost.
+fn others_height(s:State) -> f32 {
+    let n = asides(s)
+    if n == 0 { 0.0 } else if s.link.it.others { 28.0+32.0*n.to_f32() } else { 28.0 }
+}
+
+fn others_list(mut v:ui.View<Msg>,s:State,width:f32,look:ui.Size) {
+    v.col("others",ui.Box { h:.Fixed(others_height(s)) }) { mut v =>
+        let st = v.style(ui.Style { radius:5.0,hover_bg:tint(SOFT) })
+        v.row("fold",ui.Box { h:.Fixed(28.0),align:.Center,style:st }) { mut v =>
+            icon(mut v,"mark",if s.link.it.others { "down" } else { "right" },18.0,MUTED)
+            words_fill(mut v,"text","未采用的方向  ${asides(s)}",12.0,ui.FACE_REGULAR,MUTED); v.decorative()
+        }
+        v.describe_label("未采用的方向")
+        v.on_click(.Ui(.Others))
+        if !s.link.it.others { return }
+        for c in s.link.it.cards {
+            if !c.aside { continue }
+            let i = run_index(s,c.run)
+            let name = if i < s.link.it.runs.len() { way_name(s.link.it.runs[i]) } else { short(c.intent,60) }
+            let line = wrap_lines(name,12.0,width-136.0)
+            v.row("other-${c.seq}",ui.Box { h:.Fixed(32.0),align:.Center,gap:6.0,pad:ui.Insets { left:18.0,top:0.0,right:0.0,bottom:0.0 } }) { mut v =>
+                words_fill(mut v,"name",if line.len() > 1 { "${line[0]}…" } else { name },12.0,ui.FACE_REGULAR,INK)
+                push_button(mut v,"back","找回",0,48.0,if look.w == 0.0 { Msg.SeeItem(c.seq) } else { Msg.Ui(.Look(c.seq,look.w,look.h)) })
+                push_button(mut v,"drop","删除",0,48.0,.DropItem(c.seq))
+            }
+        }
+    }
+}

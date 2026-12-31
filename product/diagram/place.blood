@@ -1,0 +1,384 @@
+namespace diagram
+
+/// The room around the whole diagram.
+priv const MARGIN: f64 = 32.0
+
+/// The size of a text, wrapped at `wrap` if it is longer. Never zero or endless, whatever the caller's fonts say.
+priv fn sized(n: engine.Node, wrap: f64, measure: (engine.Node, Option<f64>) -> engine.Size) -> engine.Size {
+    if n.text.is_empty() { return .{} }
+    let s = measure(n, .None)
+    if s.w > wrap { s = engine.Size { w: wrap, h: measure(n, .Some(wrap)).h } }
+    engine.Size { w: std.f64.ceil(sane(s.w)) + 1.0, h: std.f64.ceil(sane(s.h)) }
+}
+
+priv fn sane(v: f64) -> f64 { if v >= 1.0 && v < 30000.0 { v } else if v >= 30000.0 { 30000.0 } else { 1.0 } }
+
+/// Gives every piece its size and place in its parent. `held` has the sizes that people chose.
+priv fn place(d: Diagram, mut s: Shown, held: Map<u64, engine.Size>, measure: (engine.Node, Option<f64>) -> engine.Size) {
+    match d { .Graph(g) => place_graph(g, mut s, held, measure), .Talk(t) => place_talk(t, mut s, held, measure) }
+}
+
+priv fn dot_size(form: Form, t: engine.Size) -> engine.Size {
+    match form {
+        .Diamond => engine.Size { w: std.f64.ceil(t.w * 1.5) + 30.0, h: std.f64.ceil(t.h * 2.6) + 10.0 }
+        .Circle => { let d = std.f64.max(std.f64.ceil(std.f64.sqrt(t.w * t.w + t.h * t.h)) + 16.0, 48.0); engine.Size { w: d, h: d } }
+        .Hexagon | .Slant => engine.Size { w: t.w + std.f64.max(56.0, t.h + 40.0), h: t.h + 24.0 }
+        .Cylinder => engine.Size { w: std.f64.max(t.w + 36.0, 96.0), h: t.h + 40.0 }
+        .Module => engine.Size { w: std.f64.max(t.w + 48.0, 96.0), h: t.h + 24.0 }
+        .Box | .Round | .Pill => engine.Size { w: std.f64.max(t.w + 36.0, 88.0), h: t.h + 24.0 }
+    }
+}
+
+priv fn place_graph(g: Graph, mut s: Shown, held: Map<u64, engine.Size>, measure: (engine.Node, Option<f64>) -> engine.Size) {
+    let flat = g.dir is .Right | .Left
+    let sheet = Sheet {
+        dots: [], reach: [], centred: [], port: if g.entities { 28.0 } else { 14.0 }, spare: Vec.filled(g.dots.len(), 0.0), labels: [], titles: []
+        pads: if flat { (44.0, 20.0, 20.0, 20.0) } else if g.dir is .Up { (20.0, 20.0, 20.0, 44.0) } else { (20.0, 20.0, 44.0, 20.0) }
+        gap: if g.entities { 72.0 } else { 48.0 }
+    }
+    for i in 0..g.dots.len() {
+        let at = s.dots[i]
+        let z = if g.entities { size_entity(g.dots[i], mut s, at, measure) } else {
+            let t = sized(s.sketch.pieces[at + 1].node, if g.dots[i].form is .Diamond { 170.0 } else { 230.0 }, measure)
+            resize(mut s, at + 1, t)
+            dot_size(g.dots[i].form, t)
+        }
+        if held.get_view(at) is .Some(own) { z = own }
+        resize(mut s, at, z)
+        sheet.dots.push(if flat { engine.Size { w: z.h, h: z.w } } else { z })
+        let half = (if flat { z.h } else { z.w }) / 2.0
+        sheet.reach.push(match g.dots[i].form {
+            .Box | .Round | .Module | .Cylinder => std.f64.max(half - 12.0, 0.0)
+            // Between the slanted corners.
+            .Hexagon | .Slant => if flat { half * 0.4 } else { std.f64.max(half - z.h / 2.0 - 4.0, 0.0) }
+            .Diamond | .Circle | .Pill => half * 0.45
+        })
+        sheet.centred.push(!(g.dots[i].form is .Box | .Round | .Module | .Cylinder))
+    }
+    for i in 0..g.groups.len() {
+        let t = sized(s.sketch.pieces[s.groups[i] + 1].node, 400.0, measure)
+        put(mut s, s.groups[i] + 1, engine.Rect { x: 16.0, y: 13.0, w: t.w, h: t.h })
+        sheet.titles.push(if flat { engine.Size { w: 0.0, h: t.w + 32.0 } } else { engine.Size { w: t.w + 32.0, h: 0.0 } })
+    }
+    for i in 0..g.edges.len() {
+        let e = g.edges[i]
+        let t = if e.hidden { engine.Size {} } else { sized(s.sketch.pieces[s.edges[i]].node, 30000.0, measure) }
+        let z = if flat { engine.Size { w: t.h, h: t.w } } else { t }
+        if e.from == e.to {
+            if e.from is .Dot(d) { sheet.spare[d] = std.f64.max(sheet.spare[d], 24.0 + (if t.w > 0.0 { z.w + 10.0 } else { 0.0 })) }
+            z = engine.Size {}
+        }
+        sheet.labels.push(z)
+    }
+    let a = arrange(g, sheet)
+    for i in 0..g.dots.len() { put(mut s, s.dots[i], inside(a, g.dots[i].group, a.dots[i])) }
+    for i in 0..g.groups.len() { put(mut s, s.groups[i], inside(a, g.groups[i].parent, a.groups[i])) }
+    for i in 0..g.groups.len() {
+        // A line that comes in from above moves the title aside.
+        let at = s.groups[i] + 1
+        let own = s.sketch.pieces[at].node.w
+        s.sketch.pieces[at].node.x = title_place(a, a.groups[i], own, s.sketch.pieces[at].node.h)
+    }
+    resize(mut s, 0, engine.Size { w: a.size.w + MARGIN * 2.0, h: a.size.h + MARGIN * 2.0 })
+    for i in 0..g.edges.len() {
+        let at = s.edges[i]
+        if at == 0 { continue }
+        let e = g.edges[i]
+        let .Some(w) = s.sketch.pieces[at].node.wire.clone() else { continue }
+        if e.from == e.to {
+            let side: engine.Side = if flat { .Bottom } else { .Right }
+            w.from = set_end(w.from, side, 0.3)
+            w.to = set_end(w.to, side, 0.7)
+            w.label = if flat { .On } else { .Right }
+        } else if a.lines[i].len() > 1 {
+            route(mut w, a.lines[i], box_of(a, e.from), box_of(a, e.to), if e.label.is_empty() { .None } else { .Some(a.tags[i]) })
+            let holder = s.sketch.pieces[at].parent
+            let (x, y) = (-MARGIN, -MARGIN)
+            for k in 0..s.groups.len() { if s.groups[k] == holder { x = a.groups[k].x; y = a.groups[k].y } }
+            for b in mut w.bends { b = engine.Point { x: b.x - x, y: b.y - y } }
+        }
+        s.sketch.pieces[at].node.wire = .Some(w)
+    }
+}
+
+/// Where a title of this width is clear of every line, from the left. The usual place when there is no room.
+priv fn title_place(a: Arranged, r: engine.Rect, w: f64, h: f64) -> f64 {
+    let x = 16.0
+    let taken: Vec<f64> = []
+    for line in a.lines {
+        for i in 1..line.len() {
+            let (p, q) = (line[i - 1], line[i])
+            if p.x != q.x || p.x < r.x || p.x > r.right() || std.f64.min(p.y, q.y) > r.y + 13.0 + h || std.f64.max(p.y, q.y) < r.y + 13.0 { continue }
+            taken.push(p.x - r.x)
+        }
+    }
+    taken.sort_by { p, q => rising(p, q) }
+    for t in taken { if t > x - 6.0 && t < x + w + 6.0 { x = t + 10.0 } }
+    if x + w > r.w - 8.0 { 16.0 } else { x }
+}
+
+/// A box in the coordinates of what holds it.
+priv fn inside(a: Arranged, group: Option<u64>, r: engine.Rect) -> engine.Rect {
+    if group is .Some(k) { return engine.Rect { x: r.x - a.groups[k].x, y: r.y - a.groups[k].y, ..r } }
+    engine.Rect { x: r.x + MARGIN, y: r.y + MARGIN, ..r }
+}
+
+priv fn box_of(a: Arranged, r: Ref) -> engine.Rect { match r { .Dot(d) => a.dots[d], .Group(x) => a.groups[x] } }
+
+priv fn set_end(e: engine.End, side: engine.Side, at: f64) -> engine.End {
+    match e { .Node { id, side: _, at: _ } => .Node { id, side, at }, .Point { x, y } => .Point { x, y } }
+}
+
+/// Which place on the border of `r` a line touches at `p`.
+priv fn touch(r: engine.Rect, p: engine.Point) -> (engine.Side, f64) {
+    let (x, y) = (std.f64.clamp((p.x - r.x) / std.f64.max(r.w, 1.0), 0.0, 1.0), std.f64.clamp((p.y - r.y) / std.f64.max(r.h, 1.0), 0.0, 1.0))
+    if std.f64.abs(p.y - r.y) < 0.01 { (.Top, x) } else if std.f64.abs(p.y - r.bottom()) < 0.01 { (.Bottom, x) }
+    else if std.f64.abs(p.x - r.x) < 0.01 { (.Left, y) } else { (.Right, y) }
+}
+
+/// Turns a line of the layout into the ends and bends of a connector.
+priv fn route(mut w: engine.Wire, line: Vec<engine.Point>, from: engine.Rect, to: engine.Rect, tag: Option<engine.Point>) {
+    let p: Vec<engine.Point> = []
+    for q in line {
+        while p.len() > 0 {
+            let last = p[p.len() - 1]
+            let again = near(last.x, q.x) && near(last.y, q.y)
+            let straight = p.len() > 1 && (near(p[p.len() - 2].x, last.x) && near(last.x, q.x) || near(p[p.len() - 2].y, last.y) && near(last.y, q.y))
+            if !again && !straight { break }
+            p.truncate(p.len() - 1)
+        }
+        p.push(q)
+    }
+    if p.len() < 2 || p.len() - 2 > engine.MAX_BENDS { return }
+    let a = touch(from, p[0])
+    let b = touch(to, p[p.len() - 1])
+    w.from = set_end(w.from, a.0, a.1)
+    w.to = set_end(w.to, b.0, b.1)
+    // One jog in the middle is what the engine draws by itself, and then the line adapts when an end moves.
+    let plain = p.len() == 4 && (near(p[1].y, p[2].y) && near(p[1].y * 2.0, p[0].y + p[3].y) || near(p[1].x, p[2].x) && near(p[1].x * 2.0, p[0].x + p[3].x))
+    w.bends = if plain { [] } else { [p[i] for i in 1..p.len() - 1] }
+    if tag is .Some(t) {
+        let total = 0.0
+        let best = 0.0
+        let least = std.f64.INFINITY
+        for i in 1..p.len() {
+            let (u, v) = (p[i - 1], p[i])
+            let long = std.f64.abs(v.x - u.x) + std.f64.abs(v.y - u.y)
+            let x = std.f64.clamp(t.x, std.f64.min(u.x, v.x), std.f64.max(u.x, v.x))
+            let y = std.f64.clamp(t.y, std.f64.min(u.y, v.y), std.f64.max(u.y, v.y))
+            let off = std.f64.abs(t.x - x) + std.f64.abs(t.y - y)
+            if off < least - 0.01 { least = off; best = total + std.f64.abs(x - u.x) + std.f64.abs(y - u.y) }
+            total += long
+        }
+        w.label_at = std.f64.clamp(best / std.f64.max(total, 1.0), 0.0, 1.0)
+    }
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.02 }
+
+priv fn size_entity(d: Dot, mut s: Shown, at: u64, measure: (engine.Node, Option<f64>) -> engine.Size) -> engine.Size {
+    let head = sized(s.sketch.pieces[at + 2].node, 300.0, measure)
+    resize(mut s, at + 2, head)
+    let tall = std.f64.max(36.0, head.h + 16.0)
+    resize(mut s, at + 1, engine.Size { w: 0.0, h: tall })
+    let columns: Vec<f64> = [0.0, 0.0, 0.0]
+    for i in 0..d.rows.len() {
+        for k in 0..3u64 {
+            let z = sized(s.sketch.pieces[at + 4 + i * 4 + k].node, 260.0, measure)
+            resize(mut s, at + 4 + i * 4 + k, z)
+            columns[k] = std.f64.max(columns[k], z.w)
+        }
+    }
+    let wide = std.f64.max(columns[0] + columns[1] + columns[2] + (if columns[2] > 0.0 { 52.0 } else { 38.0 }), std.f64.max(head.w + 32.0, 120.0))
+    let sum = tall
+    for i in 0..d.rows.len() {
+        let row = at + 3 + i * 4
+        let h = 28.0
+        for k in 0..3u64 {
+            h = std.f64.max(h, s.sketch.pieces[row + 1 + k].node.h + 10.0)
+            s.sketch.pieces[row + 1 + k].node.w = columns[k]
+        }
+        resize(mut s, row, engine.Size { w: wide, h })
+        sum += h
+    }
+    s.sketch.pieces[at + 1].node.w = wide
+    engine.Size { w: wide, h: sum }
+}
+
+/// An open block while the rows go by.
+priv struct Block { at: u64, top: f64, left: f64, right: f64, least: f64, parts: Vec<(u64, f64)> }
+
+priv fn place_talk(t: Talk, mut s: Shown, held: Map<u64, engine.Size>, measure: (engine.Node, Option<f64>) -> engine.Size) {
+    let n = t.people.len()
+    let wide: Vec<f64> = []
+    let tall = 40.0
+    for i in 0..n {
+        let z = sized(s.sketch.pieces[s.dots[i] + 2].node, 200.0, measure)
+        resize(mut s, s.dots[i] + 2, z)
+        wide.push(std.f64.max(z.w + 32.0, 96.0))
+        tall = std.f64.max(tall, z.h + 20.0)
+    }
+    // Every text says how far apart two columns are at least.
+    let sizes: Vec<engine.Size> = []
+    let apart: Vec<Vec<(u64, f64)>> = [[] for i in 0..=n]
+    for i in 1..n { apart[i].push((i - 1, (wide[i - 1] + wide[i]) / 2.0 + 40.0)) }
+    for i in 0..t.events.len() {
+        let z = engine.Size {}
+        match t.events[i] {
+            .Say { from, to, .. } => {
+                z = sized(s.sketch.pieces[s.events[i]].node, 30000.0, measure)
+                if from == to { apart[from + 1].push((from, z.w + 56.0)) } else { apart[std.num.max(from, to)].push((std.num.min(from, to), z.w + 36.0)) }
+            }
+            .Note { side, first, last, .. } => {
+                z = sized(s.sketch.pieces[s.events[i] + 1].node, 220.0, measure)
+                resize(mut s, s.events[i] + 1, z)
+                z = engine.Size { w: z.w + 24.0, h: z.h + 16.0 }
+                match side {
+                    .Right => apart[last + 1].push((last, z.w + 26.0))
+                    .Left => if first > 0 { apart[first].push((first - 1, z.w + 26.0)) }
+                    .Top | .Bottom | .Auto => if first == last {
+                        apart[last + 1].push((last, z.w / 2.0 + 14.0))
+                        if first > 0 { apart[first].push((first - 1, z.w / 2.0 + 14.0)) }
+                    } else { apart[last].push((first, z.w - 40.0)) }
+                }
+            }
+            .Open { .. } => {
+                let word = sized(s.sketch.pieces[s.events[i] + 1].node, 100.0, measure)
+                let text = sized(s.sketch.pieces[s.events[i] + 2].node, 360.0, measure)
+                put(mut s, s.events[i] + 1, engine.Rect { x: 10.0, y: 6.0, w: word.w, h: word.h })
+                put(mut s, s.events[i] + 2, engine.Rect { x: word.w + 20.0, y: 6.0, w: text.w, h: text.h })
+                z = engine.Size { w: word.w + text.w + 32.0, h: std.f64.max(word.h, text.h) }
+            }
+            .Part { .. } => {
+                let text = sized(s.sketch.pieces[s.events[i] + 1].node, 360.0, measure)
+                resize(mut s, s.events[i] + 1, text)
+                z = engine.Size { w: text.w + 20.0, h: text.h }
+            }
+            .Close => {}
+        }
+        sizes.push(z)
+    }
+    let x: Vec<f64> = [wide[0] / 2.0]
+    for i in 1..=n {
+        let least = 0.0
+        for (k, d) in apart[i] { least = std.f64.max(least, x[k] + d) }
+        x.push(std.f64.ceil(least))
+    }
+    let left = 0.0
+    let right = std.f64.max(x[n - 1] + wide[n - 1] / 2.0, x[n])
+    let top = 0.0
+    let title = s.dots[n - 1] + 4
+    if !t.title.is_empty() {
+        let z = sized(s.sketch.pieces[title].node, 30000.0, measure)
+        put(mut s, title, engine.Rect { x: 0.0, y: 0.0, w: z.w, h: z.h })
+        right = std.f64.max(right, z.w)
+        top = z.h + 20.0
+    }
+    let y = top + tall + 14.0
+    let open: Vec<Block> = []
+    let boxes: Vec<(u64, engine.Rect)> = []
+    // The height of each message's ends.
+    let ends: Vec<(u64, f64, f64)> = []
+    for i in 0..t.events.len() {
+        let z = sizes[i]
+        let reach: Option<(f64, f64)> = .None
+        match t.events[i] {
+            .Say { from, to, .. } => {
+                if from == to {
+                    let drop = std.f64.max(z.h + 4.0, 26.0)
+                    ends.push((i, y + 12.0, y + 12.0 + drop))
+                    y += drop + 20.0
+                    reach = .Some((x[from], x[from] + 30.0 + z.w))
+                } else {
+                    y += z.h + 14.0
+                    ends.push((i, y, y))
+                    y += 8.0
+                    // A label wider than its arrow can't be: the columns made room.
+                    reach = .Some((std.f64.min(x[from], x[to]), std.f64.max(x[from], x[to])))
+                }
+            }
+            .Note { side, first, last, .. } => {
+                let r = match side {
+                    .Right => engine.Rect { x: x[last] + 12.0, y: y + 8.0, w: z.w, h: z.h }
+                    .Left => engine.Rect { x: x[first] - 12.0 - z.w, y: y + 8.0, w: z.w, h: z.h }
+                    .Top | .Bottom | .Auto => {
+                        let w = std.f64.max(z.w, x[last] - x[first] + (if first == last { 0.0 } else { 40.0 }))
+                        engine.Rect { x: std.f64.round((x[first] + x[last] - w) / 2.0), y: y + 8.0, w, h: z.h }
+                    }
+                }
+                boxes.push((s.events[i], r))
+                y += z.h + 14.0
+                reach = .Some((r.x, r.right()))
+            }
+            .Open { .. } => {
+                y += 14.0
+                open.push(Block { at: s.events[i], top: y, left: std.f64.INFINITY, right: -std.f64.INFINITY, least: z.w, parts: [] })
+                y += z.h + 8.0
+            }
+            .Part { .. } => {
+                y += 12.0
+                let b = open.len() - 1
+                open[b].parts.push((s.events[i], y))
+                open[b].least = std.f64.max(open[b].least, z.w)
+                y += z.h + 8.0
+            }
+            .Close => {
+                y += 14.0
+                if open.try_pop() is .Some(b) {
+                    // An empty block still shows, under the first participant.
+                    let (from, to) = if b.left < b.right { (b.left - 24.0, b.right + 24.0) } else { (x[0] - 24.0, x[0] + 24.0) }
+                    to = std.f64.max(to, from + b.least)
+                    boxes.push((b.at, engine.Rect { x: from, y: b.top, w: to - from, h: y - b.top }))
+                    for (line, at) in b.parts {
+                        if s.sketch.pieces[line].node.wire.clone() is .Some(w) {
+                            w.from = .Point { x: 0.0, y: at - b.top }
+                            w.to = .Point { x: to - from, y: at - b.top }
+                            s.sketch.pieces[line].node.wire = .Some(w)
+                        }
+                        s.sketch.pieces[line + 1].node.x = 10.0
+                        s.sketch.pieces[line + 1].node.y = at - b.top + 6.0
+                    }
+                    reach = .Some((from + 10.0, to - 10.0))
+                }
+            }
+        }
+        if reach is .Some(r) {
+            left = std.f64.min(left, r.0)
+            right = std.f64.max(right, r.1)
+            if open.len() > 0 {
+                let b = open.len() - 1
+                open[b].left = std.f64.min(open[b].left, r.0)
+                open[b].right = std.f64.max(open[b].right, r.1)
+            }
+        }
+    }
+    // Messages in blocks hold their blocks open, so those reach past the outermost columns.
+    for (_, r) in boxes { left = std.f64.min(left, r.x); right = std.f64.max(right, r.right()) }
+    let shift = MARGIN - left
+    let bottom = y + 20.0
+    let whole = bottom - top
+    if !t.title.is_empty() { s.sketch.pieces[title].node.x = MARGIN; s.sketch.pieces[title].node.y = MARGIN }
+    for i in 0..n {
+        let at = s.dots[i]
+        put(mut s, at, engine.Rect { x: std.f64.round(x[i] - wide[i] / 2.0) + shift, y: top + MARGIN, w: wide[i], h: whole })
+        put(mut s, at + 1, engine.Rect { x: 0.0, y: 0.0, w: wide[i], h: tall })
+        put(mut s, at + 3, engine.Rect { x: x[i] - std.f64.round(x[i] - wide[i] / 2.0) - 0.75, y: tall, w: 1.5, h: whole - tall })
+    }
+    for (at, r) in boxes {
+        let holder = s.sketch.pieces[at].parent
+        let (px, py) = (-shift, -MARGIN)
+        for (b, o) in boxes { if b == holder { px = o.x; py = o.y } }
+        put(mut s, at, engine.Rect { x: r.x - px, y: r.y - py, w: r.w, h: r.h })
+    }
+    for (i, a, b) in ends {
+        let .Say { from, to, .. } = t.events[i] else { continue }
+        let at = s.events[i]
+        if s.sketch.pieces[at].node.wire.clone() is .Some(w) {
+            let forth = x[from] <= x[to]
+            w.from = set_end(w.from, if forth { .Right } else { .Left }, (a - top - tall) / (whole - tall))
+            w.to = set_end(w.to, if from == to || !forth { .Right } else { .Left }, (b - top - tall) / (whole - tall))
+            s.sketch.pieces[at].node.wire = .Some(w)
+        }
+    }
+    resize(mut s, 0, engine.Size { w: right - left + MARGIN * 2.0, h: bottom + MARGIN * 2.0 })
+}

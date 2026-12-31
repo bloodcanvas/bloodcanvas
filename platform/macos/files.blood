@@ -1,0 +1,61 @@
+namespace desktop
+
+pub extern service CanvasFiles {
+    fn open(name:[u8],mut size:u64) -> u32 = "bc_files_open"
+    fn take(mut dst:[u8]) -> bool = "bc_files_take"
+    fn save(name:[u8],data:[u8]) -> u32 = "bc_files_save"
+    fn now() -> u64 = "bc_files_now"
+    fn zone() -> i32 = "bc_files_zone"
+    fn wear(shape:[u8]) = "bc_pointer_wear"
+}
+
+fn file_failure(name:str,code:u32) -> fast.Answer {
+    .No { name:name.clone(),why:if code == 1 { .Missing } else { .Failed } }
+}
+
+fn canvas_asset(assets:Option<str>,name:str) -> fast.Answer needs { std.sys.Fs, CanvasFiles } {
+    // The time for the log of changes: milliseconds since 1970, then the minutes east of Greenwich.
+    if name == "bc-now" { return .Asset { name:name.clone(),bytes:std.bytes.of_str("${CanvasFiles.now()} ${CanvasFiles.zone()}") } }
+    // The pointer over the canvas: app/pointer_shape.blood.
+    if name.starts_with("bc-pointer/") { CanvasFiles.wear(std.bytes.of_str(name)[11..name.len()]); return .Asset { name:name.clone(),bytes:[] } }
+    if name != "bc-import/image" && name != "bc-import/clip" && name != "bc-import/project" && name != "bc-import/board" && name != "bc-import/reviews" {
+        return read_asset(assets,name)
+    }
+    let size:u64 = 0
+    let code = CanvasFiles.open(std.bytes.of_str(name),mut size)
+    if code != 0 { return file_failure(name,code) }
+    let bytes = std.Vec.filled<u8>(size,0)
+    if !CanvasFiles.take(mut bytes) { return file_failure(name,2) }
+    .Asset { name:name.clone(),bytes:move bytes }
+}
+
+fn save_canvas_file(name:str,data:[u8]) -> fast.Answer needs { CanvasFiles } {
+    let code = CanvasFiles.save(std.bytes.of_str(name),data)
+    if code != 0 { return file_failure(name,code) }
+    .Asset { name:name.clone(),bytes:[] }
+}
+
+// The page says in its first tag what its file should be called: the project's name, made safe by the app.
+const NAMED:str = "<!doctype html>\n<html lang=\"zh-CN\" data-file=\""
+
+fn save_page(text:str,data:[u8]) -> fast.Answer needs { CanvasFiles } {
+    let kind = "bc-save/html"
+    if text.starts_with(NAMED) {
+        let to = NAMED.len()
+        while to < text.len() && text.byte(to) != 34 { to += 1 }
+        kind.push("/${text[NAMED.len()..to]}")
+    }
+    // The answer keeps the plain name, whatever the file is called.
+    let code = CanvasFiles.save(std.bytes.of_str(kind),data)
+    if code != 0 { return file_failure("bc-save/html",code) }
+    .Asset { name:"bc-save/html",bytes:[] }
+}
+
+fn canvas_clip(text:str) -> Option<fast.Answer> needs { CanvasFiles } {
+    let bytes = std.bytes.of_str(text)
+    if text.starts_with("<!doctype html>") { return .Some(save_page(text,bytes)) }
+    for name in ["bc-save/project","bc-save/board","bc-save/svg"] {
+        if text.starts_with("$name\n") { return .Some(save_canvas_file(name,bytes[name.len()+1..text.len()])) }
+    }
+    .None
+}

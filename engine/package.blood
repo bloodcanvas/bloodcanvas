@@ -1,0 +1,5 @@
+/// The design engine: plain data and rules. It knows no UI, font, file or network.
+Package {
+    name: "engine"
+    caps: []
+}

@@ -1,0 +1,23 @@
+namespace canvascli
+
+@derive(std.Json) struct Ask { op:str = "",body:str = "" }
+
+// A diagram from {title,text}, see app/drawing.blood.
+fn diagram_cli(body:str) -> str {
+    let q = std.json.decode<app.DiagramText>(body) catch { _ => return "{}" }
+    std.json.encode<app.Drawing>(app.drawing(q))
+}
+
+fn run() -> u8 needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut buf) catch { _ => return 1 }) > 0 {}
+    let request = buf.to_str() catch { _ => return 1 }
+    let ask = std.json.decode<Ask>(request) catch { _ => Ask {} }
+    let reply = if ask.op == "diagram" { diagram_cli(ask.body) } else { app.canvas_cli(request) }
+    std.sys.Stdio.write_out(reply) catch { _ => return 1 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } { run() }
+}

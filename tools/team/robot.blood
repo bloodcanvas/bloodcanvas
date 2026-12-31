@@ -1,0 +1,114 @@
+// The real editor without a window, for test_team.py. Compiled in a copy of the app package.
+// Every line in is one order, every line out says what the editor asked for.
+namespace app
+
+@derive(std.Json)
+struct RobotOrder { do:str,n:u64 = 0,id:str = "",status:u16 = 200,body:str = "" }
+
+@derive(std.Json)
+struct RobotCall { id:str,method:str,url:str,body:str }
+
+@derive(std.Json)
+struct RobotEntry { id:str,at:u64,by:Who,label:str,held:u64 }
+
+@derive(std.Json)
+struct RobotReply { calls:Vec<RobotCall>,seq:u64,waiting:u64,words:str,trouble:str,note:str,online:bool,mine:bool,art:str = "",remarks:str = "",log:Vec<RobotEntry> = [] }
+
+pub struct Robot { s:State,r:std.rand.Rng }
+
+pub fn Robot.new() -> Robot { Robot { s:State.new(),r:std.rand.seeded(1) } }
+
+fn robot_send(mut b:Robot,move m:Msg,mut fx:fast.Fx<Msg>) { on(mut b.s,move m,mut fx) }
+
+// Mostly the first board and few layers, so that people and assistants really get in each other's way.
+fn robot_pick(mut b:Robot,mut fx:fast.Fx<Msg>) -> bool {
+    if b.r.below(4) == 0 && !b.s.others.is_empty() { let id = b.s.others[b.r.below(b.s.others.len())].id; robot_send(mut b,.Focus(id),mut fx) }
+    let n = b.s.doc.layers.len()
+    if n == 0 { return false }
+    let i = b.r.below(std.num.min(n,6))
+    robot_send(mut b,.Select(i),mut fx)
+    b.s.pick == i
+}
+
+fn robot_person(mut b:Robot,mut fx:fast.Fx<Msg>) {
+    let _ = robot_pick(mut b,mut fx)
+    let word = "${["确认","去支付","立即报名","下一步"][b.r.below(4)]}${b.r.below(100)}"
+    match b.r.below(12) {
+        0 => { robot_send(mut b,.Log(.Remark(word)),mut fx); robot_send(mut b,.Log(.Post),mut fx); return }
+        1 | 2 if !b.s.comments.is_empty() => {
+            let c = b.s.comments[b.r.below(b.s.comments.len())].clone()
+            if !c.about.is_empty() { return }
+            if b.r.below(3) == 0 { robot_send(mut b,.Log(.Settle(c.id.clone())),mut fx); return }
+            b.s.log_view.it.remarks.pick = ""
+            robot_send(mut b,.Log(.OpenRemark(c.id.clone(),false)),mut fx)
+            robot_send(mut b,.Log(.Answer(word)),mut fx)
+            robot_send(mut b,.Log(.Reply),mut fx)
+            return
+        }
+        _ => {}
+    }
+    let m:Msg = match b.r.below(20) {
+        0 | 1 => .Add(["rect","text","button"][b.r.below(3)].clone())
+        2 => .Delete
+        3 => .Raise
+        4 => .Lower
+        5 | 6 => .Paint(b.r.below(8))
+        7 => .Paper(b.r.below(8))
+        8 | 9 => .Nudge(b.r.below(9).to_i32()-4,b.r.below(9).to_i32()-4)
+        10 => .Undo
+        11 => .Redo
+        12 if b.s.others.len() < 6 => .NewBoard(b.r.below(2) == 0)
+        13 if b.s.others.len() > 3 => .RemoveBoard
+        14 => .Duplicate
+        _ => .Edit(word)
+    }
+    robot_send(mut b,move m,mut fx)
+}
+
+fn robot_machine(mut b:Robot,mut fx:fast.Fx<Msg>) {
+    if !robot_pick(mut b,mut fx) { return }
+    let i = b.s.pick
+    let was = b.s.doc.layers[i].clone()
+    let ask = fast.Fx.new<Msg>()
+    robot_send(mut b,.ExportScope,mut ask)
+    for a in ask.asks {
+        if a is .Clip { text } {
+            let edit = text.replace("\"after\":${std.json.encode<str>(was.text)}","\"after\":\"AI ${b.r.below(100)}\"")
+                .replace("\"after\":\"${was.ink}\"","\"after\":\"${b.r.below(8)}\"")
+            robot_send(mut b,.ReviewProposal(edit),mut fx)
+        }
+    }
+    robot_send(mut b,if b.s.pending_edits.it.is_empty() { .RejectChanges } else { .AcceptChanges },mut fx)
+}
+
+pub fn robot_line(mut b:Robot,line:str) -> str {
+    let fx = fast.Fx.new<Msg>()
+    let o = std.json.decode<RobotOrder>(line) catch { _ => return "{}" }
+    let rev = b.s.revision
+    match o.do {
+        "begin" => {
+            b.r = std.rand.seeded(o.n)
+            begin(mut b.s,fast.Start { restored:true,args:["--canvas-bridge=${o.body}"] },mut fx)
+        }
+        // Closed and opened again: only what is saved is still there.
+        "reopen" => {
+            b.s = std.json.decode<State>(std.json.encode<State>(b.s)) catch { _ => return "{}" }
+            begin(mut b.s,fast.Start { restored:true,args:["--canvas-bridge=${o.body}"] },mut fx)
+        }
+        "beat" => { let n = b.s.link.it.timer; robot_send(mut b,.BridgeTick(n),mut fx) }
+        "join" => { robot_send(mut b,.Log(.Code(o.body.clone())),mut fx); robot_send(mut b,.Log(.Join),mut fx) }
+        "person" => robot_person(mut b,mut fx)
+        "machine" => robot_machine(mut b,mut fx)
+        "answer" => robot_send(mut b,.Device(.Http { id:o.id.clone(),status:o.status,body:std.bytes.of_str(o.body) }),mut fx)
+        "lost" => robot_send(mut b,.Device(.No { name:o.id.clone(),why:.Offline }),mut fx)
+        _ => {}
+    }
+    let out = RobotReply { calls:[],seq:b.s.team.seq,waiting:b.s.team.out.len(),words:team_words(b.s),trouble:b.s.team_view.it.trouble.clone(),note:b.s.note.it.clone(),online:b.s.link.it.online,mine:b.s.revision != rev }
+    for a in fx.asks { if a is .Http { call } { out.calls.push(RobotCall { id:call.id.clone(),method:call.method.clone(),url:call.url.clone(),body:call.body.clone() }) } }
+    if o.do == "show" {
+        out.art = art_text(project_data(b.s))
+        out.remarks = std.json.encode<Vec<Comment>>(b.s.comments)
+        for e in b.s.log { out.log.push(RobotEntry { id:e.id.clone(),at:e.at,by:e.by.clone(),label:e.label.clone(),held:e.held }) }
+    }
+    std.json.encode<RobotReply>(out)
+}

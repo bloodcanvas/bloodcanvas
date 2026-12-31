@@ -1,0 +1,46 @@
+namespace app.tests
+
+// The sizes that words of the pages beside the open one are laid out in. Each new one has its letters drawn anew.
+fn laid_out(s:app.State) -> Vec<i32> {
+    let v = ui.View.new<app.Msg>(4096,1280.0,820.0)
+    v.begin()
+    app.draw(s,fast.Env {},mut v)
+    let out:Vec<i32> = []
+    for t in v.decl.paint_texts { out.push((t.size_pt*64.0+0.5).to_i32()) }
+    out
+}
+
+test "while the view zooms its words keep the letters they have, and get their own once it rests" {
+    let d = desk()
+    act(mut d,.NewBoard(true))
+    act(mut d,.Zoom(60,0.0,0.0))
+    let first = laid_out(d.s)
+    assert first.len() > 3
+    for z in [61i32,64,70,55] {
+        act(mut d,.Zoom(z,0.0,0.0))
+        assert laid_out(d.s) == first
+    }
+    act(mut d,.Ui(.Still(d.s.shell.it.moves)))
+    let rests = laid_out(d.s)
+    assert d.s.zoom == 55 && rests != first
+    // The view that rested is the one a single step leads to.
+    let other = desk()
+    act(mut other,.NewBoard(true))
+    act(mut other,.Zoom(55,0.0,0.0))
+    assert laid_out(other.s) == rests
+}
+
+test "letters are never stretched far beyond the size they were drawn in" {
+    let d = desk()
+    act(mut d,.Zoom(20,0.0,0.0))
+    let z:i32 = 20
+    while z < 400 {
+        z += 7
+        act(mut d,.Zoom(z,0.0,0.0))
+        let k = app.stretched(d.s)
+        assert k >= 0.45 && k <= 2.2
+    }
+    act(mut d,.Pan(5.0,5.0))
+    act(mut d,.Ui(.Still(d.s.shell.it.moves)))
+    assert app.stretched(d.s) == 1.0
+}

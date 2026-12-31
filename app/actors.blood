@@ -1,0 +1,226 @@
+namespace app
+
+// Who is at work on the canvas, and where. It comes only from what a run says about itself: the page
+// it draws, the place it was asked to change, and for teammates from what their editors say. Nothing here is part of a project, so neither files,
+// exports nor the player know of it.
+
+/// Someone who works on the canvas: an assistant or a teammate. The id is the key of all that shows them.
+pub struct Actor { pub id:str,pub name:str,pub letter:str,pub color:u32 }
+
+/// Someone at a place of the canvas. `inside`: the tag stands in the place, not below it.
+pub struct Presence { pub who:Actor,pub doing:str,pub at:Bounds,pub inside:bool = false,pub quiet:bool = false }
+
+/// Someone in the row at the top. `state` is `working`, `waiting` for a decision, or `failed`.
+pub struct Mate { pub who:Actor,pub state:str }
+
+fn actor_of(b:By) -> Actor {
+    let (letter,color) = tag_look(b.agent)
+    Actor { id:b.agent.clone(),name:if b.model.is_empty() { agent_name(b.agent) } else { short(b.model,40) },letter:move letter,color }
+}
+
+fn at_work(s:State,run:u64) -> bool {
+    s.link.it.online && run < s.link.it.runs.len() && s.link.it.runs[run].state == "working" && by_known(s.link.it.runs[run].by)
+}
+
+/// The place some words are about, on the canvas.
+fn ground_of(s:State,frame:u64,ids:Vec<u64>) -> Option<Bounds> {
+    let d = board_of(s,frame) ?? return .None
+    let (x,y) = corner_of(s,frame)
+    let b = bounds(d,mask_of(d,ids))
+    if ids.is_empty() || b.r <= b.x { b = Bounds { x:0,y:0,r:d.w,b:d.h } }
+    .Some(Bounds { x:x+b.x,y:y+b.y,r:x+b.r,b:y+b.b })
+}
+
+/// `rows` are those of `ghost_rows`, which the caller has already.
+pub fn presences(s:State,rows:Vec<GhostRow>) -> Vec<Presence> {
+    let out:Vec<Presence> = []
+    for a in s.link.it.asked {
+        if a.ended || a.run.is_empty() || a.about.frame == 0 { continue }
+        let i = run_index(s,a.run)
+        if !at_work(s,i) { continue }
+        let pages = a.about.pages.clone()
+        if pages.is_empty() { pages.push(a.about.frame) }
+        for p in pages { if ground_of(s,p,a.about.ids) is .Some(at) { out.push(Presence { who:actor_of(s.link.it.runs[i].by),doing:"正在改",at }) } }
+    }
+    for r in rows {
+        if !at_work(s,r.run) { continue }
+        for c in cells(s,r.run,r.card) {
+            if !c.live { continue }
+            let at = Bounds { x:r.x+c.x,y:r.y+c.y,r:r.x+c.x+c.w,b:r.y+c.y+c.h }
+            out.push(Presence { who:actor_of(s.link.it.runs[r.run].by),doing:"正在画",at,inside:true })
+        }
+    }
+    mates_at(s,mut out)
+    out
+}
+
+fn state_rank(t:str) -> u64 { if t == "working" { 2 } else if t == "waiting" { 1 } else { 0 } }
+
+fn run_state(s:State,r:Run) -> str {
+    let i = card_of(s,r.run)
+    for k in 0..s.link.it.cards.len() { if s.link.it.cards[k].maker == r.run { i = k } }
+    if r.state == "working" { return if s.link.it.online { "working" } else { "" } }
+    if i < s.link.it.cards.len() { return if s.link.it.cards[i].aside { "" } else { "waiting" } }
+    if r.state == "failed" && !settled(s,r.batch) { "failed" } else { "" }
+}
+
+/// Everybody with something under way, once each: work counts before a decision, a decision before a failure.
+pub fn crew(s:State) -> Vec<Mate> {
+    let out:Vec<Mate> = []
+    for r in s.link.it.runs {
+        if !by_known(r.by) { continue }
+        let state = run_state(s,r)
+        if state.is_empty() { continue }
+        let known = false
+        for i in 0..out.len() {
+            if out[i].who.id != r.by.agent { continue }
+            known = true
+            if state_rank(state) > state_rank(out[i].state) { out[i] = Mate { who:actor_of(r.by),state:state.clone() } }
+        }
+        if !known { out.push(Mate { who:actor_of(r.by),state:move state }) }
+    }
+    mates_in(s,mut out)
+    out
+}
+
+/// The camera goes to what somebody in the row is there for. Later work comes first.
+fn visit_actor(mut s:State,id:str,w:f32,h:f32) {
+    let state = ""
+    for m in crew(s) { if m.who.id == id { state = m.state.clone() } }
+    if w > 0.0 { s.link.it.room_w = w; s.link.it.room_h = h }
+    if visit_mate(mut s,id) || state.is_empty() { return }
+    let rows = ghost_rows(s)
+    for back in 0..s.link.it.runs.len() {
+        let r = s.link.it.runs[s.link.it.runs.len()-1-back].clone()
+        if r.by.agent != id || run_state(s,r) != state { continue }
+        for a in rows { if a.run < s.link.it.runs.len() && s.link.it.runs[a.run].run == r.run { fit_row(mut s,a.x,a.y,a.r,a.b,cells(s,a.run,a.card).len() > ACROSS); return } }
+        let about = About {}
+        for a in s.link.it.asked { if a.run == r.run { about = a.about.clone() } }
+        for c in s.link.it.cards { if c.maker == r.run && c.pages.is_empty() { about = if c.about.frame != 0 { c.about.clone() } else { About { frame:c.frame } } } }
+        if ground_of(s,about.frame,[]) is .Some(at) {
+            let _ = to_frame(mut s,about.frame)
+            fit_row(mut s,at.x,at.y,at.r,at.b,false)
+            return
+        }
+    }
+    s.note.it = "这次没有画出页面，原因写在对话里"
+}
+
+/// The colour of the open proposal: that of the assistant who made it, as far as it is known.
+fn proposal_ink(s:State) -> u32 {
+    if s.pending_edits.it.is_empty() { return BLUE }
+    let i = card_index(s,s.pending_edits.it[0].from)
+    if s.pending_edits.it[0].from == 0 || i >= s.link.it.cards.len() { return BLUE }
+    let b = run_by(s,s.link.it.cards[i].maker)
+    if by_known(b) { tag_look(b.agent).1 } else { BLUE }
+}
+
+const TAG:f32 = 20.0
+
+fn tag_words(p:Presence) -> str { if p.doing.is_empty() { p.who.name.clone() } else { "${p.who.name} ${p.doing}" } }
+
+// Only paint, under the glass that hears the pointer: nothing here can be pressed.
+fn tags(mut v:ui.View<Msg>,s:State,rows:Vec<GhostRow>,w:f32,free:f32,h:f32) {
+    let all = presences(s,rows)
+    if all.is_empty() { return }
+    let z = s.zoom.to_f32()/100.0
+    let white = ui.Color.from_rgb(0xffffff,1.0)
+    let font = ui.Font.sized(11.0,ui.FACE_MEDIUM)
+
+    v.stack("tags",ui.Box { w:.Fixed(w),h:.Fixed(h),style:v.style(ui.Style { clip_children:true }) }) { mut v =>
+        v.stack("marks",ui.Box { w:.Fixed(w),h:.Fixed(h) }) { mut v =>
+            let taken:Vec<(f32,f32,f32)> = []
+            let marks:Vec<(str,f32,f32)> = []
+            for p in all {
+                let x = w*0.5+(p.at.x.to_f32()-s.cx)*z
+                let y = h*0.5+(p.at.y.to_f32()-s.cy)*z
+                let r = w*0.5+(p.at.r.to_f32()-s.cx)*z
+                let b = h*0.5+(p.at.b.to_f32()-s.cy)*z
+                if r < 0.0 || x > free || b < 0.0 || y > h { continue }
+                let ink = ui.Color.from_rgb(p.who.color,1.0)
+                if !p.quiet { let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(x-1.0,y-1.0,r-x+2.0,b-y+2.0),fill:faded(ink,0.0),radius:2.0,border_w:1.5,border_color:ink }) }
+                let words = tag_words(p)
+                let long = fast.width(words,11.0)+30.0
+                // On a small page the mark alone. Beside a small layer there is room.
+                let wide = if p.inside && r-x < long+12.0 { TAG } else { long }
+                if p.inside && r-x < TAG+8.0 { continue }
+                let left = if p.inside { std.num.clamp(x+6.0,6.0,std.num.max(6.0f32,r-wide-6.0)) } else { std.num.clamp(x-1.0,4.0,std.num.max(4.0f32,free-wide-4.0)) }
+                let top = if p.inside { std.num.max(y+6.0,std.num.min(b-TAG-6.0,h-96.0)) } else { std.num.max(y+4.0,std.num.min(b+5.0,h-96.0)) }
+                // Several at one place stand side by side.
+                if !p.inside { for (l,t,r) in taken { if (t-top).abs() < TAG && left < r && left+wide > l { left = r+4.0 } } }
+                taken.push((left,top,left+wide))
+                let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(left,top,wide,TAG),fill:ink,radius:5.0 })
+                let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(left+3.0,top+3.0,14.0,14.0),fill:white,radius:4.0 })
+                let name = mark_of(p.who.id)
+                if has_mark(name) { marks.push((name,left+4.0,top+4.0)) }
+                else { let _ = v.paint_text(p.who.letter,ui.PaintText { at:ui.Rect.new(left+3.0,top+4.0,14.0,12.0),color:ink,font:ui.Font.aligned(9.0,ui.FACE_BOLD,.Center) }) }
+                if wide > TAG { let _ = v.paint_text(words,ui.PaintText { at:ui.Rect.new(left+22.0,top+3.0,wide-22.0,14.0),color:white,font }) }
+            }
+            // Nothing can be painted once a part stands in here, so these come last.
+            for i in 0..marks.len() { v.stack("mark-$i",ui.Box { h:.Fill,pad:offset(marks[i].1,marks[i].2) }) { mut v => brand(mut v,"shape",marks[i].0,12.0,false) } }
+        }
+    }
+}
+
+// ---- the row at the top ----
+
+const MOST_MATES:u64 = 3
+
+fn crew_width(n:u64) -> f32 { if n == 0 { 0.0 } else { std.num.min(n,MOST_MATES+1).to_f32()*(HIT+4.0)+5.0 } }
+
+fn state_words(t:str) -> str { if t == "working" { "正在做" } else if t == "waiting" { "等你决定" } else if t == "here" { "在线" } else { "没有做成" } }
+fn state_ink(t:str) -> u32 { if t == "working" { BLUE } else if t == "waiting" { 0xf59e0b } else if t == "here" { 0x30a46c } else { 0xe5484d } }
+
+/// `w` and `h` are the free canvas, for the camera.
+fn crew_row(mut v:ui.View<Msg>,all:Vec<Mate>,w:f32,h:f32) {
+    if all.is_empty() { return }
+    for i in 0..std.num.min(all.len(),MOST_MATES) {
+        let m = all[i]
+        let name = mark_of(m.who.id)
+        let marked = has_mark(name)
+        let ground = if marked { SOFT } else { m.who.color }
+        v.stack("mate-${m.who.id}",ui.Box { w:.Fixed(HIT),h:.Fixed(HIT),style:v.style(ui.Style { radius:HIT*0.5,bg:tint(ground),hover_bg:tint(ground),pressed_bg:tint(toned(ground,0x000000,18)) }) }) { mut v =>
+            v.on_click(.Ui(.Visit(m.who.id.clone(),w,h)))
+            if marked { v.stack("mark",ui.Box { h:.Fill,pad:offset(6.0,6.0) }) { mut v => brand(mut v,"shape",name,HIT-12.0,false) } }
+            else { let _ = v.paint_text(m.who.letter,ui.PaintText { at:ui.Rect.new(0.0,6.0,HIT,16.0),color:ui.Color.from_rgb(0xffffff,1.0),font:ui.Font.aligned(12.0,ui.FACE_SEMIBOLD,.Center) }) }
+            let dot = v.style(ui.Style { radius:5.0,bg:tint(state_ink(m.state)),border_w:2.0,border:tint(0xffffff) })
+            v.stack("at",ui.Box { h:.Fill,pad:offset(HIT-9.0,HIT-9.0) }) { mut v => v.rect("dot",ui.Box { w:.Fixed(10.0),h:.Fixed(10.0),style:dot }) }
+            hint(mut v,"${m.who.name}，${state_words(m.state)}",HIT,HIT,.Left)
+        }
+        v.describe_label("${m.who.name}，${state_words(m.state)}，点按前往")
+    }
+    if all.len() > MOST_MATES {
+        let more = all.len()-MOST_MATES
+        let st = v.style(ui.Style { radius:HIT*0.5,bg:tint(SOFT) })
+        v.row("more",ui.Box { w:.Fixed(HIT),h:.Fixed(HIT),align:.Center,justify:.Center,style:st }) { mut v => words(mut v,"n","+$more",11.0,ui.FACE_MEDIUM,MUTED) }
+        v.describe_label("还有 $more 位")
+    }
+    v.rect("gap",ui.Box { w:.Fixed(1.0),h:.Fixed(18.0),style:fill(mut v,LINES) })
+}
+
+// ---- the colours a direction planned ----
+
+@derive(std.Json,std.Default)
+pub struct PlanColors { pub background:str = "",pub card:str = "",pub text:str = "",pub muted:str = "",pub line:str = "",pub main:str = "" }
+
+/// As colours for the screen.
+@derive(Copy,std.Default)
+pub struct PlanLook { pub background:u32 = 0,pub card:u32 = 0,pub line:u32 = 0,pub main:u32 = 0 }
+
+fn plan_ink(t:str) -> Option<u32> { let c = read_ink(t) ?? return .None; .Some(rgb(c)) }
+
+fn toned(a:u32,b:u32,part:u32) -> u32 {
+    let out:u32 = 0
+    for k in [65536u32,256,1] { out += ((a/k%256)*(100-part)+(b/k%256)*part)/100*k }
+    out
+}
+
+/// Nothing until the plan says the ground, the card and the main colour.
+fn plan_look(r:Run) -> Option<PlanLook> {
+    let background = plan_ink(r.colors.background) ?? return .None
+    let card = plan_ink(r.colors.card) ?? return .None
+    let main = plan_ink(r.colors.main) ?? return .None
+    // Lines of words: quieter than the words themselves.
+    let line = toned(background,plan_ink(r.colors.muted) ?? plan_ink(r.colors.text) ?? main,45)
+    .Some(PlanLook { background,card,line,main })
+}

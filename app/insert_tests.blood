@@ -1,0 +1,87 @@
+namespace app.tests
+
+fn overlaps(a:app.Layer,b:app.Layer) -> bool { a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h }
+
+fn empty_phone() -> app.State {
+    let s = app.State.new()
+    send(mut s,.Blank(390,844))
+    s
+}
+
+test "new items stand beside the ones before them, inside the board" {
+    let s = empty_phone()
+    for k in ["button","text","rect","button","circle"] { send(mut s,.Add(k.clone())) }
+    assert s.doc.layers.len() == 5
+    for i in 0..5 {
+        let l = s.doc.layers[i]
+        assert l.x >= 0 && l.y >= 0 && l.x+l.w <= 390 && l.y+l.h <= 844
+        for j in 0..i { assert !overlaps(l,s.doc.layers[j]) }
+    }
+}
+
+test "new controls do not cover the control before" {
+    let s = empty_phone()
+    for k in ["card","field","list"] { send(mut s,.Widget(k.clone())) }
+    let boxes:Vec<app.Layer> = []
+    for l in s.doc.layers { if l.kind == "group" { boxes.push(l.clone()) } }
+    assert boxes.len() == 3
+    assert !overlaps(boxes[0],boxes[1]) && !overlaps(boxes[0],boxes[2]) && !overlaps(boxes[1],boxes[2])
+}
+
+test "on a full board every new item still has a corner of its own" {
+    let s = app.State.new()
+    send(mut s,.Blank(200,160))
+    for _ in 0..12 { send(mut s,.Add("rect")) }
+    for i in 0..12 {
+        let l = s.doc.layers[i]
+        assert l.x+l.w <= 200 && l.y+l.h <= 160
+        if i > 0 { assert l.x != s.doc.layers[i-1].x || l.y != s.doc.layers[i-1].y }
+    }
+}
+
+test "between other layers a new item takes the gap" {
+    let s = empty_phone()
+    for i in 0..9 { if i != 6 { s.doc.layers.push(app.shape("rect",20,20+i.to_i32()*90,350,80,3)) } }
+    send(mut s,.Add("button"))
+    let l = s.doc.layers[8]
+    assert l.y >= 550 && l.y+l.h <= 650
+}
+
+test "a new item appears where the camera looks" {
+    let s = empty_phone()
+    s.zoom = 300
+    s.cx = s.bx.to_f32()+200.0
+    s.cy = s.by.to_f32()+700.0
+    send(mut s,.Add("button"))
+    let l = s.doc.layers[0]
+    assert (l.x+l.w/2-200).abs() <= 1 && (l.y+l.h/2-700).abs() <= 1
+}
+
+test "a thin line keeps a pixel at every zoom, a dot far away does not grow" {
+    let d = app.Board { paper:1,layers:[app.shape("rect",0,20,300,1,3),app.shape("rect",40,0,1,300,3),app.shape("rect",0,0,4,4,3)] }
+    for z in [0.1f32,0.33,0.5,0.79] {
+        let v = painted(d,z)
+        assert v.decl.paints[0].mark.at.h >= 1.0 && v.decl.paints[1].mark.at.w >= 1.0
+    }
+    assert painted(d,0.1).decl.paints.len() == 2
+    assert app.visible_size(300.0,0.3).h == 1.0 && app.visible_size(0.4,0.4).h < 0.5 && app.visible_size(300.0,2.0).h == 2.0
+}
+
+fn removes(back:bool) {
+    let p = sample_pane()
+    let n = p.s.doc.layers.len()
+    press_layer(mut p,0)
+    assert app.count(p.s) == 1
+    let there = false
+    for x in app.context_items(p.s,900.0,700.0) { if x.text == "删除" && x.msg is .Delete { there = true } }
+    assert there
+    p.s.shell.it.query = "删除"
+    assert app.found(p.s,900.0,700.0)[0].text == "删除"
+    if back { input_of(mut p,.Key { key:.Backspace }) } else { input_of(mut p,.Key { key:.Delete }) }
+    assert p.s.doc.layers.len() < n && app.count(p.s) == 0
+}
+
+test "Delete and Backspace remove the selection, and both menus offer it" {
+    removes(false)
+    removes(true)
+}

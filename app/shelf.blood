@@ -1,0 +1,135 @@
+namespace app
+
+// The list of designs at the left, the keys that lead through it, and the words offered after a run.
+// A design here is a conversation. All of them share one canvas, so changing between them moves no page.
+
+const SHELF:f32 = 220.0
+
+/// Open or closed as the person left it. Until then it is open only where nothing has been drawn yet.
+pub fn shelf_open(s:State) -> bool {
+    if !talks_known(s) || s.shell.it.bare { return false }
+    if s.shelf == 0 { asking(s) && !s.link.it.talks.is_empty() } else { s.shelf == 1 }
+}
+
+fn shelf_width(s:State) -> f32 { if shelf_open(s) { SHELF+1.0 } else { 0.0 } }
+
+fn shelf_id() -> ui.Id { ui.key("studio").child("desk").child("shelf").child("list") }
+
+// The list and the line at its right.
+fn shelf(mut v:ui.View<Msg>,s:State,desktop:bool) {
+    let ground = v.style(ui.Style { bg:tint(SOFT) })
+    v.col("shelf",ui.Box { w:.Fixed(SHELF),h:.Fill,style:ground }) { mut v =>
+        // The buttons of the window are at the left on a desktop.
+        v.row("head",ui.Box { h:.Fixed(BAR),align:.Center,pad:ui.Insets { left:if desktop { 78.0 } else { 16.0 },top:0.0,right:8.0,bottom:0.0 } }) { mut v =>
+            v.space()
+            small_icon(mut v,"close","x","关闭设计列表",.Ui(.Shelf(false)))
+        }
+        v.col("top",ui.Box { h:.Fixed(40.0),pad:ui.Insets.xy(8.0,0.0) }) { mut v => new_design(mut v) }
+        v.scroll("list",ui.Box { h:.Fill,pad:ui.Insets.xy(8.0,0.0) }) { mut v =>
+            for i in 0..s.link.it.talks.len() { talk_row(mut v,s,i,SHELF-16.0,true) }
+        }
+    }
+    let edge = fill(mut v,LINES)
+    v.rect("shelf-edge",ui.Box { w:.Fixed(1.0),h:.Fill,style:edge })
+}
+
+fn new_design(mut v:ui.View<Msg>) {
+    let st = v.style(ui.Style { radius:ROUND,hover_bg:tint(QUIET_NEAR) })
+    v.row("new",ui.Box { h:.Fixed(36.0),align:.Center,gap:6.0,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+        v.on_click(.Ui(.NewTalk))
+        icon(mut v,"plus","plus",18.0,INK)
+        words_fill(mut v,"name","新设计",12.0,ui.FACE_SEMIBOLD,INK); v.decorative()
+        words_hug(mut v,"hint","⌘N",11.0,ui.FACE_REGULAR,FAINT); v.decorative()
+    }
+    v.describe_label("新设计")
+}
+
+/// Begins another design. The pages on the canvas and the words in the box stay.
+fn new_talk(mut s:State,mut fx:fast.Fx<Msg>) {
+    open_talk(mut s,"")
+    s.shell.it.folded = false
+    s.shell.it.bare = false
+    let place = if asking(s) { "start" } else { "side" }
+    let to = last_line(s,place)
+    to_line(mut s,place,to,mut fx)
+}
+
+fn open_talk(mut s:State,id:str) {
+    s.talk = id.clone()
+    s.link.it.away = false
+    compose_log(mut s)
+}
+
+/// The next design in the list, or the one before.
+fn step_talk(mut s:State,back:bool) {
+    let n = s.link.it.talks.len()
+    if n == 0 { return }
+    let at = n
+    for i in 0..n { if s.link.it.talks[i].id == s.talk { at = i } }
+    let to = if at == n { if back { n-1 } else { 0 } } else if back { (at+n-1)%n } else { (at+1)%n }
+    let id = s.link.it.talks[to].id.clone()
+    open_talk(mut s,id)
+}
+
+/// The keys that work wherever the person is, also in the box for words.
+fn design_keys(mut v:ui.View<Msg>,s:State) {
+    let place = if asking(s) { "start" } else { "side" }
+    v.key(.Char { ch:110 },ui.Mods { cmd:true },.Ui(.NewTalk))
+    v.key(.Char { ch:47 },ui.Mods { cmd:true },.Ui(.Menu("keys",0.0,0.0)))
+    v.key(.Char { ch:111 },ui.Mods { ctrl:true },.Ui(.Detail))
+    v.key(.Tab,ui.Mods { ctrl:true },.Ui(.StepTalk(false)))
+    v.key(.Tab,ui.Mods { ctrl:true,shift:true },.Ui(.StepTalk(true)))
+    // The menus stand at the box, so it has to be there.
+    if s.shell.it.bare || (s.shell.it.folded && !asking(s)) || !picks_model(s) { return }
+    v.key(.Char { ch:105 },ui.Mods { cmd:true,shift:true },.Ui(.Menu("models-$place",0.0,0.0)))
+    v.key(.Char { ch:101 },ui.Mods { cmd:true,shift:true },.Ui(.Levels(place.clone())))
+}
+
+// ---- what could be said next ----
+
+/// Words offered in the empty box after a run. Made here from the names of its pages: nobody is asked.
+pub fn suggestion(s:State) -> str {
+    let k = s.link.it
+    if !k.online || !k.text.is_empty() || !k.queue.is_empty() || !k.sent.is_empty() || talk_live(s) { return "" }
+    let i = last_done(s)
+    if i >= k.runs.len() || k.runs[i].run == s.shell.it.passed { return "" }
+    let r = k.runs[i]
+    // It is about the last thing said, or about nothing.
+    for b in k.log { if b.role == "user" && b.seq > r.at { return "" } }
+    let form = ""
+    let list = ""
+    for c in r.screens {
+        if !page_done(r,c) || named(c.name,["空","错误","失败"]) { return "" }
+        if form.is_empty() && named(c.name,["登录","注册","填写","报名","付款"]) { form = c.name.clone() }
+        if list.is_empty() && named(c.name,["列表","订单","记录","消息","收藏"]) { list = c.name.clone() }
+    }
+    if r.screens.is_empty() { return "" }
+    let t = if !list.is_empty() { "给「${short(list,24)}」补一页没有内容的样子" }
+        else if !form.is_empty() { "给「${short(form,24)}」补一页填错时的样子" }
+        else { "给「${short(r.screens[0].name,24)}」再做一个深色版" }
+    for b in k.log { if b.role == "user" && b.text.contains(t) { return "" } }
+    t
+}
+
+// The run of the newest request in this conversation once it is done, or a number no run has.
+// With several directions there is something else to decide first.
+fn last_done(s:State) -> u64 {
+    let none = s.link.it.runs.len()
+    let all = batches(s)
+    if all.is_empty() { return none }
+    let mine = runs_of(s,all[all.len()-1])
+    if mine.len() != 1 { return none }
+    let r = s.link.it.runs[mine[0]]
+    if r.state == "done" && r.of < 2 && talk_here(s,r.session) { mine[0] } else { none }
+}
+
+fn named(name:str,parts:Vec<str>) -> bool {
+    for p in parts { if name.contains(p) { return true } }
+    false
+}
+
+/// Whoever types or takes the offered words is not asked again, also when the box is emptied.
+fn pass_offer(mut s:State) {
+    let i = last_done(s)
+    if i < s.link.it.runs.len() { s.shell.it.passed = s.link.it.runs[i].run.clone() }
+}

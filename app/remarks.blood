@@ -1,0 +1,327 @@
+namespace app
+
+// What people say about a page or a layer. In a team it takes the same way as every change, so it is in one
+// order for everybody and waits when there is no connection. An answer is a remark about another one.
+// Remarks from before the team, or without one, stay on this computer.
+
+// Below the 2000 that a project file may hold, for what others write in the meantime.
+const MOST_REMARKS:u64 = 1900
+
+/// What the panel remembers of the remarks until the app closes.
+@derive(std.Default)
+pub struct RemarkView {
+    pub pick:str
+    pub text:str
+    pub answer:str
+}
+
+fn remark_at(all:Vec<Comment>,id:str) -> u64 {
+    for i in 0..all.len() { if all[i].id == id { return i } }
+    all.len()
+}
+
+/// Does what `o` says of remarks, the same way on every machine. Who and when come from the change itself.
+fn put_remark(mut all:Vec<Comment>,o:Op,by:str,at:u64) -> bool {
+    if o.field == "settle" {
+        let i = remark_at(all,o.from)
+        if i == all.len() { return false }
+        all[i].done = o.to == "true"
+        all[i].settled = if all[i].done { by.clone() } else { "" }
+        return true
+    }
+    if o.notes.is_empty() || remark_at(all,o.notes[0].id) < all.len() || all.len() >= 2000 { return false }
+    let c = o.notes[0].clone()
+    if !c.about.is_empty() && remark_at(all,c.about) == all.len() { return false }
+    c.by = by.clone()
+    c.at = at
+    c.done = false
+    c.settled = ""
+    all.push(move c)
+    true
+}
+
+fn only_remarks(ops:Vec<Op>) -> bool {
+    for o in ops { if o.op != "note" { return false } }
+    !ops.is_empty()
+}
+
+/// The team's remarks as they are now, beside those that stay here.
+fn show_remarks(mut s:State,p:Project) {
+    let all:Vec<Comment> = []
+    for c in s.comments { if c.home != s.team.room { all.push(c.clone()) } }
+    for c in p.comments { let d = c.clone(); d.home = s.team.room.clone(); all.push(move d) }
+    s.comments = move all
+}
+
+// What others wrote in another team's project is still there, on its server.
+fn leave_remarks(mut s:State) {
+    let all:Vec<Comment> = []
+    for c in s.comments { if c.home.is_empty() { all.push(c.clone()) } }
+    s.comments = move all
+}
+
+fn send_remark(mut s:State,label:str,move o:Op) {
+    s.team.out.push(Shared { id:"s${s.team.seat}-n${s.team.ids}",base:s.team.seq,by:Who { name:s.me.clone() },label:label.clone(),ops:[move o] })
+    s.team.ids += 1
+    let p = shown_project(s)
+    show_remarks(mut s,p)
+}
+
+/// The layer that is chosen, or 0 for its page.
+fn remark_layer(s:State) -> u64 { if count(s) == 1 && s.pick < s.doc.layers.len() { s.doc.layers[s.pick].id } else { 0 } }
+
+fn write_remark(mut s:State,t:str,about:str) -> bool {
+    let text = t.trim().clone()
+    if text.is_empty() { return false }
+    if text.len() > MOST_REMARK { s.note.it = "批注太长，请分成几条"; return false }
+    if s.comments.len() >= MOST_REMARKS { s.note.it = "批注已满，不能再写"; return false }
+    let c = Comment { id:"",frame:s.active,node:remark_layer(s),x:0,y:0,text:move text,about:about.clone(),by:s.me.clone(),at:s.log_view.it.now }
+    let k = layer_at(s.doc,c.node)
+    if c.node != 0 && k < s.doc.layers.len() {
+        c.x = std.num.clamp(s.doc.layers[k].x+s.doc.layers[k].w,0,MOST_SIDE)
+        c.y = std.num.clamp(s.doc.layers[k].y,0,MOST_SIDE)
+    }
+    let shared = s.team.on
+    if !about.is_empty() {
+        let i = remark_at(s.comments,about)
+        if i == s.comments.len() { return false }
+        c.frame = s.comments[i].frame
+        c.node = s.comments[i].node
+        c.x = s.comments[i].x
+        c.y = s.comments[i].y
+        if !s.comments[i].home.is_empty() && !s.team.on { s.note.it = "已离开团队，不能再回复这条批注"; return false }
+        shared = !s.comments[i].home.is_empty()
+    }
+    if shared && s.team.seq < s.team.until { s.note.it = "正在载入团队项目，请稍后再写"; return false }
+    if shared {
+        c.id = "s${s.team.seat}-n${s.team.ids}"
+        let label = if about.is_empty() { "写了批注${quote(c.text)}" } else { "回复了批注${quote(c.text)}" }
+        send_remark(mut s,label,Op { op:"note",frame:c.frame,layer:c.node,field:"write",notes:[c.clone()] })
+    } else {
+        let n = s.comments.len()+1
+        while remark_at(s.comments,"mine-$n") < s.comments.len() { n += 1 }
+        c.id = "mine-$n"
+        s.comments.push(c.clone())
+    }
+    if about.is_empty() { s.log_view.it.remarks.pick = c.id }
+    true
+}
+
+fn settle_remark(mut s:State,id:str) {
+    let i = remark_at(s.comments,id)
+    if i == s.comments.len() { return }
+    let c = s.comments[i].clone()
+    if c.home.is_empty() {
+        s.comments[i].done = !c.done
+        s.comments[i].settled = if c.done { "" } else { s.me.clone() }
+        return
+    }
+    if !s.team.on { s.note.it = "已离开团队，不能再处理这条批注"; return }
+    let to = if c.done { "false" } else { "true" }
+    send_remark(mut s,if c.done { "重新打开了批注${quote(c.text)}" } else { "处理了批注${quote(c.text)}" },Op { op:"note",frame:c.frame,layer:c.node,field:"settle",from:c.id.clone(),to })
+}
+
+/// Goes to what a remark is about and chooses it, without a change of the zoom.
+fn show_remark(mut s:State,id:str) {
+    let i = remark_at(s.comments,id)
+    if i == s.comments.len() { return }
+    let c = s.comments[i].clone()
+    if !has_frame(s,c.frame) { return }
+    if s.active != c.frame { let _ = to_frame(mut s,c.frame) }
+    let k = if c.node == 0 { NO_LAYER } else { layer_at(s.doc,c.node) }
+    choose(mut s,if k < s.doc.layers.len() { k } else { NO_LAYER })
+}
+
+fn remark_action(mut s:State,a:LogAct,mut fx:fast.Fx<Msg>) {
+    match a {
+        .Remarks => {
+            s.log_view.it.open = true
+            s.log_view.it.page = "remarks"
+            ask_time(mut s,mut fx)
+            fx.ui.focus(ui.key("studio").child("log").child("card").child("write").child("say"))
+        }
+        .Remark(t) => if t.len() <= MOST_REMARK { s.log_view.it.remarks.text = t.clone() } else { s.note.it = "批注太长，请分成几条" }
+        .Post => {
+            let t = s.log_view.it.remarks.text.clone()
+            if write_remark(mut s,t,"") { s.log_view.it.remarks.text = ""; ask_time(mut s,mut fx) }
+        }
+        .OpenRemark(id,far) => {
+            let same = s.log_view.it.remarks.pick == id && !far
+            s.log_view.it.remarks.answer = ""
+            s.log_view.it.remarks.pick = if same { "" } else { id.clone() }
+            if far { s.log_view.it.open = true; s.log_view.it.page = "remarks"; ask_time(mut s,mut fx) }
+            if !same { show_remark(mut s,id) }
+        }
+        .Answer(t) => if t.len() <= MOST_REMARK { s.log_view.it.remarks.answer = t.clone() } else { s.note.it = "批注太长，请分成几条" }
+        .Reply => {
+            let t = s.log_view.it.remarks.answer.clone()
+            let about = s.log_view.it.remarks.pick.clone()
+            if write_remark(mut s,t,about) { s.log_view.it.remarks.answer = ""; ask_time(mut s,mut fx) }
+        }
+        .Settle(id) => settle_remark(mut s,id)
+        _ => {}
+    }
+}
+
+// ---- marks on the canvas ----
+
+/// Open remarks at one place, newest last.
+pub struct Pin { pub frame:u64,pub node:u64,pub x:i32,pub y:i32,pub ids:Vec<u64> }
+
+/// A remark goes along with its layer. When that is gone it stays where the layer was, and without its page it is only in the list.
+pub fn pins_of(s:State) -> Vec<Pin> {
+    let out:Vec<Pin> = []
+    for i in 0..s.comments.len() {
+        let c = s.comments[i]
+        if c.done || !c.about.is_empty() || !has_frame(s,c.frame) { continue }
+        let d = if c.frame == s.active { s.doc.clone() } else { board_of(s,c.frame) ?? continue }
+        let (fx,fy) = corner_of(s,c.frame)
+        let k = if c.node == 0 { d.layers.len() } else { layer_at(d,c.node) }
+        let node = if k < d.layers.len() { c.node } else { 0 }
+        let x = if node != 0 { d.layers[k].x+d.layers[k].w } else if c.node == 0 { d.w } else { c.x }
+        let y = if node != 0 { d.layers[k].y } else if c.node == 0 { 0 } else { c.y }
+        let known = false
+        for p in mut out { if p.frame == c.frame && p.x == fx+x && p.y == fy+y { p.ids.push(i); known = true; break } }
+        if !known { out.push(Pin { frame:c.frame,node,x:fx+x,y:fy+y,ids:[i] }) }
+    }
+    out
+}
+
+fn pins(mut v:ui.View<Msg>,s:State,w:f32,free:f32,h:f32) {
+    if s.comments.is_empty() { return }
+    let z = s.zoom.to_f32()/100.0
+    for p in pins_of(s) {
+        let x = w*0.5+(p.x.to_f32()-s.cx)*z+2.0
+        let y = h*0.5+(p.y.to_f32()-s.cy)*z-(if p.node == 0 { 2.0 } else { HIT })
+        if x < 0.0 || y < 0.0 || x+HIT > free || y+HIT > h-64.0 { continue }
+        let c = s.comments[p.ids[p.ids.len()-1]]
+        let on = false
+        for i in p.ids { if s.comments[i].id == s.log_view.it.remarks.pick && s.log_view.it.open { on = true } }
+        let ink = person_ink(c.by)
+        v.stack("remark-${c.id}",floats(x,y)) { mut v =>
+            v.stack("pin",ui.Box { w:.Fixed(HIT),h:.Fixed(HIT) }) { mut v =>
+                v.on_click(.Log(.OpenRemark(c.id.clone(),true)))
+                let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(3.0,3.0,22.0,22.0),fill:ui.Color.from_rgb(if on { ink } else { 0xffffff },1.0),radius:11.0,border_w:2.0,border_color:ui.Color.from_rgb(ink,1.0) })
+                let _ = v.paint_text(if p.ids.len() > 1 { "${p.ids.len()}" } else { person_letter(c.by) },ui.PaintText { at:ui.Rect.new(0.0,7.0,HIT,14.0),color:ui.Color.from_rgb(if on { 0xffffff } else { ink },1.0),font:ui.Font.aligned(11.0,ui.FACE_SEMIBOLD,.Center) })
+            }
+            v.describe_label("批注：${short(c.text,60)}")
+        }
+    }
+}
+
+// ---- the list ----
+
+fn remark_name(s:State,by:str) -> str { if by.is_empty() || (by == s.me && !s.team.on) { "我" } else { by.clone() } }
+
+/// `首页 · 按钮「去支付」`, or what became of it.
+fn remark_place(s:State,c:Comment) -> str {
+    let d = board_of(s,c.frame) ?? return "画板已删除"
+    let page = short(frame_name(d,c.frame),24)
+    if c.node == 0 { return page }
+    let k = layer_at(d,c.node)
+    if k < d.layers.len() { "$page · ${layer_title(d.layers[k])}" } else { "$page · 图层已删除" }
+}
+
+fn say_look(mut v:ui.View<Msg>,t:str) -> ui.StyleId {
+    v.style(ui.Style { bg:tint(SOFT),hover_bg:tint(SOFT),pressed_bg:tint(SOFT),radius:5.0,font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(if t.is_empty() { MUTED } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(8.0,4.0) })
+}
+
+fn remark_list(mut v:ui.View<Msg>,s:State) {
+    v.col("write",ui.Box { pad:ui.Insets { left:12.0,top:12.0,right:12.0,bottom:8.0 },gap:8.0 }) { mut v =>
+        let about = remark_place(s,Comment { id:"",frame:s.active,node:remark_layer(s),x:0,y:0,text:"" })
+        words(mut v,"about",cut_to(about,11.0,LOG_W-36.0),11.0,ui.FACE_REGULAR,MUTED)
+        let st = say_look(mut v,s.log_view.it.remarks.text)
+        v.field("say","写批注，回车发布",s.log_view.it.remarks.text,ui.FieldSpec { h:.Fixed(HIT),style:st }) { move t => Msg.Log(.Remark(move t)) }
+        has_keys(mut v)
+        v.on_key(.Enter,ui.Mods {},Msg.Log(.Post))
+    }
+    rule(mut v,"under")
+    v.scroll("remarks-body",ui.Box { h:.Fill,pad:ui.Insets.all(8.0),gap:2.0 }) { mut v =>
+        let open:Vec<u64> = []
+        let done:Vec<u64> = []
+        for back in 0..s.comments.len() {
+            let i = s.comments.len()-1-back
+            if s.comments[i].about.is_empty() { if s.comments[i].done { done.push(i) } else { open.push(i) } }
+        }
+        if open.is_empty() && done.is_empty() { paragraph(mut v,"none",if s.team.on { "还没有批注。写下的批注团队里每个人都能看到。" } else { "还没有批注。加入团队后写的批注，同事也能看到。" },MUTED) }
+        for i in open { remark_row(mut v,s,i) }
+        if !done.is_empty() {
+            v.row("settled",ui.Box { h:.Fixed(28.0),align:.Center,pad:ui.Insets.xy(8.0,0.0) }) { mut v => words(mut v,"t","已处理 ${done.len()}",11.0,ui.FACE_SEMIBOLD,MUTED) }
+            for k in 0..std.num.min(done.len(),LOG_ROWS) { remark_row(mut v,s,done[k]) }
+        }
+    }
+}
+
+fn remark_lines(mut v:ui.View<Msg>,key:str,t:str,width:f32,most:u64,ink:u32) {
+    let lines = wrap_lines(t,12.0,width)
+    v.col(key,ui.Box { gap:1.0 }) { mut v =>
+        for r in 0..std.num.min(lines.len(),most) {
+            let line = if r+1 == most && lines.len() > most { "${lines[r]}…" } else { lines[r].clone() }
+            v.row_ix(r,ui.Box { h:.Fixed(17.0) }) { mut v => words_fill(mut v,"text",line,12.0,ui.FACE_REGULAR,ink) }
+        }
+    }
+}
+
+fn said_by(mut v:ui.View<Msg>,s:State,c:Comment,more:str) {
+    v.row("by",ui.Box { h:.Fixed(15.0),gap:6.0 }) { mut v =>
+        words(mut v,"who",short(remark_name(s,c.by),24),11.0,ui.FACE_MEDIUM,person_ink(c.by))
+        let at = when_text(c.at,s.log_view.it.now,s.log_zone)
+        if !at.is_empty() { words(mut v,"when",at,11.0,ui.FACE_REGULAR,MUTED) }
+        if !more.is_empty() { words(mut v,"more",more,11.0,ui.FACE_REGULAR,MUTED) }
+    }
+}
+
+fn remark_row(mut v:ui.View<Msg>,s:State,i:u64) {
+    let c = s.comments[i]
+    let on = s.log_view.it.remarks.pick == c.id
+    let answers:Vec<u64> = []
+    for k in 0..s.comments.len() { if s.comments[k].about == c.id { answers.push(k) } }
+    let st = v.style(ui.Style { radius:8.0,bg:if on { tint(SOFT) } else { .None },hover_bg:tint(SOFT) })
+    v.col("row-${c.id}",ui.Box { pad:ui.Insets.xy(8.0,7.0),gap:3.0,style:st }) { mut v =>
+        v.col("head",ui.Box { gap:3.0 }) { mut v =>
+            v.on_click(Msg.Log(.OpenRemark(c.id.clone(),false)))
+            remark_lines(mut v,"text",c.text,LOG_W-44.0,if on { 40 } else { 3 },if c.done { MUTED } else { INK })
+            said_by(mut v,s,c,if on || answers.is_empty() { "" } else { "${answers.len()} 条回复" })
+            words(mut v,"place",cut_to(remark_place(s,c),11.0,LOG_W-44.0),11.0,ui.FACE_REGULAR,MUTED)
+            let state = if c.done { if c.settled.is_empty() { "已处理" } else { "${c.settled} 已处理" } } else if s.team.on && c.home.is_empty() { "仅自己可见" } else if waits(s,c.id) { "等待同步" } else { "" }
+            if !state.is_empty() { words(mut v,"state",state,11.0,ui.FACE_REGULAR,MUTED) }
+        }
+        v.describe_label(c.text)
+        if on {
+            for k in answers {
+                v.col_ix(k,ui.Box { gap:2.0,pad:ui.Insets { left:10.0,top:6.0 } }) { mut v =>
+                    remark_lines(mut v,"text",s.comments[k].text,LOG_W-54.0,40,INK)
+                    said_by(mut v,s,s.comments[k],if waits(s,s.comments[k].id) { "等待同步" } else { "" })
+                }
+            }
+            v.col("do",ui.Box { gap:6.0,pad:ui.Insets { top:8.0 } }) { mut v =>
+                if !c.done {
+                    let st = v.style(ui.Style { bg:tint(0xffffff),hover_bg:tint(0xffffff),pressed_bg:tint(0xffffff),border_w:1.0,border:tint(LINES),radius:5.0,font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(if s.log_view.it.remarks.answer.is_empty() { MUTED } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(8.0,4.0) })
+                    v.field("answer","回复，回车发送",s.log_view.it.remarks.answer,ui.FieldSpec { h:.Fixed(HIT),style:st }) { move t => Msg.Log(.Answer(move t)) }
+                    has_keys(mut v)
+                    v.on_key(.Enter,ui.Mods {},Msg.Log(.Reply))
+                }
+                push_button(mut v,"settle",if c.done { "重新打开" } else { "标为已处理" },0,84.0,.Log(.Settle(c.id.clone())))
+            }
+        }
+    }
+}
+
+fn waits(s:State,id:str) -> bool { place_of_change(s.team.out,id) < s.team.out.len() }
+
+// ---- people ----
+
+/// The same colour for a person everywhere, apart from those of the assistants.
+fn person_ink(name:str) -> u32 {
+    let all = [0xd6336cu32,0x0c8599,0x9c36b5,0x2f9e44,0xe8590c,0x1971c2,0x846358,0x5f8a00]
+    let n:u64 = 7
+    for i in 0..name.len() { n = (n*31+name.byte(i).to_u64())%1000003 }
+    all[n%all.len()]
+}
+
+/// "小林" and "小周" begin alike, so the letter that everybody's nickname has is passed over.
+fn person_letter(name:str) -> str {
+    if name.is_empty() { return "我" }
+    let first = first_letter(name)
+    if (first == "小" || first == "老" || first == "阿") && name.len() > first.len() { first_letter(name[first.len()..name.len()]) } else { first }
+}

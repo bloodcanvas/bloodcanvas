@@ -1,0 +1,102 @@
+namespace app.tests
+
+fn slash_names(s:app.State) -> str {
+    let out = ""
+    for c in app.slashes(s) { out.push(if c.why.is_empty() { "${c.name} " } else { "(${c.name}) " }) }
+    out
+}
+
+fn at_start(s:app.State,w:f32) -> Pane {
+    let p = pane_of(s,w,820.0)
+    press_at(mut p,w*0.5,300.0)
+    let place = if w < app.WIDE { "first" } else { "start" }
+    p.s.link.it.text = ""
+    press_id(mut p,box_of(place).child("lines").child("line-0"))
+    p
+}
+
+test "a slash opens a short list, typing makes it shorter, and what can't be done says why" {
+    let d = checking_desk()
+    act(mut d,.Say("/"))
+    assert slash_names(d.s) == "新页面 (改选中) 换风格 参考图 检查 (交给编程) (导出) "
+    act(mut d,.Say("/风格"))
+    assert slash_names(d.s) == "换风格 "
+    act(mut d,.Say("/fengge"))
+    assert slash_names(d.s) == "换风格 "
+    // Nothing of that name: these are words like any others.
+    act(mut d,.Say("/etc/hosts 是什么"))
+    assert !app.slash_open(d.s)
+    act(mut d,.Say("做一个小店 / 茶馆"))
+    assert !app.slash_open(d.s)
+    let e = desk()
+    let _ = connect(mut e)
+    act(mut e,.Select(3))
+    act(mut e,.Say("/"))
+    assert slash_names(e.s) == "新页面 改选中 换风格 (参考图) (检查) 交给编程 导出 "
+}
+
+test "by keyboard alone: down, enter, and the words are gone" {
+    for w in [1280.0f32,800.0] {
+        let place = if w < app.WIDE { "first" } else { "start" }
+        let p = at_start(checking_desk().s,w)
+        input_of(mut p,.Commit { text:"/" })
+        assert app.slash_open(p.s) && p.s.shell.it.slash == 0
+        // The one that can't be chosen is passed over.
+        input_of(mut p,.Key { key:.Down })
+        assert app.slashes(p.s)[p.s.shell.it.slash].name == "换风格"
+        let list = p.w.rect_of(box_of(place).child("slash").child("card")) ?? ui.Rect.new(-1.0,0.0,0.0,0.0)
+        assert list.x >= 0.0 && list.y >= 0.0 && list.x+list.w <= w && list.y+list.h <= 820.0 && list.h > 100.0
+        let box = p.w.rect_of(box_of(place)) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        assert list.x == box.x+app.HOME_PAD && (list.y-box.y-box.h-app.UNDER_GAP).abs() < 1.0
+        input_of(mut p,.Key { key:.Enter })
+        assert p.s.shell.it.menu == "styles-$place" && p.s.link.it.text.is_empty()
+        input_of(mut p,.Key { key:.Escape })
+        assert p.s.shell.it.menu.is_empty()
+    }
+}
+
+test "escape leaves the words, and the list comes back with the next slash" {
+    let p = at_start(checking_desk().s,1280.0)
+    input_of(mut p,.Commit { text:"/" })
+    input_of(mut p,.Key { key:.Escape })
+    assert !app.slash_open(p.s) && p.s.link.it.text == "/"
+    tell(mut p,.Say(""))
+    tell(mut p,.Say("/"))
+    assert app.slash_open(p.s)
+}
+
+test "every command does what its name says" {
+    let d = checking_desk()
+    act(mut d,.Say("/检查"))
+    act(mut d,.Ui(.Slash("side","检查")))
+    assert d.s.checks && d.s.link.it.text.is_empty()
+    act(mut d,.Ui(.Slash("side","参考图")))
+    assert d.s.shell.it.menu == "picture-side"
+    let e = desk()
+    let _ = connect(mut e)
+    act(mut e,.Select(3))
+    act(mut e,.Ui(.Slash("side","改选中")))
+    assert app.count(e.s) == 1
+    act(mut e,.Ui(.Slash("side","新页面")))
+    assert app.count(e.s) == 0 && !app.chat_names(e.s) && e.s.link.it.text == "再加一页："
+    act(mut e,.Ui(.Slash("side","导出")))
+    assert e.s.shell.it.menu == "export" && e.s.link.it.text.is_empty()
+    // What can't be done is not done, however it was asked for.
+    act(mut e,.Ui(.Slash("side","检查")))
+    assert !e.s.checks
+}
+
+test "in the conversation the list stands above the box and covers nothing" {
+    for w in [1280.0f32,800.0] {
+        let d = desk()
+        let _ = connect(mut d)
+        d.s.shell.it.started = true
+        act(mut d,.Say("/"))
+        if w < app.WIDE { act(mut d,.Panel("chat")) }
+        let p = pane_of(d.s,w,820.0)
+        let c = if w < app.WIDE { ui.key("small").child("compact").child("sheet").child("chat") } else { ui.key("studio").child("desk").child("side").child("chat") }
+        let box = p.w.rect_of(c.child("write").child("composer")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        let list = p.w.rect_of(c.child("slash").child("card")) ?? ui.Rect.new(-1.0,0.0,0.0,0.0)
+        assert list.h == 236.0 && list.x == box.x && list.y+list.h+9.0 < box.y && box.y+box.h <= 820.0
+    }
+}

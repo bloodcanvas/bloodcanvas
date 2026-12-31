@@ -1,0 +1,478 @@
+namespace project
+
+/// Something the new project shows or keeps differently.
+@derive(Copy, Eq, Show) pub enum Issue {
+    /// The parent is gone or isn't a group. The layer is on its board now, where it was drawn.
+    MissingParent
+    /// Groups held each other, which kept them invisible. They are on their board now, and hidden.
+    ParentCycle
+    /// An ID came twice on one board. Links and comments go to the first.
+    DuplicateId
+    /// The board a link opens is gone. The link names an ID that nothing has or will get.
+    BrokenLink
+    UnknownAction
+    /// Not one of the 16 colors. It wraps around the palette, as it did.
+    BadColor
+    /// A number beyond what a scene takes, moved to the nearest one that fits.
+    OutOfRange
+    /// The children of a row or column aren't where its rule puts them. They stay put and the rule is off.
+    StackOff
+    UnknownFlow
+    /// Filling a parent that isn't a row or column. The layer keeps its present width.
+    FillIgnored
+    /// The width and offset to go back to after filling.
+    RestoreWidth
+    /// Layout now gives a slightly different place, as widths no longer round to whole px. `was` is x, y, w, h.
+    Moved
+    /// Overlapping layers change order, as a group's children are now drawn together.
+    PaintOrder
+    /// A click used to count anywhere in the group's box. A group is hit only through its children now.
+    GroupLink
+    /// The picture's data isn't an embedded PNG.
+    BadImage
+    /// The 33 by 33 samples the editor drew in place of a picture. The picture itself is kept.
+    Preview
+    /// A value that does nothing on a layer like this.
+    Unused
+    UnknownField
+    /// The frame or layer of a comment is gone.
+    LostComment
+    MissingStart
+    MissingActive
+}
+
+/// `frame` and `layer` are old IDs, 0 when the issue isn't about one. `was` is the old value.
+@derive(Eq, Show) pub struct Warning { pub issue: Issue, pub frame: u64 = 0, pub layer: u64 = 0, pub was: str = "" }
+
+/// An old ID and the node it became. `layer` is 0 for the board itself.
+@derive(Copy, Eq, Show) pub struct Mapped { pub frame: u64, pub layer: u64, pub node: engine.NodeId }
+
+/// What the old file held that belongs to this computer and not to the project.
+pub struct Local { pub active: engine.NodeId, pub revision: u64, pub notes: Vec<Note> }
+
+pub struct Migrated {
+    pub project: Project
+    /// Boards and layers in file order. Layers that had no ID and the labels of buttons aren't listed.
+    pub ids: Vec<Mapped>
+    pub warnings: Vec<Warning>
+    pub local: Local
+}
+
+/// What an old board, or with `layer` one of its layers, became. The canvas when there is no such thing.
+pub fn Migrated.node(m: Migrated, frame: u64, layer: u64) -> engine.NodeId {
+    for i in m.ids { if i.frame == frame && i.layer == layer { return i.node } }
+    engine.NodeId.canvas()
+}
+
+@derive(Copy, Eq, Hash) priv struct OldId { frame: u64, layer: u64 }
+
+priv struct Work { next: u64, index: Map<OldId, engine.NodeId>, ids: Vec<Mapped>, warnings: Vec<Warning> }
+
+priv fn Work.warn(mut w: Work, issue: Issue, frame: u64, layer: u64, move was: str) {
+    w.warnings.push(Warning { issue, frame, layer, was: move was })
+}
+
+priv fn Work.fresh(mut w: Work) -> engine.NodeId {
+    w.next += 1
+    engine.NodeId { value: w.next - 1 }
+}
+
+/// Gives an old thing its node. The first of two with one ID keeps the name.
+priv fn Work.enter(mut w: Work, frame: u64, layer: u64) -> engine.NodeId {
+    let node = w.fresh()
+    let key = OldId { frame, layer }
+    if w.index.contains(key) {
+        w.warn(.DuplicateId, frame, layer, "$layer")
+    } else {
+        w.index.insert(key, node)
+    }
+    w.ids.push(Mapped { frame, layer, node })
+    node
+}
+
+priv fn Work.find(w: Work, frame: u64, layer: u64) -> Option<engine.NodeId> { w.index.lookup(OldId { frame, layer }) }
+
+/// Coordinates and sizes stay well inside what a scene takes, so that differences of two do too.
+priv const MOST: i32 = 1000000
+
+priv fn Work.fit(mut w: Work, frame: u64, layer: u64, name: str, v: i32, lo: i32, hi: i32) -> i32 {
+    if v >= lo && v <= hi { return v }
+    w.warn(.OutOfRange, frame, layer, "$name=$v")
+    std.num.clamp(v, lo, hi)
+}
+
+priv fn Work.color(mut w: Work, frame: u64, layer: u64, name: str, i: u64) -> engine.Rgba {
+    if i >= 16 { w.warn(.BadColor, frame, layer, "$name=$i") }
+    palette(i)
+}
+
+/// Turns a project of the first editor, schema 1, into a new one. `text` is only read.
+///
+/// Every board and layer gets a project-unique ID, in file order. Boards become top-level frames that clip.
+/// Places become relative to the parent. A button becomes a frame with its label in it.
+pub fn migrate(text: str) -> Migrated fails { Error } {
+    if text.len() > 16777216 { fail .TooLarge }
+    check_schema(text, 1)?
+    let old = std.json.decode<OldProject>(text) catch { b => fail malformed(b) }
+    if old.project.is_empty() { fail .Bad { field: "project" } }
+    if old.frames.is_empty() { fail .Bad { field: "frames" } }
+    if old.frames.len() > 1000 { fail .TooLarge }
+    let w = Work { next: 1, index: Map.new(), ids: [], warnings: [] }
+    find_unknown(text, mut w.warnings) catch { b => fail malformed(b) }
+
+    // Every ID first, since links and comments may point forward.
+    let nodes: Vec<Vec<engine.NodeId>> = []
+    let labels: Vec<Vec<engine.NodeId>> = []
+    for f in old.frames {
+        if f.id == 0 || w.find(f.id, 0).is_some() { fail .Bad { field: "frames.id" } }
+        if f.board.layers.len() > 256 { fail .TooLarge }
+        let own: Vec<engine.NodeId> = [w.enter(f.id, 0)]
+        let inner: Vec<engine.NodeId> = []
+        for l in f.board.layers {
+            if !known_kind(l.kind) { fail .Bad { field: "layers.kind" } }
+            if l.id == 0 {
+                // Never numbered, so nothing points to it.
+                own.push(w.fresh())
+            } else {
+                own.push(w.enter(f.id, l.id))
+            }
+            inner.push(if l.kind == "button" { w.fresh() } else { engine.NodeId.canvas() })
+        }
+        nodes.push(move own)
+        labels.push(move inner)
+    }
+
+    let boards: Vec<Board> = []
+    let txn: Vec<engine.Op> = []
+    for k in 0..old.frames.len() {
+        let b = Board.read(old.frames[k], mut w)
+        txn.push(.Insert { index: k, nodes: b.entries(old.frames[k], nodes[k], labels[k], mut w) })
+        boards.push(move b)
+    }
+    let scene = engine.Scene.new()
+    engine.commit(mut scene, move txn) catch { r => fail .Refused(r) }
+    note_moves(scene, old, boards, nodes, mut w)
+
+    let first = old.frames[0].id
+    if w.find(old.start, 0).is_none() { w.warn(.MissingStart, 0, 0, "${old.start}") }
+    if w.find(old.active, 0).is_none() { w.warn(.MissingActive, 0, 0, "${old.active}") }
+    let start = w.find(old.start, 0) ?? w.find(first, 0) ?? engine.NodeId.canvas()
+    let active = w.find(old.active, 0) ?? start
+    let comments: Vec<Comment> = []
+    for c in old.comments {
+        let frame = w.find(c.frame, 0)
+        let node = if c.node == 0 { Option<engine.NodeId>.None } else { w.find(c.frame, c.node) }
+        if frame.is_none() || c.node != 0 && node.is_none() {
+            w.warn(.LostComment, c.frame, c.node, c.id.clone())
+            if c.node != 0 && node.is_none() { node = .Some(w.fresh()) }
+        }
+        comments.push(Comment {
+            id: c.id.clone(), frame: frame ?? w.fresh(), node
+            x: c.x.to_f64(), y: c.y.to_f64(), text: c.text.clone(), done: c.done
+        })
+    }
+    scene.skip_ids(engine.NodeId { value: w.next }) catch { r => fail .Refused(r) }
+    let Work { ids, warnings, .. } = move w
+    let OldProject { project: id, revision, notes, .. } = move old
+    Migrated {
+        project: Project { id: move id, start, comments: move comments, scene: move scene }
+        ids: move ids, warnings: move warnings, local: Local { active, revision, notes: move notes }
+    }
+}
+
+priv fn known_kind(k: str) -> bool {
+    k == "rect" || k == "circle" || k == "ellipse" || k == "text" || k == "button" || k == "image" || k == "group"
+}
+
+/// A layer's box on its board, after `Work.fit`.
+@derive(Copy) priv struct Box { x: f64, y: f64, w: f64, h: f64 }
+
+/// One old board, read. Layers are named by their place in the file, and `NONE` is the board itself.
+priv struct Board {
+    x: f64
+    y: f64
+    boxes: Vec<Box>
+    parent: Vec<u64>
+    /// In a circle of parents.
+    cut: Vec<bool>
+    children: Vec<Vec<u64>>
+    /// Children of the board, back to front.
+    top: Vec<u64>
+    /// Whether a group still lays its children out.
+    stacks: Vec<bool>
+}
+
+priv const NONE: u64 = 18446744073709551615
+
+priv fn stacks(l: OldLayer) -> bool { l.kind == "group" && (l.flow == "row" || l.flow == "column") }
+
+priv fn Board.read(f: OldFrame, mut w: Work) -> Board {
+    let layers = f.board.layers
+    let n = layers.len()
+    let b = Board {
+        x: w.fit(f.id, 0, "x", f.x, -10000000, 10000000).to_f64()
+        y: w.fit(f.id, 0, "y", f.y, -10000000, 10000000).to_f64()
+        boxes: [], parent: [], cut: Vec.filled(n, false), children: [], top: [], stacks: []
+    }
+    let groups: Map<u64, u64> = Map.new()
+    for i in 0..n {
+        let l = layers[i]
+        if l.kind == "group" && !groups.contains(l.id) { groups.insert(l.id, i) }
+        b.boxes.push(Box {
+            x: w.fit(f.id, l.id, "x", l.x, -MOST, MOST).to_f64()
+            y: w.fit(f.id, l.id, "y", l.y, -MOST, MOST).to_f64()
+            w: w.fit(f.id, l.id, "w", l.w, 0, MOST).to_f64()
+            h: w.fit(f.id, l.id, "h", l.h, 0, MOST).to_f64()
+        })
+        b.children.push([])
+        b.stacks.push(stacks(l))
+    }
+    for i in 0..n {
+        let l = layers[i]
+        let p = if l.parent == 0 { NONE } else { groups.lookup(l.parent) ?? NONE }
+        if l.parent != 0 && p == NONE { w.warn(.MissingParent, f.id, l.id, "${l.parent}") }
+        b.parent.push(p)
+    }
+    // Climb from each layer. Meeting a layer of the same climb again is a circle.
+    let seen: Vec<u64> = Vec.filled(n, NONE)
+    for i in 0..n {
+        let j = i
+        while j != NONE && seen[j] == NONE { seen[j] = i; j = b.parent[j] }
+        while j != NONE && seen[j] == i && !b.cut[j] {
+            b.cut[j] = true
+            w.warn(.ParentCycle, f.id, layers[j].id, "${layers[j].parent}")
+            let next = b.parent[j]
+            b.parent[j] = NONE
+            j = next
+        }
+    }
+    // A group is drawn where its lowest layer was. Rows and columns keep the order they place children in.
+    let lowest: Vec<u64> = [i for i in 0..n]
+    for i in 0..n { if layers[i].kind == "group" { lowest[i] = NONE } }
+    for i in 0..n {
+        if layers[i].kind == "group" { continue }
+        let up = b.parent[i]
+        while up != NONE { lowest[up] = std.num.min(lowest[up], i); up = b.parent[up] }
+    }
+    for i in 0..n { if lowest[i] == NONE { lowest[i] = i } }
+    for i in 0..n { if b.parent[i] == NONE { b.top.push(i) } else { b.children[b.parent[i]].push(i) } }
+    b.top.sort_by_key { i => lowest[i] }
+    for g in 0..n {
+        if b.stacks[g] {
+            if !b.keeps_place(layers, g) {
+                b.stacks[g] = false
+                w.warn(.StackOff, f.id, layers[g].id, layers[g].flow.clone())
+            }
+        } else {
+            b.children[g].sort_by_key { i => lowest[i] }
+        }
+    }
+    b.note_paint_order(f, mut w)
+    b
+}
+
+/// Whether row or column `g` puts its children where they are, to less than a px.
+priv fn Board.keeps_place(b: Board, layers: Vec<OldLayer>, g: u64) -> bool {
+    let row = layers[g].flow == "row"
+    let gap = std.num.max(layers[g].gap, 0).to_f64()
+    let pad = std.num.max(layers[g].padding, 0).to_f64()
+    let box = b.boxes[g]
+    let shown: Vec<u64> = [i for i in b.children[g] if !layers[i].hidden]
+    // A hidden child kept its room. Layout now closes the gap, unless there was nothing after it.
+    let share = box.w - 2.0 * pad
+    if row {
+        let fills: u64 = 0
+        for i in shown { if layers[i].width_mode == "fill" { fills += 1 } else { share -= b.boxes[i].w } }
+        if shown.len() > 1 { share -= gap * (shown.len() - 1).to_f64() }
+        if fills > 1 { share = share / fills.to_f64() }
+    }
+    let x = box.x + pad
+    let y = box.y + pad
+    for i in shown {
+        let c = b.boxes[i]
+        let width = if layers[i].width_mode == "fill" { std.f64.max(share, 0.0) } else { c.w }
+        if std.f64.abs(c.x - x) >= 1.0 || std.f64.abs(c.y - y) >= 1.0 || std.f64.abs(c.w - width) >= 1.0 { return false }
+        if row { x += width + gap } else { y += c.h + gap }
+    }
+    true
+}
+
+/// Layers from back to front as they are drawn now, groups before what they hold.
+priv fn Board.order(b: Board) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let todo: Vec<u64> = [b.top[b.top.len() - 1 - k] for k in 0..b.top.len()]
+    while todo.try_pop() is .Some(i) {
+        out.push(i)
+        for k in 0..b.children[i].len() { todo.push(b.children[i][b.children[i].len() - 1 - k]) }
+    }
+    out
+}
+
+priv fn Board.visible(b: Board, layers: Vec<OldLayer>, i: u64) -> bool {
+    let j = i
+    while j != NONE {
+        if b.cut[j] || layers[j].hidden || layers[j].opacity <= 0 { return false }
+        j = b.parent[j]
+    }
+    true
+}
+
+/// Names each layer that was drawn above another it overlaps and is now below it.
+priv fn Board.note_paint_order(b: Board, f: OldFrame, mut w: Work) {
+    let layers = f.board.layers
+    let order = [i for i in b.order() if layers[i].kind != "group" && b.visible(layers, i)]
+    for at in 0..order.len() {
+        let i = order[at]
+        for k in at + 1..order.len() {
+            let j = order[k]
+            let p = b.boxes[i]
+            let q = b.boxes[j]
+            if i > j && p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h {
+                w.warn(.PaintOrder, f.id, layers[i].id, "above ${layers[j].id}")
+                break
+            }
+        }
+    }
+}
+
+/// The board as a subtree. `own` has the node of the board and then of each layer, `labels` those of button labels.
+priv fn Board.entries(b: Board, f: OldFrame, own: Vec<engine.NodeId>, labels: Vec<engine.NodeId>, mut w: Work) -> Vec<engine.Entry> {
+    let board = f.board
+    let out: Vec<engine.Entry> = [engine.Entry { parent: engine.NodeId.canvas(), node: engine.Node {
+        id: own[0], kind: .Frame, name: board.name.clone(), x: b.x, y: b.y
+        w: w.fit(f.id, 0, "w", board.w, 0, MOST).to_f64(), h: w.fit(f.id, 0, "h", board.h, 0, MOST).to_f64()
+        fill: w.color(f.id, 0, "paper", board.paper), clip: true
+    } }]
+    for i in b.order() {
+        let l = board.layers[i]
+        let up = b.parent[i]
+        let parent = if up == NONE { own[0] } else { own[up + 1] }
+        out.push(engine.Entry { parent, node: b.node(f, i, own[i + 1], mut w) })
+        if l.kind == "button" {
+            out.push(engine.Entry { parent: own[i + 1], node: engine.Node {
+                id: labels[i], kind: .Text, w: b.boxes[i].w, h: 20.0, width: .Fill, text: l.text.clone()
+                font: engine.Font { size: 16.0, weight: 600, align: .Center }, fill: palette(l.stroke_ink)
+            } })
+        }
+    }
+    out
+}
+
+priv fn Board.node(b: Board, f: OldFrame, i: u64, id: engine.NodeId, mut w: Work) -> engine.Node {
+    let l = f.board.layers[i]
+    let up = b.parent[i]
+    let box = b.boxes[i]
+    let group = l.kind == "group"
+    let n = engine.Node {
+        id, w: box.w, h: box.h
+        x: box.x - (if up == NONE { 0.0 } else { b.boxes[up].x }), y: box.y - (if up == NONE { 0.0 } else { b.boxes[up].y })
+        opacity: w.fit(f.id, l.id, "opacity", l.opacity, 0, 100).to_f64() / 100.0
+        radius: w.fit(f.id, l.id, "radius", l.radius, 0, MOST).to_f64()
+        stroke_width: w.fit(f.id, l.id, "stroke", l.stroke, 0, MOST).to_f64()
+        fill: w.color(f.id, l.id, "ink", l.ink), stroke: w.color(f.id, l.id, "stroke_ink", l.stroke_ink)
+        hidden: l.hidden || b.cut[i], locked: l.locked, link: w.link(f.id, l)
+    }
+    if l.kind != "button" { n.text = l.text.clone() }
+    match l.kind {
+        "group" => {
+            n.kind = .Group
+            n.layout = b.layout(f, i, mut w)
+            let kids = b.children[i]
+            if b.stacks[i] && !kids.is_empty() {
+                // The old rule sized a stack to its children, but a filled one kept its width.
+                let shown: Vec<u64> = [k for k in kids if !f.board.layers[k].hidden]
+                let (wide, high) = b.content(shown, n.layout)
+                let filled = shown.any { k => f.board.layers[k].width_mode == "fill" }
+                if !filled && wide == box.w { n.width = .Hug }
+                if high == box.h { n.height = .Hug }
+            }
+            if links(l) { w.warn(.GroupLink, f.id, l.id, l.action.clone()) }
+        }
+        "circle" | "ellipse" => n.kind = .Ellipse
+        "text" => {
+            n.kind = .Text
+            n.font = engine.Font { size: w.fit(f.id, l.id, "font size", box.h.to_i32(), 1, 10000).to_f64(), weight: 700 }
+        }
+        "button" => {
+            n.kind = .Frame
+            n.clip = true
+            n.layout = engine.AutoLayout { flow: .Column, main: .Center }
+        }
+        "image" => {
+            n.kind = .Image
+            n.source = l.image.clone()
+            if !l.image.starts_with("data:image/png;base64,") { w.warn(.BadImage, f.id, l.id, l.image[0..l.image.floor_char_boundary(40)].clone()) }
+        }
+        _ => {}
+    }
+    if l.width_mode == "fill" {
+        if up != NONE && b.stacks[up] { n.width = .Fill } else { w.warn(.FillIgnored, f.id, l.id, "fill") }
+    } else if l.width_mode != "fixed" { w.warn(.Unused, f.id, l.id, "width_mode=${l.width_mode}") }
+    if l.fixed_w != 0 || l.fixed_offset != 0 { w.warn(.RestoreWidth, f.id, l.id, "${l.fixed_w},${l.fixed_offset}") }
+    if !l.preview.is_empty() { w.warn(.Preview, f.id, l.id, "${l.preview.len()} samples") }
+    if l.kind != "image" && !l.image.is_empty() { w.warn(.Unused, f.id, l.id, "image") }
+    if !group && !l.flow.is_empty() { w.warn(.Unused, f.id, l.id, "flow=${l.flow}") }
+    if !group && l.gap != 8 { w.warn(.Unused, f.id, l.id, "gap=${l.gap}") }
+    if !group && l.padding != 12 { w.warn(.Unused, f.id, l.id, "padding=${l.padding}") }
+    n
+}
+
+priv fn links(l: OldLayer) -> bool { l.action == "navigate" || l.action == "back" || l.action == "reset" }
+
+priv fn Work.link(mut w: Work, frame: u64, l: OldLayer) -> engine.Link {
+    if l.action != "navigate" && l.target != 0 { w.warn(.Unused, frame, l.id, "target=${l.target}") }
+    match l.action {
+        "" => .Nothing
+        "back" => .Back
+        "reset" => .Reset
+        "navigate" => {
+            if w.find(l.target, 0) is .Some(to) { return .Open(to) }
+            w.warn(.BrokenLink, frame, l.id, "${l.target}")
+            .Open(w.fresh())
+        }
+        _ => {
+            w.warn(.UnknownAction, frame, l.id, l.action.clone())
+            .Nothing
+        }
+    }
+}
+
+/// A group's rule. When it is off the numbers stay, so turning it on again starts from them.
+priv fn Board.layout(b: Board, f: OldFrame, i: u64, mut w: Work) -> engine.AutoLayout {
+    let l = f.board.layers[i]
+    if !l.flow.is_empty() && !stacks(l) { w.warn(.UnknownFlow, f.id, l.id, l.flow.clone()) }
+    let flow: engine.Flow = if !b.stacks[i] { .Free } else if l.flow == "row" { .Row } else { .Column }
+    let pad = w.fit(f.id, l.id, "padding", l.padding, 0, MOST).to_f64()
+    let gap = w.fit(f.id, l.id, "gap", l.gap, 0, MOST).to_f64()
+    engine.AutoLayout { flow, gap, top: pad, right: pad, bottom: pad, left: pad }
+}
+
+/// The size a stack hugs its children to.
+priv fn Board.content(b: Board, shown: Vec<u64>, a: engine.AutoLayout) -> (f64, f64) {
+    let long = 0.0
+    let deep = 0.0
+    let row = a.flow is .Row
+    for i in shown {
+        let c = b.boxes[i]
+        long += if row { c.w } else { c.h }
+        deep = std.f64.max(deep, if row { c.h } else { c.w })
+    }
+    if shown.len() > 1 { long += a.gap * (shown.len() - 1).to_f64() }
+    if row { (long + a.left + a.right, deep + a.top + a.bottom) } else { (deep + a.left + a.right, long + a.top + a.bottom) }
+}
+
+/// Lays the new scene out and names every layer that isn't exactly where it was.
+priv fn note_moves(s: engine.Scene, old: OldProject, boards: Vec<Board>, nodes: Vec<Vec<engine.NodeId>>, mut w: Work) {
+    // No node sizes itself to its text, so nothing is measured.
+    let l = engine.layout(s) { _, _ => engine.Size {} }
+    for k in 0..boards.len() {
+        let b = boards[k]
+        for i in 0..b.boxes.len() {
+            let .Some(p) = l.find(s, nodes[k][i + 1]) else { continue }
+            let c = b.boxes[i]
+            let off = std.f64.abs(p.bounds.x - b.x - c.x) + std.f64.abs(p.bounds.y - b.y - c.y)
+                + std.f64.abs(p.bounds.w - c.w) + std.f64.abs(p.bounds.h - c.h)
+            if off > 0.000001 { w.warn(.Moved, old.frames[k].id, old.frames[k].board.layers[i].id, "${c.x}, ${c.y}, ${c.w}, ${c.h}") }
+        }
+    }
+}

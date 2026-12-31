@@ -1,0 +1,25 @@
+namespace desktop
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, CanvasFiles } {
+        if canvas_clip("plain clipboard") is .Some(_) { return 1 }
+        if !(canvas_clip("bc-save/project\n项目内容") is .Some(.Asset { name:"bc-save/project",.. })) { return 2 }
+        if !(canvas_clip("bc-save/board\n画板内容") is .Some(.Asset { name:"bc-save/board",.. })) { return 3 }
+        if !(canvas_clip("bc-save/svg\n<svg/>") is .Some(.Asset { name:"bc-save/svg",.. })) { return 4 }
+        if !(canvas_clip("<!doctype html><title>测试</title>") is .Some(.Asset { name:"bc-save/html",.. })) { return 5 }
+        if !(canvas_clip("<!doctype html>\n<html lang=\"zh-CN\" data-file=\"登录-注册.html\"><head>") is .Some(.Asset { name:"bc-save/html",.. })) { return 16 }
+        if !(canvas_clip("<!doctype html>\n<html lang=\"zh-CN\" data-file=\"../外面/里面.html\"><head>") is .Some(.Asset { name:"bc-save/html",.. })) { return 15 }
+        let a = canvas_asset(.None,"bc-import/project")
+        if !(a is .Asset { name:"bc-import/project",.. }) { return 6 }
+        if a is .Asset { bytes,.. } {
+            let t = std.text.from_utf8_slice(bytes.view_of()) catch { _ => return 7 }
+            if t != "项目内容" { return 8 }
+        }
+        if !(canvas_asset(.None,"bc-import/reviews") is .No { name:"bc-import/reviews",why:.Missing }) { return 9 }
+        if !(canvas_asset(.None,"bc-import/image") is .No { name:"bc-import/image",why:.Failed }) { return 10 }
+        if !(canvas_asset(.None,"another-asset") is .No { name:"another-asset",.. }) { return 11 }
+        if canvas_asset(.None,"bc-now") is .Asset { bytes,.. } { if bytes.len() < 15 { return 12 } } else { return 13 }
+        if !(canvas_asset(.None,"bc-pointer/ew") is .Asset { name:"bc-pointer/ew",.. }) { return 14 }
+        0
+    }
+}

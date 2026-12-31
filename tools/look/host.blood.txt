@@ -1,0 +1,332 @@
+/// Draws every main state of the interface with fixed data: DIR NIGHT-RUN.json WIDTH...
+/// Beside each picture WIDTH-STATE.png stands WIDTH-STATE.json, the places of its named parts in points.
+namespace desktop
+
+const TALL:f32 = 800.0
+
+// The assistant's side of the conversation, played here. Nothing asks a real one.
+struct Desk { s:app.State,calls:Vec<fast.Call>,seq:u64 = 0,lost:str = "" }
+
+struct Part { name:str,id:ui.Id }
+
+fn hear(mut d:Desk,move fx:fast.Fx<app.Msg>) { for a in fx.asks { if a is .Http { call } { d.calls.push(call.clone()) } } }
+
+fn act(mut d:Desk,move m:app.Msg) {
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut d.s,move m,mut fx)
+    hear(mut d,move fx)
+}
+
+fn take_call(mut d:Desk,path:str) -> str {
+    for i in 0..d.calls.len() { if d.calls[i].url.contains(path) { return (d.calls.remove(i) catch { _ => return "none" }).id.clone() } }
+    // The editor no longer asks this, so the state would not be what its name says.
+    d.lost = path.clone()
+    "none"
+}
+
+fn reply(mut d:Desk,path:str,json:str) {
+    let id = take_call(mut d,path)
+    act(mut d,.Device(.Http { id,status:200,body:std.bytes.of_str(json) }))
+}
+
+// The editor asks for news, unless it is asking already.
+fn ask_news(mut d:Desk) {
+    for c in d.calls { if c.url.contains("/v1/inbox") { return } }
+    let t = d.s.link.it.timer
+    act(mut d,.BridgeTick(t))
+}
+
+fn deliver(mut d:Desk,kind:str,body:str) {
+    ask_news(mut d)
+    d.seq += 1
+    reply(mut d,"/v1/inbox","{\"seq\":${d.seq},\"items\":[{\"seq\":${d.seq},\"kind\":\"$kind\",\"body\":${std.json.encode<str>(body)}}]}")
+}
+
+const AGENTS:str = "\"agents\":[{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":true,\"models\":[{\"id\":\"c-max\",\"name\":\"C Max\",\"levels\":[\"low\",\"high\"],\"level\":\"low\"}]},{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":true,\"models\":[{\"id\":\"neon\",\"name\":\"Gemini 4 Neon\",\"levels\":[\"low\",\"medium\",\"high\"],\"level\":\"low\"},{\"id\":\"pro\",\"name\":\"Gemini 4 Pro\",\"levels\":[\"medium\"],\"level\":\"medium\"}]}]"
+const NEON:str = "\"by\":{\"agent\":\"agy\",\"model\":\"Gemini 4 Neon\",\"level\":\"low\",\"seconds\":38}"
+
+fn new_desk(connected:bool) -> Desk {
+    let d = Desk { s:app.State.new(),calls:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut d.s,fast.Start {},mut fx)
+    hear(mut d,move fx)
+    if connected {
+        reply(mut d,"/v1/state","{\"api\":1,\"workspace\":\"w\",\"agent\":\"agy\",\"seq\":0,\"busy\":false,$AGENTS}")
+        reply(mut d,"/v1/sync","{\"ok\":true}")
+    }
+    d
+}
+
+fn said(role:str,text:str) -> str { "{\"role\":\"$role\",\"text\":\"$text\"${if role == "agent" { ",$NEON" } else { "" }}}" }
+
+fn page(key:str,name:str,state:str) -> str { "{\"key\":\"$key\",\"name\":\"$name\",\"w\":390,\"h\":844,\"state\":\"$state\"}" }
+
+fn run(n:u64,of:u64,state:str,title:str,pages:str,trouble:str) -> str {
+    "{\"run\":\"r-$n\",\"batch\":\"b-1\",\"direction\":$n,\"of\":$of,\"state\":\"$state\",\"title\":\"$title\",\"step\":\"正在画 活动详情\",\"screens\":[$pages],$NEON,\"error\":\"$trouble\"}"
+}
+
+fn three(a:str,b:str,c:str) -> str { "${page("detail","活动详情",a)},${page("confirm","确认报名",b)},${page("done","报名成功",c)}" }
+
+fn offer(n:u64,start:u64,frames:Vec<app.Frame>) -> str {
+    "{\"id\":\"scr-$n\",\"run\":\"r-$n\",\"intent\":\"城市夜跑报名\",\"start\":$start,\"frames\":${std.json.encode<Vec<app.Frame>>(frames)}}"
+}
+
+// Words were sent, and `ways` directions are on their way.
+fn asked(w:f32,ways:u64) -> Desk {
+    let d = new_desk(true)
+    act(mut d,.Say("做一个城市夜跑报名 App：详情、确认、成功"))
+    if ways > 1 { act(mut d,.Ui(.Ways(ways))) }
+    act(mut d,.Ui(.Send(w-341.0,TALL)))
+    let runs = ""
+    for n in 1..ways+1 { runs.push("${if n > 1 { "," } else { "" }}\"r-$n\"") }
+    reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[$runs]}")
+    deliver(mut d,"message",said("user","做一个城市夜跑报名 App：详情、确认、成功"))
+    d
+}
+
+fn opened(project:str,w:f32) -> Desk {
+    let d = new_desk(true)
+    act(mut d,.LoadProject(project.clone()))
+    act(mut d,.Select(999))
+    act(mut d,.Fit(w-341.0,TALL-64.0,true))
+    d.s.note.it = ""
+    d
+}
+
+fn talked(project:str,w:f32) -> Desk {
+    let d = opened(project,w)
+    deliver(mut d,"message",said("user","做一个城市夜跑报名 App：详情、确认、成功"))
+    deliver(mut d,"message",said("agent","画好了三页。主按钮用荧光绿，夜里也看得清。"))
+    deliver(mut d,"message",said("user","把标题下面的说明写短一点"))
+    deliver(mut d,"message",said("agent","已经改短。原来的两行现在是一行，其他部分没有动。"))
+    d
+}
+
+/// The states in the order of a first use. A new one is added here and nowhere else.
+fn states() -> Vec<str> { ["start","plus","model","conversation","drawing","finished","directions","selected","layers","properties","snapping","changes","waiting","elsewhere","everywhere","files","export","error","offline","install","installing","menu-install","menu-signin","key-start","key-form","key-failed","key-ready","key-drop"] }
+
+// A Mac without any assistant, and the steps from there to a Codex that is signed in.
+fn setting_up(step:str) -> Desk {
+    let d = new_desk(false)
+    let state = if step == "signin" { "out" } else { "missing" }
+    let fields = match step {
+        "installing" => "\"doing\":\"install\",\"phase\":\"download\",\"got\":52428800,\"size\":177929905,\"say\":\"正在下载 Codex。\""
+        "signin" => "\"have\":\"ours\""
+        _ => "\"have\":\"\""
+    }
+    let say = if state == "out" { "Codex 还没有登录。" } else { "这台 Mac 上没有找到反重力或 Codex，画图要用其中一个。" }
+    reply(mut d,"/v1/state","{\"api\":1,\"workspace\":\"w\",\"seq\":0,\"busy\":false,\"agents\":[{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":false,\"state\":\"missing\",\"why\":\"没有安装\",\"models\":[]},{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":false,\"state\":\"$state\",\"why\":\"${if state == "out" { "还没有登录" } else { "没有安装" }}\",\"models\":[]}],\"need\":{\"state\":\"$state\",\"say\":\"$say\",\"command\":\"codex login\"},\"setup\":{$fields,\"source\":\"releases.openai.com\",\"mb\":178}}")
+    d
+}
+
+const SHOPS:str = "\"services\":[{\"id\":\"deepseek\",\"name\":\"DeepSeek\",\"page\":\"https://platform.deepseek.com/api_keys\"},{\"id\":\"kimi\",\"name\":\"Kimi\",\"page\":\"https://platform.moonshot.cn/console/api-keys\"},{\"id\":\"qwen\",\"name\":\"通义千问\",\"page\":\"https://bailian.console.aliyun.com\"},{\"id\":\"zhipu\",\"name\":\"智谱\",\"page\":\"https://open.bigmodel.cn\"},{\"id\":\"minimax\",\"name\":\"MiniMax\",\"page\":\"https://platform.minimaxi.com\"},{\"id\":\"openai\",\"name\":\"OpenAI\",\"page\":\"https://platform.openai.com/api-keys\"},{\"id\":\"gemini\",\"name\":\"Gemini\",\"page\":\"https://aistudio.google.com/apikey\"},{\"id\":\"openrouter\",\"name\":\"OpenRouter\",\"page\":\"https://openrouter.ai/keys\"}]"
+
+// The same Mac with the built-in assistant, which needs a key of one's own. No real key is anywhere here.
+fn with_key(step:str) -> Desk {
+    let d = new_desk(false)
+    let ready = step == "ready" || step == "drop"
+    let failed = step == "failed"
+    let models = if ready { "{\"id\":\"chat\",\"name\":\"DeepSeek Chat\",\"levels\":[\"low\",\"high\"],\"level\":\"low\"},{\"id\":\"think\",\"name\":\"DeepSeek Think\",\"levels\":[\"high\"],\"level\":\"high\"}" } else { "" }
+    let own = "{\"id\":\"builtin\",\"name\":\"内置\",\"ready\":$ready,\"state\":\"${if ready { "ready" } else { "key" }}\",\"why\":\"\",\"models\":[$models]}"
+    let need = if ready { "" } else { "\"need\":{\"state\":\"missing\",\"say\":\"这台 Mac 上没有找到反重力或 Codex，画图要用其中一个。\"}," }
+    reply(mut d,"/v1/state","{\"api\":1,\"workspace\":\"w\",\"seq\":0,\"busy\":false,\"agents\":[{\"id\":\"agy\",\"name\":\"反重力\",\"ready\":false,\"state\":\"missing\",\"why\":\"没有安装\",\"models\":[]},{\"id\":\"codex\",\"name\":\"Codex\",\"ready\":false,\"state\":\"missing\",\"why\":\"没有安装\",\"models\":[]},$own],$need\"setup\":{\"have\":\"\",\"source\":\"releases.openai.com\",\"mb\":178},\"builtin\":{$SHOPS,\"service\":\"${if ready || failed { "deepseek" } else { "" }}\",\"ready\":$ready,\"checking\":false,\"failed\":\"${if failed { "refused" } else { "" }}\",\"say\":\"\"}}")
+    if step == "start" { return d }
+    act(mut d,.Ui(.KeyForm("start")))
+    if step == "form" { act(mut d,.Ui(.KeyShop("kimi"))) }
+    if failed { d.s.link.it.key.put("not-a-real-key-at-all") }
+    if step == "drop" { act(mut d,.Ui(.KeyDrop(1))) }
+    d
+}
+
+fn desk_of(name:str,project:str,frames:Vec<app.Frame>,start:u64,w:f32) -> Desk {
+    let d = match name {
+        "start" | "plus" | "model" => new_desk(true)
+        "install" | "installing" => setting_up(name)
+        "menu-install" | "menu-signin" => setting_up(name["menu-".len()..name.len()])
+        "key-start" | "key-form" | "key-failed" | "key-ready" | "key-drop" => with_key(name["key-".len()..name.len()])
+        "drawing" | "finished" | "error" => asked(w,1)
+        "directions" => asked(w,2)
+        "conversation" | "offline" => talked(project,w)
+        _ => opened(project,w)
+    }
+    match name {
+        "plus" => act(mut d,.Ui(.Menu("add-start",0.0,0.0)))
+        "model" => act(mut d,.Ui(.Menu("models-start",0.0,0.0)))
+        "menu-install" | "menu-signin" => { act(mut d,.Ui(.Menu("models-start",0.0,0.0))); act(mut d,.Ui(.Who("codex",false))) }
+        "drawing" => deliver(mut d,"run",run(1,1,"working","夜跑",three("drawing","waiting","waiting"),""))
+        "finished" => { deliver(mut d,"run",run(1,1,"done","夜跑",three("ready","ready","ready"),"")); deliver(mut d,"screens",offer(1,start,frames)) }
+        "error" => deliver(mut d,"run",run(1,1,"failed","夜跑",three("failed","failed","failed"),"助手没有回答，已等了 180 秒"))
+        "directions" => for n in 1..3u64 { deliver(mut d,"run",run(n,2,"done",if n == 1 { "夜色" } else { "晨光" },three("ready","ready","ready"),"")); deliver(mut d,"screens",offer(n,start,frames)) }
+        "selected" => { let i = text_layer(d.s.doc); act(mut d,.Select(i)) }
+        "layers" => act(mut d,.Ui(.Layers(true)))
+        "properties" => { let i = text_layer(d.s.doc); act(mut d,.Select(i)); act(mut d,.Ui(.Props(true))) }
+        "changes" => { let i = text_layer(d.s.doc); act(mut d,.Select(i)); act(mut d,.Nudge(4,0)); act(mut d,.Paint(3)); act(mut d,.Log(.Open(true))) }
+        "snapping" => snaps(mut d)
+        "waiting" => waits(mut d,w)
+        "elsewhere" => far(mut d,w)
+        "everywhere" => all_pages(mut d,w)
+        "files" => act(mut d,.Tab("files"))
+        "export" => act(mut d,.Ui(.Menu("export",w-220.0,48.0)))
+        "offline" => {
+            ask_news(mut d)
+            let id = take_call(mut d,"/v1/inbox")
+            act(mut d,.Device(.No { name:id,why:.Offline }))
+        }
+        _ => {}
+    }
+    move d
+}
+
+// The first words are held a little beside the place where they line up, and the hand has not let go.
+fn snaps(mut d:Desk) {
+    let l = d.s.doc.layers[text_layer(d.s.doc)].clone()
+    let z = d.s.zoom.to_f32()/100.0
+    let x = 500.0+((d.s.bx+l.x).to_f32()+4.0-d.s.cx)*z
+    let y = 400.0+((d.s.by+l.y+l.h/2).to_f32()-d.s.cy)*z
+    let e = ui.DragEvent { kind:.Start,x,y,start_x:x,start_y:y,dx:0.0,dy:0.0,rect:ui.Rect.new(0.0,0.0,1000.0,800.0) }
+    act(mut d,.Pointer(e,false,false,false))
+    e.kind = .Move
+    e.x = x+3.0
+    e.y = y+30.0*z
+    act(mut d,.Pointer(e,false,false,false))
+}
+
+// Said with nothing selected, and answered with a change of two pages that nobody has taken yet.
+fn waits(mut d:Desk,w:f32) {
+    act(mut d,.Say("标题再大一点"))
+    act(mut d,.Ui(.Send(w-341.0,TALL)))
+    for _ in 0..3 { for c in d.calls { if c.url.contains("/v1/sync") { reply(mut d,"/v1/sync","{\"ok\":true}"); break } } }
+    reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-7\"]}")
+    let pages = ""
+    for k in 0..2 {
+        let id = if k == 0 { d.s.active } else { d.s.others[0].id }
+        let was = if k == 0 { d.s.doc.clone() } else { d.s.others[0].board.clone() }
+        let now = was.clone()
+        let i = text_layer(now)
+        now.layers[i].h += 8
+        pages.push("${if k > 0 { "," } else { "" }}{\"frame\":$id,\"before\":${std.json.encode<app.Board>(was)},\"after\":${std.json.encode<app.Board>(now)}}")
+    }
+    deliver(mut d,"revision","{\"id\":\"rev-7\",\"run\":\"r-7\",\"project\":\"${d.s.project}\",\"intent\":\"两页的标题加大\",\"scope\":[],\"pages\":[$pages]}")
+}
+
+// Words alone changed every page from its top to its bottom, while the open one could be seen whole.
+fn all_pages(mut d:Desk,w:f32) {
+    d.s.doc.h = 948
+    for k in 0..d.s.others.len() { d.s.others[k].board.h = 948 }
+    act(mut d,.Say("绿色都换成深蓝色"))
+    act(mut d,.Ui(.Send(w-341.0,TALL)))
+    for _ in 0..3 { for c in d.calls { if c.url.contains("/v1/sync") { reply(mut d,"/v1/sync","{\"ok\":true}"); break } } }
+    reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-8\"]}")
+    let pages = one_page(d.s.active,d.s.doc)
+    for f in d.s.others { pages.push(","); pages.push(one_page(f.id,f.board)) }
+    deliver(mut d,"revision","{\"id\":\"rev-8\",\"run\":\"r-8\",\"project\":\"${d.s.project}\",\"intent\":\"绿色换成深蓝色\",\"scope\":[],\"pages\":[$pages]}")
+}
+
+fn one_page(id:u64,was:app.Board) -> str {
+    let now = was.clone()
+    for i in 0..now.layers.len() { if now.layers[i].kind == "text" { now.layers[i].h += 4 } }
+    "{\"frame\":$id,\"before\":${std.json.encode<app.Board>(was)},\"after\":${std.json.encode<app.Board>(now)}}"
+}
+
+// Words alone changed a page that is not open and is taller than the window.
+fn far(mut d:Desk,w:f32) {
+    d.s.others[0].board.h = 1180
+    act(mut d,.Say("标题再大一点"))
+    act(mut d,.Ui(.Send(w-341.0,TALL)))
+    for _ in 0..3 { for c in d.calls { if c.url.contains("/v1/sync") { reply(mut d,"/v1/sync","{\"ok\":true}"); break } } }
+    reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-7\"]}")
+    let was = d.s.others[0].board.clone()
+    let now = was.clone()
+    let i = text_layer(now)
+    now.layers[i].h += 8
+    deliver(mut d,"revision","{\"id\":\"rev-7\",\"run\":\"r-7\",\"project\":\"${d.s.project}\",\"intent\":\"标题加大\",\"scope\":[],\"pages\":[{\"frame\":${d.s.others[0].id},\"before\":${std.json.encode<app.Board>(was)},\"after\":${std.json.encode<app.Board>(now)}}]}")
+}
+
+// The largest words of the page.
+fn text_layer(d:app.Board) -> u64 {
+    let best:u64 = 0
+    for i in 0..d.layers.len() { if d.layers[i].kind == "text" && (d.layers[best].kind != "text" || d.layers[i].h > d.layers[best].h) { best = i } }
+    best
+}
+
+fn parts() -> Vec<Part> {
+    let desk = ui.key("studio").child("desk")
+    let stage = desk.child("stage")
+    let bar = stage.child("top").child("card").child("bar")
+    [
+        Part { name:"conversation",id:desk.child("side") },
+        Part { name:"title",id:desk.child("side").child("title") },
+        Part { name:"message box",id:app.compose_at("side").child("composer") },
+        Part { name:"start box",id:app.compose_at("start").child("composer") },
+        Part { name:"top bar",id:stage.child("top").child("card") },
+        Part { name:"pane button",id:bar.child("layers") },
+        Part { name:"export button",id:bar.child("export") },
+        Part { name:"tools",id:stage.child("tools").child("bar") },
+        Part { name:"panes",id:stage.child("right-place").child("panes") },
+        Part { name:"selection bar",id:stage.child("quick").child("bar") },
+        Part { name:"menu",id:ui.key("studio").child("menu").child("items") },
+        Part { name:"model menu",id:app.models_id("start").child("root").child("card") },
+    ]
+}
+
+// Where the parts stand in the window that was drawn.
+fn places(scene:ui.Scene<app.Msg>) -> str {
+    let out = ""
+    for p in parts() {
+        if scene.rect_of(p.id) is .Some(r) { if r.w > 0.0 { out.push("${if out.is_empty() { "" } else { "," }}\"${p.name}\":[${r.x},${r.y},${r.w},${r.h}]") } }
+    }
+    "{$out}"
+}
+
+fn on(mut m:runtime.Model,move msg:app.Msg,mut c:ui.Cmds<app.Msg>) {
+    c = runtime.on(mut m,move msg,std.mem.replace(mut c,ui.Cmds.new<app.Msg>()))
+    let _ = m.take_asks()
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost,std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 { std.sys.Stdio.eprintln("DIR PROJECT WIDTH..."); return 2 }
+        let raw = std.sys.Fs.read(args[1]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[1]}"); return 2 } }
+        let project = (std.text.from_utf8(raw) ?? "").clone()
+        let d = new_desk(false)
+        act(mut d,.LoadProject(project.clone()))
+        let frames:Vec<app.Frame> = [app.Frame { id:d.s.active,x:d.s.bx,y:d.s.by,board:d.s.doc.clone() }]
+        for f in d.s.others { frames.push(f.clone()) }
+        let start = d.s.start_id
+        let none:Vec<u8> = []
+        // The word "reversed" draws the last state first: no picture may depend on the order.
+        let reversed = args[args.len()-1] == "reversed"
+        for k in 2..(if reversed { args.len()-1 } else { args.len() }) {
+            let w = (std.text.parse_u64(args[k]) ?? 0).to_f32()
+            if w < 300.0 { std.sys.Stdio.eprintln("bad width ${args[k]}"); return 2 }
+            let m = runtime.Model.open(.Desktop,none.view_of(),[])
+            let names = states()
+            for n in 0..names.len() {
+                let name = names[if reversed { names.len()-1-n } else { n }].clone()
+                // A window of its own, so that no picture depends on what was drawn before it.
+                let r = ui.app.Runner.open_headless<ui.app.Main,app.Msg>()
+                defer r.close()
+                r.set_idle_wait_ms(1)
+                let d = desk_of(name,project,frames,start,w)
+                if !d.lost.is_empty() { std.sys.Stdio.eprintln("$name: the editor did not ask ${d.lost}"); return 1 }
+                m.state = d.s.clone()
+                // Later frames settle what the first one measured.
+                for i in 0..6 {
+                    r.invalidate(ui.app.MAIN)
+                    let _ = r.next(mut m,
+                        { m,mut sh => sh.window_with(ui.app.MAIN,"look",ui.app.WindowSpec {
+                            kind:.Standard { initial_size:ui.Size { w,h:TALL },min:.Some(ui.Size { w:300.0,h:300.0 }) },theme:.Light,motion:.Instant }) },
+                        { _,m,mut v => runtime.draw(m,mut v) },
+                        { mut m,move x,mut c => on(mut m,move x,mut c) })
+                }
+                let path = "${args[0]}/${args[k]}-$name"
+                if ui.WindowHost.screenshot(r.window_handle(ui.app.MAIN),std.bytes.of_str("$path.png")) != 1 { std.sys.Stdio.eprintln("no picture $path"); return 1 }
+                let at = "{}"
+                if r.take_slot(0) is .Some(lw) { at = places(lw.session.scene); r.restore_slot(0,move lw) }
+                std.sys.Fs.write("$path.json",std.bytes.of_str(at)) catch { _ => return 1 }
+            }
+        }
+        0
+    }
+}

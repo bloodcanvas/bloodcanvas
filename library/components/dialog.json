@@ -1,0 +1,111 @@
+{
+  "id": "dialog", "title": "弹窗", "when": "需要用户先做决定才能继续；标题直接问问题，按钮直接写答案。", "avoid": "只是通知结果时请用轻提示。",
+  "note": "遮罩用深灰，弹窗自身加 shadow 3。图标说明这件事的性质，不是装饰。", "width": 390,
+  "states": [
+    {
+      "name": "确认",
+      "node": {
+        "type": "column", "width": "fill", "fill": "#5D636B", "padding": [32, 0], "align": "center", "gap": 0,
+        "children": [
+          {
+            "type": "column", "gap": 24, "padding": 24, "width": 320, "radius": 16, "fill": "#FFFFFF",
+            "children": [
+              {
+                "type": "column", "width": 48, "height": 48, "radius": 24, "fill": "#E4F0EB", "align": "center",
+                "justify": "center", "gap": 0, "children": [{"type": "icon", "icon": "file-text", "size": 24, "color": "#17614F"}]
+              },
+              {
+                "type": "column", "gap": 12,
+                "children": [
+                  {"type": "text", "text": "现在离开吗？", "size": 20},
+                  {"type": "text", "text": "这封信还没有发出。离开后会保存为草稿。", "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "row", "gap": 12, "width": "fill",
+                "children": [
+                  {
+                    "type": "button", "text": "继续写", "width": "fill", "height": 48, "fill": "#F3F4F1", "radius": 10,
+                    "color": "#1B1D22"
+                  },
+                  {
+                    "type": "button", "text": "存草稿离开", "width": "fill", "height": 48, "fill": "#17614F", "color": "#FFFFFF",
+                    "radius": 10
+                  }
+                ]
+              }
+            ],
+            "shadow": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "危险确认",
+      "node": {
+        "type": "column", "width": "fill", "fill": "#5D636B", "padding": [32, 0], "align": "center", "gap": 0,
+        "children": [
+          {
+            "type": "column", "gap": 24, "padding": 24, "width": 320, "radius": 16, "fill": "#FFFFFF",
+            "children": [
+              {
+                "type": "column", "width": 48, "height": 48, "radius": 24, "fill": "#FAE5E0", "align": "center",
+                "justify": "center", "gap": 0, "children": [{"type": "icon", "icon": "trash-2", "size": 24, "color": "#C43D2B"}]
+              },
+              {
+                "type": "column", "gap": 12,
+                "children": [
+                  {"type": "text", "text": "删除“春季选品”？", "size": 20},
+                  {"type": "text", "text": "其中 12 件商品的备注会一起删除，无法恢复。", "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "row", "gap": 12, "width": "fill",
+                "children": [
+                  {
+                    "type": "button", "text": "保留", "width": "fill", "height": 48, "fill": "#F3F4F1", "radius": 10,
+                    "color": "#1B1D22"
+                  },
+                  {
+                    "type": "button", "text": "删除清单", "width": "fill", "height": 48, "fill": "#C43D2B", "color": "#FFFFFF",
+                    "radius": 10
+                  }
+                ]
+              }
+            ],
+            "shadow": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "带输入",
+      "node": {
+        "type": "column", "width": "fill", "fill": "#5D636B", "padding": [32, 0], "align": "center", "gap": 0,
+        "children": [
+          {
+            "type": "column", "gap": 24, "padding": 24, "width": 320, "radius": 16, "fill": "#FFFFFF",
+            "children": [
+              {"type": "text", "text": "给清单起个名字", "size": 20},
+              {"type": "input", "label": "清单名称", "value": "四月补货", "stroke": "#5D636B", "radius": 10},
+              {
+                "type": "row", "gap": 12, "width": "fill",
+                "children": [
+                  {
+                    "type": "button", "text": "取消", "width": "fill", "height": 48, "fill": "#F3F4F1", "radius": 10,
+                    "color": "#1B1D22"
+                  },
+                  {
+                    "type": "button", "text": "建立清单", "width": "fill", "height": 48, "fill": "#17614F", "color": "#FFFFFF",
+                    "radius": 10
+                  }
+                ]
+              }
+            ],
+            "shadow": 3
+          }
+        ]
+      }
+    }
+  ]
+}

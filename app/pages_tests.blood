@@ -1,0 +1,82 @@
+namespace app.tests
+
+// Three pages in a row at half size. The first is open.
+fn row_of_pages() -> Rig {
+    let r = rig([app.shape("rect",40,60,100,80,2)])
+    r.p.s.doc.name = "首页"; r.p.s.doc.w = 390; r.p.s.doc.h = 400
+    r.p.s.active = 1; r.p.s.next_id = 4
+    r.p.s.others = [app.Frame { id:2,x:470,y:0,board:app.Board { paper:1,w:390,h:400,name:"订单",layers:[] } },app.Frame { id:3,x:940,y:0,board:app.Board { paper:1,w:390,h:400,name:"我的",layers:[] } }]
+    r.p.s.cx = 665.0; r.p.s.cy = 200.0; r.p.s.zoom = 40
+    r.p.w.invalidate()
+    present(mut r.p)
+    r
+}
+
+// A point of the canvas itself, whatever page is open.
+fn spot(r:Rig,x:f32,y:f32) -> (f32,f32) { on_screen(r,x-r.p.s.bx.to_f32(),y-r.p.s.by.to_f32()) }
+
+fn title_of(r:Rig,x:f32) -> (f32,f32) { let at = spot(r,x+60.0,0.0); (at.0,at.1-8.0) }
+
+test "a shift click on a title adds a page to the picked ones or takes it away" {
+    let r = row_of_pages()
+    click(mut r,title_of(r,0.0),0)
+    assert r.p.s.shell.it.board && app.picked_pages(r.p.s).is_empty()
+    click(mut r,title_of(r,470.0),SHIFT)
+    assert app.picked_pages(r.p.s) == [1u64,2] && app.quick_shown(r.p.s)
+    click(mut r,title_of(r,940.0),SHIFT)
+    assert app.picked_pages(r.p.s) == [1u64,2,3]
+    // Taking away the open one leaves the others picked.
+    click(mut r,title_of(r,940.0),SHIFT)
+    assert app.picked_pages(r.p.s) == [1u64,2] && (r.p.s.active == 1 || r.p.s.active == 2)
+    click(mut r,title_of(r,0.0),SHIFT)
+    assert app.picked_pages(r.p.s).is_empty() && r.p.s.active == 2 && r.p.s.shell.it.board
+    // A plain click means just that page, and nothing was moved or put into the history.
+    click(mut r,title_of(r,0.0),SHIFT)
+    click(mut r,title_of(r,940.0),0)
+    assert app.picked_pages(r.p.s).is_empty() && r.p.s.active == 3 && r.p.s.bx == 940 && r.p.s.past.it.is_empty()
+}
+
+test "a box from the empty canvas picks the pages it touches" {
+    let r = row_of_pages()
+    pull(mut r,spot(r,-30.0,-120.0),spot(r,600.0,200.0),0)
+    assert app.picked_pages(r.p.s) == [1u64,2] && app.count(r.p.s) == 0 && r.p.s.shell.it.board
+    pull(mut r,spot(r,1360.0,460.0),spot(r,600.0,200.0),0)
+    assert app.picked_pages(r.p.s) == [2u64,3] && (r.p.s.active == 2 || r.p.s.active == 3)
+    // Escape lets go of all of them.
+    tell(mut r.p,.Ui(.Deselect))
+    assert app.picked_pages(r.p.s).is_empty()
+    // A box that only touches the open page still selects its layers.
+    tell(mut r.p,.Focus(1))
+    r.p.s.cx = 665.0; r.p.s.cy = 200.0; r.p.s.zoom = 40
+    r.p.w.invalidate(); present(mut r.p)
+    pull(mut r,spot(r,-30.0,30.0),spot(r,200.0,200.0),0)
+    assert app.picked_pages(r.p.s).is_empty() && app.count(r.p.s) == 1
+}
+
+@derive(std.Json)
+struct Aim { page:u64 = 9,pages:Vec<u64> = [],layers:Vec<u64> = [] }
+
+@derive(std.Json)
+struct Aimed { target:Aim }
+
+test "words about two pages name both to the assistant" {
+    let d = desk()
+    let _ = connect(mut d)
+    let far = d.s.doc.clone()
+    far.name = "订单"
+    d.s.doc.name = "首页"
+    d.s.others = [app.Frame { id:77,x:4000,y:0,board:move far }]
+    let here = d.s.active
+    act(mut d,.Ui(.Deselect))
+    app.pick_pages(mut d.s,[here,77])
+    act(mut d,.Ui(.Quick("按钮都改成蓝色")))
+    act(mut d,.Ui(.QuickSend))
+    let sync = take_call(mut d,"/v1/sync")
+    let t = std.json.decode<Aimed>(sync.body) catch { _ => Aimed { target:Aim {} } }
+    assert t.target.page == here && t.target.pages == [here,77u64] && t.target.layers.is_empty()
+    act(mut d,.Device(.Http { id:sync.id.clone(),status:200,body:std.bytes.of_str(DONE) }))
+    let said = take_call(mut d,"/v1/chat").body
+    assert said.contains("首页") && said.contains("订单")
+    // The change may begin with either page.
+    assert d.s.link.it.asked.len() == 1 && d.s.link.it.asked[0].about.pages == [here,77u64]
+}

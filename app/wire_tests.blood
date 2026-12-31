@@ -1,0 +1,75 @@
+namespace app.tests
+
+fn wire_sample() -> app.State {
+    let s = app.State.new()
+    s.doc.layers = [app.shape("button",100,80,120,40,2)]
+    app.identify(mut s.doc)
+    s.others.push(app.Frame { id:2,x:560,y:-20,board:app.Board { paper:1,w:390,h:844,layers:[] } })
+    s.next_id = 3
+    s.tab.it = "prototype"
+    send(mut s,.Select(0))
+    s
+}
+
+fn wire_down() -> ui.DragEvent {
+    ui.DragEvent { kind:.Start,x:232.0,y:100.0,start_x:232.0,start_y:100.0,dx:0.0,dy:0.0,rect:ui.Rect.new(0.0,0.0,480.0,600.0) }
+}
+
+test "wire handle uses screen size and ignores hand tool, hidden and locked sources" {
+    let s = wire_sample()
+    let down = ui.InputEvent { x:232.0,y:100.0,rect:ui.Rect.new(216.0,59.0,480.0,600.0),kind:.Down { button:.Left,clicks:1 },mods:ui.Mods {},time_ns:0 }
+    assert app.wire_input(s,down)
+    send(mut s,.Zoom(50,0.0,0.0))
+    assert !app.wire_input(s,down)
+    let small = ui.InputEvent { x:242.0,y:200.0,..down }
+    assert app.wire_input(s,small)
+    send(mut s,.Tool("hand"))
+    assert !app.wire_input(s,small)
+    send(mut s,.Tool(""))
+    s.doc.layers[0].hidden = true
+    assert !app.wire_input(s,small)
+    s.doc.layers[0].hidden = false
+    s.doc.layers[0].locked = true
+    assert !app.wire_input(s,small)
+}
+
+test "wire preview leaves draft intact and commits another board at half scale" {
+    let s = wire_sample()
+    send(mut s,.Zoom(50,0.0,0.0))
+    let ev = ui.DragEvent { x:242.0,y:200.0,start_x:242.0,start_y:200.0,..wire_down() }
+    send(mut s,.Wire(ev))
+    send(mut s,.Wire(ui.DragEvent { kind:.Move,x:450.0,y:530.0,..ev }))
+    assert !s.wire.it.is_empty() && s.doc.layers[0].action == "" && s.past.it.is_empty()
+    assert nodes(s) > 0
+    send(mut s,.Wire(ui.DragEvent { kind:.End,x:450.0,y:530.0,..ev }))
+    assert s.wire.it.is_empty() && s.active == 1 && s.doc.layers[0].target == 2 && s.doc.layers[0].action == "navigate"
+    assert s.past.it.len() == 1 && nodes(s) > 0
+    send(mut s,.Undo)
+    assert s.doc.layers[0].action == "" && s.doc.layers[0].target == 0
+}
+
+test "wire cancelled or released in empty space or source preserves existing action" {
+    let s = wire_sample()
+    s.doc.layers[0].action = "back"
+    let ev = wire_down()
+    send(mut s,.Wire(ev))
+    send(mut s,.Wire(ui.DragEvent { kind:.Cancel,x:600.0,..ev }))
+    assert s.wire.it.is_empty() && s.doc.layers[0].action == "back"
+    for x in [220.0f32,510.0] {
+        send(mut s,.Wire(ev))
+        send(mut s,.Wire(ui.DragEvent { kind:.End,x,..ev }))
+        assert s.wire.it.is_empty() && s.doc.layers[0].action == "back" && s.past.it.is_empty()
+    }
+}
+
+test "wire capture cancels with keyboard escape and passes wheel input to viewport" {
+    let s = wire_sample()
+    let down = ui.InputEvent { x:232.0,y:100.0,rect:ui.Rect.new(216.0,59.0,480.0,600.0),kind:.Down { button:.Left,clicks:1 },mods:ui.Mods {},time_ns:0 }
+    if app.input(s,down) is .Send(m) { send(mut s,m.clone()) }
+    assert !s.wire.it.is_empty() && s.gesture.it.is_empty()
+    let esc = ui.InputEvent { kind:.Key { key:.Escape,repeat:false },..down }
+    if app.input(s,esc) is .Send(m) { send(mut s,m.clone()) }
+    assert s.wire.it.is_empty() && s.past.it.is_empty()
+    let wheel = ui.InputEvent { kind:.Wheel { dx:0.0,dy:-4.0,precise:false },..esc }
+    assert !app.wire_input(s,wheel)
+}

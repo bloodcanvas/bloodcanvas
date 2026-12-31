@@ -1,0 +1,12 @@
+{
+  "name": "blood canvas",
+  "id": "com.fastagi.bloodcanvas",
+  "version": "0.1.0",
+  "language": "zh-CN",
+  "window": {
+    "width": 1280,
+    "height": 820,
+    "min_width": 900,
+    "min_height": 720
+  }
+}

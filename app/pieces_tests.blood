@@ -1,0 +1,46 @@
+namespace app.tests
+
+// The shared pieces: buttons and menus.
+
+fn menu_id() -> ui.Id { ui.key("studio").child("menu").child("items") }
+
+test "a menu is light, its rows are 32 high, and a number picks one" {
+    let p = sample_pane()
+    p.w.prefer(.Instant)
+    tell(mut p,.Ui(.Menu("frame",600.0,200.0)))
+    let card = p.w.rect_of(menu_id()) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let row = p.w.rect_of(menu_id().index(0)) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert row.h == app.MENU_ROW && row.y-card.y == app.MENU_PAD && row.x-card.x == app.MENU_PAD
+    let boards = p.s.others.len()
+    // The second row that can be chosen.
+    input_of(mut p,.Key { key:.Char { ch:50 } })
+    assert p.s.others.len() == boards+1 && p.s.doc.w == 1440 && p.s.shell.it.menu.is_empty()
+    // A number without a row does nothing.
+    tell(mut p,.Ui(.Menu("move",600.0,200.0)))
+    input_of(mut p,.Key { key:.Char { ch:57 } })
+    assert p.s.shell.it.menu == "move"
+    input_of(mut p,.Key { key:.Char { ch:50 } })
+    assert p.s.tool.it == "hand"
+}
+
+test "numbers pick a model and a level too" {
+    let d = rich_desk()
+    let p = pane_of(d.s,1280.0,820.0)
+    press_id(mut p,foot_id().child("model"))
+    // The third on the left, then the second on the right.
+    input_of(mut p,.Key { key:.Char { ch:51 } })
+    let all = app.choices(p.s)
+    assert p.s.shell.it.who == "agy" && p.s.shell.it.right
+    input_of(mut p,.Key { key:.Char { ch:49 } })
+    assert app.with_now(p.s)[0].model == all[0].model && !all[0].model.is_empty() && p.s.shell.it.menu.is_empty()
+    press_id(mut p,foot_id().child("level"))
+    let level = app.choices(p.s)[1].level.clone()
+    input_of(mut p,.Key { key:.Char { ch:50 } })
+    assert app.with_now(p.s)[0].level == level
+}
+
+test "icon buttons are 32 by 32" {
+    let p = sample_pane()
+    let r = p.w.rect_of(ui.key("studio").child("desk").child("side").child("title").child("menu")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert r.w == app.ICON && r.h == app.ICON
+}

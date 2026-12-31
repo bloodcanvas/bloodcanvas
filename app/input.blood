@@ -1,0 +1,69 @@
+namespace app
+
+fn step_zoom(z:i32,up:bool) -> i32 {
+    let last:i32 = 1
+    for level in [1i32,5,10,12,16,25,33,50,67,75,90,100,125,150,200,300,400,600,800] {
+        if up && z < level { return level }
+        if !up && z <= level { return last }
+        last = level
+    }
+    last
+}
+
+pub fn input(s:State,e:ui.InputEvent) -> ui.Reply<Msg> { input_at(s,e,ui.Id.none()) }
+
+// `at` is the node that will hold the words under edit, so that keyboard focus can go there.
+fn input_at(s:State,e:ui.InputEvent,at:ui.Id) -> ui.Reply<Msg> {
+    if wire_input(s,e) {
+        let kind:ui.DragKind = match e.kind {
+            .Down { .. } => .Start
+            .Move => .Move
+            .Up { .. } => .End
+            _ => .Cancel
+        }
+        let ev = ui.DragEvent { kind,x:e.x,y:e.y,start_x:e.x,start_y:e.y,dx:0.0,dy:0.0,rect:ui.Rect.new(0.0,0.0,e.rect.w,e.rect.h) }
+        return .Send(Msg.Wire(ev))
+    }
+    // Keys that lost their way from the box go back to it.
+    if in_box(s) && (e.kind is .Key { .. } || e.kind is .Text { .. }) { return .Send(Msg.Ui(.Line(s.shell.it.boxed.clone(),last_line(s,s.shell.it.boxed)))) }
+    // The right button opened a menu. The canvas still hears of that hand until it lets go.
+    if e.kind is .Up { button:.Right,.. } || (e.kind is .Move && s.shell.it.menu == "context") { return .Take }
+    let step:i32 = if e.mods.shift { 10 } else { 1 }
+    match e.kind {
+        .Key { key:.Up,.. } => .Send(Msg.Nudge(0,-step))
+        .Key { key:.Down,.. } => .Send(Msg.Nudge(0,step))
+        .Key { key:.Left,.. } => .Send(Msg.Nudge(-step,0))
+        .Key { key:.Right,.. } => .Send(Msg.Nudge(step,0))
+        .Down { .. } | .Up { .. } | .Cancel => .Send(Msg.Canvas(e.clone(),at))
+        .Move | .Mods | .Leave => {
+            let dragging = !(e.kind is .Leave) && !s.gesture.it.is_empty()
+            if dragging || (s.gesture.it.is_empty() && (near_target(s,e) != s.touch.it.near || (!(e.kind is .Mods) && shape_at(s,e) != s.touch.it.shape))) { .Send(Msg.Canvas(e.clone(),at)) } else { .Pass }
+        }
+        .Wheel { dx,dy,precise } => {
+            if precise && !e.mods.cmd && !e.mods.ctrl { return .Send(Msg.Pan(dx,dy)) }
+            if dy == 0.0 { return .Take }
+            if precise { return .Send(Msg.Canvas(e.clone(),at)) }
+            .Send(Msg.Zoom(step_zoom(s.zoom,dy < 0.0),e.x-e.rect.w*0.5,e.y-e.rect.h*0.5))
+        }
+        .Key { key:.Space,.. } => .Send(Msg.Space(true))
+        .KeyUp { key:.Space } | .Blur => .Send(Msg.Space(false))
+        .Key { key:.Escape,.. } => {
+            if !s.gesture.it.is_empty() { return .Send(Msg.Canvas(e.clone(),at)) }
+            .Send(escape(s))
+        }
+        .Key { key:.Enter,.. } if !e.mods.cmd && s.gesture.it.is_empty() => .Send(Msg.Ui(.Walk(if e.mods.shift { "out" } else { "in" })))
+        .Key { key:.Tab,.. } if s.gesture.it.is_empty() && (count(s) > 0 || s.shell.it.board) => .Send(Msg.Ui(.Walk(if e.mods.shift { "last" } else { "next" })))
+        .Key { key:.Backspace,.. } | .Key { key:.Delete,.. } => .Send(Msg.Delete)
+        .Key { key:.Char { ch },.. } if e.mods.cmd || e.mods.opt => match chord(s,ch,e.mods) { .Some(m) => .Send(m), .None => .Pass }
+        .Text { text } => {
+            if opacity_key(s,text) is .Some(m) { return .Send(m) }
+            if text == "r" { return .Send(Msg.Tool("rect")) }
+            if text == "o" { return .Send(Msg.Tool("ellipse")) }
+            if text == "h" { return .Send(Msg.Tool("hand")) }
+            if text == "v" { return .Send(Msg.Tool("")) }
+            if text == "+" || text == "=" || text == "-" { return .Send(Msg.Zoom(step_zoom(s.zoom,text != "-"),0.0,0.0)) }
+            .Pass
+        }
+        _ => .Pass
+    }
+}

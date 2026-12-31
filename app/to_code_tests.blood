@@ -1,0 +1,56 @@
+namespace app.tests
+
+// ---- the design for a coding assistant ----
+
+fn clips(d:Desk) -> str { d.clip.clone() }
+
+test "the design goes into a file, and words to paste say where it is and what to do" {
+    let d = blank_desk()
+    deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+    act(mut d,.TakeItem(1))
+    assert d.s.shell.it.next.len() == 4 && d.s.shell.it.next[1] == "code"
+    act(mut d,.Ui(.Next("code")))
+    let c = take_call(mut d,"/v1/handoff")
+    assert c.body.contains("design-handoff") && d.clip.is_empty()
+    act(mut d,.Device(.Http { id:c.id.clone(),status:200,body:std.bytes.of_str("{\"ok\":true,\"path\":\"/a b/design-000001.html\"}") }))
+    let t = clips(d)
+    assert t.contains("`/a b/design-000001.html`") && t.contains("design-handoff") && t.contains("data-node") && t.contains("acceptance") && t.contains("首页")
+    assert d.s.note.it.contains("粘贴") && d.s.note.it.len() <= 120
+}
+
+test "without the server the page is saved instead, which says the same to an assistant" {
+    for lost in [true,false] {
+        let d = blank_desk()
+        deliver(mut d,1,item(1,"screens",screens_body("scr-1",7,pages())))
+        act(mut d,.TakeItem(1))
+        if !lost { d.s.link.it.online = false }
+        act(mut d,.Ui(.ToCode))
+        if lost { lose(mut d,"/v1/handoff") }
+        assert clips(d).starts_with("<!doctype html>") && d.s.note.it.contains("编程助手") && d.s.note.it.len() <= 120
+    }
+}
+
+test "pages that nothing leads to are not in it, and that is said" {
+    let d = blank_desk()
+    d.s = delivery_sample()
+    let port = d.s.link.it.port
+    assert port == 0
+    act(mut d,.Ui(.ToCode))
+    assert clips(d).starts_with("<!doctype html>") && app.left_out(d.s) == 1 && d.s.note.it.contains("1 页")
+    d.s.others[0].board.layers[0].target = 55
+    // Without that link the open page is a design of its own, so the one with the button is looked at.
+    app.activate(mut d.s,1)
+    d.clip = ""
+    act(mut d,.Ui(.ToCode))
+    // As in every export, a link to nowhere stops nothing and is said.
+    assert clips(d).starts_with("<!doctype html>") && d.s.note.it.contains("流程首页「继续」") && d.s.note.it.contains("编程助手")
+}
+
+test "it is in the menu of exports, among the quick actions and in the box for words" {
+    let d = done_run("首页","完成")
+    act(mut d,.Ui(.Menu("export",0.0,0.0)))
+    let first = app.menu_items(d.s,1280.0,820.0)[0].clone()
+    assert first.text == "交给编程助手" && first.msg is .Ui(.ToCode)
+    act(mut d,.Say("/编程"))
+    assert app.slashes(d.s).len() == 1
+}

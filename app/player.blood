@@ -1,0 +1,251 @@
+namespace app
+
+// The prototype as the people it is for would see it: a page, its links, and one thin bar.
+// `delivery.blood` holds the same player as a web page. What changes here changes there.
+
+const STAGE:u32 = 0xe9e9e5
+const BEZEL:u32 = 0x1a1a19
+
+@derive(std.Default)
+pub struct Tour {
+    /// The links are lit, because a click met none of them.
+    lit:bool
+    count:u64
+    /// A link led to a page that is not there.
+    missing:bool
+    /// Every visit of a page has a number, also those to come back to, in the order of `State.path`.
+    visit:u64
+    before:Vec<u64>
+    visits:u64
+}
+
+pub enum Move { Turn(bool), Miss, Calm(u64), Stay }
+
+fn frame_name(d:Board,id:u64) -> str { if d.name.is_empty() { "画板 ${id}" } else { d.name.clone() } }
+
+fn action_at(d:Board,x:i32,y:i32) -> Msg {
+    for k in 0..d.layers.len() {
+        let i = d.layers.len()-1-k
+        let l = d.layers[i]
+        if x < l.x || x >= l.x+l.w || y < l.y || y >= l.y+l.h || !public_visible(d,i) { continue }
+        if l.action == "navigate" { return .Follow(l.target) }
+        if l.action == "back" { return .Back }
+        if l.action == "reset" { return .Reset }
+    }
+    .Hotspot(-1,-1)
+}
+
+fn hotspot(s:State,x:i32,y:i32) -> Msg {
+    if s.play.it == s.active { return action_at(s.doc,x,y) }
+    for f in s.others { if f.id == s.play.it { return action_at(f.board,x,y) } }
+    .Hotspot(-1,-1)
+}
+
+// Follows links from the start, as the exported page does. A page outside that flow is shown among all boards.
+fn tour_pages(s:State) -> Vec<u64> {
+    let pages:Vec<u64> = [start_of(s,s.play.it)]
+    let i:u64 = 0
+    while i < pages.len() {
+        let d = handoff_page(s,pages[i])
+        for k in 0..d.layers.len() {
+            let to = d.layers[k].target
+            if d.layers[k].action == "navigate" && public_visible(d,k) && has_frame(s,to) && !delivery_has(pages,to) { pages.push(to) }
+        }
+        i += 1
+    }
+    if delivery_has(pages,s.play.it) { return pages }
+    let left = s.others.clone()
+    left.push(frame(s,s.doc.clone()))
+    pages.clear()
+    while !left.is_empty() {
+        let at:u64 = 0
+        for k in 1..left.len() { if left[k].y < left[at].y || (left[k].y == left[at].y && left[k].x < left[at].x) { at = k } }
+        let f = left.remove(at) catch { _ => break }
+        pages.push(f.id)
+    }
+    pages
+}
+
+// A page opened anew starts at its top.
+fn arrive(mut s:State) { s.tour.it.visits += 1; s.tour.it.visit = s.tour.it.visits }
+
+fn visit(mut s:State,id:u64) {
+    if id != s.play.it { s.path.it.push(s.play.it); s.tour.it.before.push(s.tour.it.visit); arrive(mut s) }
+    s.play.it = id
+    s.tour.it.lit = false
+}
+
+fn play(mut s:State,msg:Msg,mut fx:fast.Fx<Msg>) {
+    s.tour.it.missing = false
+    match msg {
+        .Play(id) => {
+            if id != 0 && !has_frame(s,id) { s.note.it = "请先指定起点"; return }
+            let last = s.play.it
+            s.play.it = id
+            s.path.it.clear()
+            s.tour.it.before.clear()
+            arrive(mut s)
+            s.tour.it.lit = false
+            // Back on the canvas, at the page that was open last.
+            if id == 0 && last != 0 && last != s.active && has_frame(s,last) { activate(mut s,last); choose(mut s,256); center(mut s) }
+        }
+        .Present => play(mut s,Msg.Play(start_of(s,s.active)),mut fx)
+        .Reset => { s.path.it.clear(); s.tour.it.before.clear(); arrive(mut s); s.play.it = start_of(s,s.play.it); s.tour.it.lit = false }
+        .Back => {
+            if s.path.it.is_empty() { arrive(mut s) }
+            s.play.it = s.path.it.pop() catch { _ => start_of(s,s.play.it) }
+            s.tour.it.visit = s.tour.it.before.pop() catch { _ => s.tour.it.visit }
+            s.tour.it.lit = false
+        }
+        .Follow(id) => if has_frame(s,id) { visit(mut s,id) } else { s.tour.it.missing = true }
+        .Hotspot(x,y) => if x >= 0 && y >= 0 {
+            let a = hotspot(s,x,y)
+            if !(a is .Hotspot(_,_)) { play(mut s,a,mut fx) }
+        }
+        .Tour(.Turn(on)) => {
+            let pages = tour_pages(s)
+            for i in 0..pages.len() {
+                if pages[i] != s.play.it { continue }
+                if on && i+1 < pages.len() { visit(mut s,pages[i+1]) }
+                if !on && i > 0 { visit(mut s,pages[i-1]) }
+                break
+            }
+        }
+        .Tour(.Miss) => {
+            s.tour.it.lit = true
+            s.tour.it.count += 1
+            fx.ui.after(std.time.millis(700),Msg.Tour(.Calm(s.tour.it.count)))
+        }
+        .Tour(.Calm(n)) => if n == s.tour.it.count { s.tour.it.lit = false }
+        _ => {}
+    }
+}
+
+/// Where a page is shown: its scale, what of it is seen at once and the rim of the phone around it.
+struct Seat { z:f32,w:f32,h:f32,edge:f32 }
+
+fn handheld(d:Board) -> bool { d.w <= 440 && 2*d.h >= 3*d.w }
+
+fn seat(d:Board,w:f32,h:f32) -> Seat {
+    let dw = d.w.to_f32()
+    if handheld(d) && w >= 500.0 {
+        let tall = dw*844.0/390.0
+        let z = std.num.clamp((h-32.0)/(tall+24.0),0.3,1.0)
+        return Seat { z,w:dw*z,h:tall*z,edge:12.0*z }
+    }
+    // A page for a desktop, or a phone's page on a phone, is as wide as the window.
+    if d.w >= 900 || w < 500.0 { return Seat { z:w/dw,w,h,edge:0.0 } }
+    let z = std.num.min(1.0f32,w/dw)
+    Seat { z,w:dw*z,h:std.num.min(h,d.h.to_f32()*z),edge:0.0 }
+}
+
+fn hot(mut v:ui.View<Msg>,d:Board,i:u64,z:f32,lit:bool) {
+    let l = d.layers[i]
+    v.stack_at("hot",i,ui.Box { h:.Fill,pad:offset(l.x.to_f32()*z,l.y.to_f32()*z) }) { mut v =>
+        let w = l.w.to_f32()*z
+        let h = l.h.to_f32()*z
+        let radius = if l.kind == "circle" || l.kind == "ellipse" { std.num.min(w,h)*0.5 } else { l.radius.to_f32()*z }
+        let st = v.style(ui.Style { radius,pressed_bg:.Some(ui.Color.from_rgb(0x000000,0.1)) })
+        v.stack("link",ui.Box { w:.Fixed(w),h:.Fixed(h),style:st }) { mut v =>
+            if l.action == "navigate" { v.on_click(Msg.Follow(l.target)) }
+            else if l.action == "back" { v.on_click(Msg.Back) }
+            else { v.on_click(Msg.Reset) }
+            if lit {
+                let glow = v.style(ui.Style { radius,bg:.Some(ui.Color.from_rgb(BLUE,0.18)),border_w:2.0,border:tint(BLUE),fade_enter:true,fade_exit:true })
+                v.rect("glow",ui.Box { w:.Fixed(w),h:.Fixed(h),style:glow })
+            }
+        }
+        v.describe_label(handoff_name(d,i))
+    }
+}
+
+/// How far back a page still knows where it was left.
+const MOST_VISITS:u64 = 24
+
+fn glass_id() -> ui.Id { ui.key("player").child("stage").child("middle").child("device").child("glass") }
+fn visit_id(s:State) -> ui.Id { glass_id().child("visit-${s.tour.it.visit}") }
+
+fn playing(mut v:ui.View<Msg>,d:Board,s:State,w:f32,h:f32,flat:bool) {
+    let p = seat(d,w,h)
+    let rim = v.style(ui.Style { radius:36.0*p.z,bg:if p.edge > 0.0 { tint(BEZEL) } else { .None },shadow_blur:if p.edge > 0.0 { 44.0 } else { 0.0 },shadow_dy:18.0,shadow_alpha:if p.edge > 0.0 { 0.22 } else { 0.0 } })
+    let glass = v.style(ui.Style { radius:if p.edge > 0.0 { 26.0*p.z } else { 0.0 },clip_children:true,bg:tint(rgb(d.paper)) })
+    // Only a fade: nothing moves, so it also suits people who asked their system for less motion.
+    let page = v.style(ui.Style { fade_enter:true,group_opacity:true })
+    v.col("device",ui.Box { w:.Fixed(p.w+2.0*p.edge),h:.Fixed(p.h+2.0*p.edge),pad:ui.Insets.all(p.edge),style:rim }) { mut v =>
+        v.stack("glass",ui.Box { w:.Fixed(p.w),h:.Fixed(p.h),style:glass }) { mut v =>
+            // The window forgets how far something was scrolled once it is gone. So the pages to come
+            // back to stay below this one, blank and as long as they were.
+            let n = std.num.min(s.path.it.len(),s.tour.it.before.len())
+            for i in n-std.num.min(n,MOST_VISITS)..n {
+                let b = handoff_page(s,s.path.it[i])
+                let q = seat(b,w,h)
+                v.scroll("visit-${s.tour.it.before[i]}",ui.Box { h:.Fixed(q.h) }) { mut v => v.rect("blank",ui.Box { w:.Fixed(1.0),h:.Fixed(b.h.to_f32()*q.z) }) }
+            }
+            v.scroll("visit-${s.tour.it.visit}",ui.Box { h:.Fixed(p.h) }) { mut v =>
+                v.stack("surface",ui.Box { style:page,w:.Fixed(d.w.to_f32()*p.z),h:.Fixed(d.h.to_f32()*p.z) }) { mut v =>
+                    v.on_click(Msg.Tour(.Miss))
+                    art_flat(mut v,d,p.z,0,flat)
+                    for i in 0..d.layers.len() { if !d.layers[i].action.is_empty() && public_visible(d,i) { hot(mut v,d,i,p.z,s.tour.it.lit) } }
+                }
+            }
+        }
+    }
+}
+
+fn bar_button(mut v:ui.View<Msg>,key:str,mark:str,t:str,move m:Msg) {
+    let st = v.style(ui.Style { radius:5.0,hover_bg:tint(SOFT) })
+    v.row(key,ui.Box { w:.Hug,h:.Fixed(32.0),align:.Center,gap:2.0,pad:ui.Insets { left:if mark.is_empty() { 8.0 } else { 2.0 },top:0.0,right:4.0,bottom:0.0 },style:st }) { mut v =>
+        v.on_click(move m)
+        if !mark.is_empty() { icon(mut v,"mark",mark,20.0,INK) }
+        words(mut v,"text",t,13.0,ui.FACE_REGULAR,INK)
+    }
+    v.describe_label(t)
+}
+
+fn missing_card(mut v:ui.View<Msg>) {
+    let shade = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x141414,0.24)),fade_enter:true })
+    v.col("missing",ui.Box { h:.Fill,align:.Center,justify:.Center,style:shade }) { mut v =>
+        v.on_click(Msg.Tour(.Stay))
+        let card = floating(mut v,10.0)
+        v.col("card",ui.Box { w:.Fixed(288.0),h:.Hug,gap:8.0,pad:ui.Insets.all(16.0),style:card }) { mut v =>
+            words_fill(mut v,"title","这里还没有页面",14.0,ui.FACE_SEMIBOLD,INK)
+            words_fill(mut v,"text","这个链接的目标页面不在画布上。",12.0,ui.FACE_REGULAR,MUTED)
+            v.row("act",ui.Box { h:.Fixed(32.0),align:.End,gap:6.0 }) { mut v =>
+                v.space()
+                push_button(mut v,"stay","留在这一页",0,84.0,.Tour(.Stay))
+                push_button(mut v,"leave","回到画布",1,72.0,.Play(0))
+            }
+        }
+    }
+}
+
+fn player(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let w = v.width()-e.safe.left-e.safe.right
+    let h = std.num.max(1.0f32,v.height()-e.safe.top-e.safe.bottom-BAR-1.0)
+    let bg = fill(mut v,STAGE)
+    let white = fill(mut v,0xffffff)
+    v.key(.Escape,ui.Mods {},.Play(0))
+    v.key(.Left,ui.Mods {},.Tour(.Turn(false)))
+    v.key(.Right,ui.Mods {},.Tour(.Turn(true)))
+    let d = handoff_page(s,s.play.it)
+    v.col("player",ui.Box { h:.Fill,style:white,pad:e.safe }) { mut v =>
+        whole_frame(mut v,s,e,0)
+        // The window's own buttons lie over the left end.
+        let left:f32 = if e.platform is .Desktop { 78.0 } else { 6.0 }
+        let side:f32 = std.num.min(w*0.5-20.0,left+100.0)
+        v.row("bar",ui.Box { h:.Fixed(BAR),align:.Center }) { mut v =>
+            v.row("left",ui.Box { w:.Fixed(side),h:.Fill,align:.Center,pad:offset(left,0.0) }) { mut v => bar_button(mut v,"exit","back","画布",.Play(0)) }
+            let st = v.style(ui.Style { color:tint(INK),font:ui.Font.aligned(13.0,ui.FACE_SEMIBOLD,.Center) })
+            let lines = wrap_lines(frame_name(d,s.play.it),13.0,std.num.max(20.0f32,w-2.0*side))
+            v.text_box("name",if lines.len() > 1 { "${lines[0]}…" } else { frame_name(d,s.play.it) },.Fill,.Hug,st)
+            v.row("right",ui.Box { w:.Fixed(side),h:.Fill,align:.Center,justify:.End,pad:ui.Insets { left:0.0,top:0.0,right:8.0,bottom:0.0 } }) { mut v => bar_button(mut v,"reset","","重新开始",.Reset) }
+        }
+        rule(mut v,"line")
+        v.stack("stage",ui.Box { h:.Fixed(h),style:bg }) { mut v =>
+            v.col("middle",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+                if has_frame(s,s.play.it) { playing(mut v,d,s,w,h,e.platform is .Web) }
+            }
+            if s.tour.it.missing { missing_card(mut v) }
+        }
+    }
+}

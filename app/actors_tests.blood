@@ -1,0 +1,120 @@
+namespace app.tests
+
+fn by_of(agent:str,model:str) -> str { "\"by\":{\"agent\":\"$agent\",\"model\":\"$model\",\"level\":\"low\",\"seconds\":0}" }
+
+fn made_by(run:str,agent:str,model:str) -> str { run.replace("\"error\"","${by_of(agent,model)},\"error\"") }
+
+test "a tag stands at the layer an assistant changes, only while its run works" {
+    let d = asked_desk()
+    let id = d.s.doc.layers[2].id
+    // The run has no name yet, so nobody is made up.
+    assert app.presences(d.s,app.ghost_rows(d.s)).is_empty() && app.crew(d.s).is_empty()
+    deliver(mut d,2,item(2,"run",made_by(plain_run("queued"),"agy","Gemini 4 Neon")))
+    assert app.presences(d.s,app.ghost_rows(d.s)).is_empty()
+    deliver(mut d,3,item(3,"run",made_by(plain_run("working"),"agy","Gemini 4 Neon")))
+    let all = app.presences(d.s,app.ghost_rows(d.s))
+    let l = d.s.doc.layers[app.layer_at(d.s.doc,id)]
+    assert all.len() == 1 && all[0].who.id == "agy" && all[0].who.name == "Gemini 4 Neon" && all[0].doing == "正在改"
+    assert all[0].at.x == d.s.bx+l.x && all[0].at.y == d.s.by+l.y && all[0].at.r == d.s.bx+l.x+l.w
+    // The person moves on. The tag stays where the work is.
+    act(mut d,.Select(999))
+    assert app.presences(d.s,app.ghost_rows(d.s)).len() == 1
+    deliver(mut d,4,item(4,"run",made_by(plain_run("done"),"agy","Gemini 4 Neon")))
+    assert app.presences(d.s,app.ghost_rows(d.s)).is_empty()
+}
+
+fn two_at_work() -> Desk {
+    let d = blank_desk()
+    let a = made_by(run_body("r-1",1,2,"working","一",two_screens("drawing","waiting")),"agy","Gemini 4 Neon")
+    let b = made_by(run_body("r-2",2,2,"working","二",two_screens("drawing","drawing")),"codex","GPT")
+    deliver(mut d,2,"${item(1,"run",a)},${item(2,"run",b)}")
+    d
+}
+
+test "several assistants have a tag at each page they draw, in one colour each" {
+    let d = two_at_work()
+    let all = app.presences(d.s,app.ghost_rows(d.s))
+    assert all.len() == 3 && all[0].who.id == "agy" && all[1].who.id == "codex" && all[2].who.id == "codex"
+    assert all[0].who.color != all[1].who.color && all[1].who.color == all[2].who.color && all[1].at.x != all[2].at.x
+    // Without the bridge nobody knows whether they still work.
+    d.s.link.it.online = false
+    assert app.presences(d.s,app.ghost_rows(d.s)).is_empty()
+}
+
+test "the marks at the top say who works, who waits for a decision and who failed" {
+    let d = two_at_work()
+    let c = app.crew(d.s)
+    assert c.len() == 2 && c[0].who.id == "agy" && c[0].state == "working" && c[1].state == "working"
+    deliver(mut d,3,item(3,"screens",run_screens("r-1","scr-1")))
+    deliver(mut d,4,item(4,"run",made_by(run_body("r-1",1,2,"done","一",two_screens("ready","ready")),"agy","Gemini 4 Neon")))
+    deliver(mut d,5,item(5,"run",made_by(run_body("r-2",2,2,"failed","二",two_screens("failed","failed")),"codex","GPT")))
+    let next = app.crew(d.s)
+    assert next.len() == 2 && next[0].state == "waiting" && next[1].state == "failed"
+    // A press goes to the pages.
+    d.s.cx = 90000.0
+    act(mut d,.Ui(.Visit("agy",1100.0,900.0)))
+    let row = app.ghost_rows(d.s)[0]
+    assert d.s.cx > row.x.to_f32()-500.0 && d.s.cx < row.r.to_f32()+500.0
+    act(mut d,.TakeItem(3))
+    assert app.crew(d.s).is_empty()
+}
+
+test "a press on a mark goes to the page a change is asked for" {
+    let d = asked_desk()
+    deliver(mut d,2,item(2,"run",made_by(plain_run("working"),"agy","Gemini 4 Neon")))
+    d.s.cx = 90000.0
+    act(mut d,.Ui(.Visit("agy",1100.0,900.0)))
+    assert (d.s.cx-d.s.bx.to_f32()).abs() < 2000.0
+}
+
+test "what is proposed is tinted in the colour of its assistant until it is decided, and never leaves the canvas" {
+    let d = asked_desk()
+    let clean = app.html(d.s)
+    let saved = whole(d.s)
+    deliver(mut d,2,item(2,"run",made_by(plain_run("working"),"agy","Gemini 4 Neon")))
+    deliver(mut d,3,item(3,"revision",revised(d.s,"[${d.s.doc.layers[2].id}]","title")))
+    assert d.s.pending_edits.it.len() == 1 && app.proposal_ink(d.s) == app.tag_look("agy").1
+    deliver(mut d,4,item(4,"run",made_by(plain_run("done"),"agy","Gemini 4 Neon")))
+    assert app.crew(d.s).len() == 1 && app.crew(d.s)[0].state == "waiting"
+    assert app.html(d.s) == clean && whole(d.s) == saved
+    act(mut d,.RejectChanges)
+    assert app.crew(d.s).is_empty()
+    assert d.s.pending_edits.it.is_empty() && app.html(d.s) == clean && whole(d.s) == saved
+}
+
+test "a page being drawn stands in the planned colours once the plan is known" {
+    let d = blank_desk()
+    let plain = run_body("r-1",1,1,"working","一",two_screens("drawing","waiting"))
+    deliver(mut d,2,item(1,"run",plain))
+    assert app.plan_look(d.s.link.it.runs[0]) is .None
+    let planned = plain.replace("\"error\"","\"colors\":{\"background\":\"#0b3d2e\",\"card\":\"#145c46\",\"main\":\"#b6ff4d\",\"note\":\"red\"},\"error\"")
+    deliver(mut d,3,item(2,"run",planned))
+    let look = app.plan_look(d.s.link.it.runs[0]) ?? app.PlanLook {}
+    assert look.background == 0x0b3d2e && look.card == 0x145c46 && look.main == 0xb6ff4d && look.line != look.background
+    // Something that is no colour is as good as nothing.
+    deliver(mut d,4,item(3,"run",planned.replace("#0b3d2e","green")))
+    assert app.plan_look(d.s.link.it.runs[0]) is .None
+}
+
+test "the tags do not catch clicks" {
+    let p = sample_pane()
+    let d = asked_desk()
+    deliver(mut d,2,item(2,"run",made_by(plain_run("working"),"agy","Gemini 4 Neon")))
+    p.s.link.it = d.s.link.it.clone()
+    p.s.link.it.asked[0].about = app.About { frame:p.s.active,ids:[p.s.doc.layers[2].id],words:"大一点" }
+    tell(mut p,.Select(999))
+    assert app.presences(p.s,app.ghost_rows(p.s)).len() == 1
+    press_layer(mut p,2)
+    assert app.selected(p.s,2)
+}
+
+test "above a direction, the model and what it does now stand beside each other" {
+    let p = sample_pane()
+    let d = two_at_work()
+    p.s = d.s.clone()
+    tell(mut p,.Ui(.Visit("agy",1100.0,900.0)))
+    let bar = ui.key("studio").child("desk").child("stage").child("offer").index(0).child("bar")
+    let made = p.w.rect_of(bar.child("by")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    let why = p.w.rect_of(bar.child("why")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert made.w > 100.0 && why.x >= made.x+made.w
+}

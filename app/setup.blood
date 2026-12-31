@@ -1,0 +1,111 @@
+namespace app
+
+// Installing Codex and signing in to it with one press. The local server does it and says how far it is, see
+// docs/v1-setup.md. Here are only its words, one button, and the bar.
+
+@derive(std.Json,std.Default)
+pub struct Setting { pub have:str = "",pub doing:str = "",pub phase:str = "",pub got:u64 = 0,pub size:u64 = 0,pub failed:str = "",pub say:str = "",pub step:str = "",pub source:str = "",pub mb:u64 = 0 }
+
+@derive(std.Json)
+struct Settings { setup:Setting = Setting {} }
+
+/// What to show about it: `act` is what the button asks for, empty when there is nothing to do. `part` is how much is
+/// loaded, below 0 without a bar.
+pub struct SetupPlan { pub say:str = "",pub step:str = "",pub part:f32 = -1.0,pub button:str = "",pub act:str = "" }
+
+const LOAD_BAR:f32 = 4.0
+
+fn read_setup(mut s:State,body:[u8]) {
+    let n = (fast.load<Settings>(body) ?? Settings {}).setup
+    s.link.it.setup = Setting { have:short(n.have,8),doing:short(n.doing,16),phase:short(n.phase,16),failed:short(n.failed,20),say:short(n.say,240),step:short(n.step,240),source:short(n.source,64),..n }
+}
+
+fn setup_busy(s:State) -> bool { !s.link.it.setup.doing.is_empty() }
+
+fn megas(n:u64) -> u64 { (n+500000)/1000000 }
+
+pub fn setup_now(s:State) -> SetupPlan {
+    let k = s.link.it.setup
+    // A server that an assistant started, or an older one, can't do this.
+    if !s.link.it.online || k.source.is_empty() { return SetupPlan {} }
+    if !k.doing.is_empty() {
+        let loads = k.phase == "download" && k.size > 0
+        let step = if loads { "${megas(k.got)} / ${megas(k.size)} MB" } else if k.phase == "browser" { "登录页面不见了，就先取消，再登录一次。" } else { "" }
+        let part = if k.doing != "install" { -1.0f32 } else if k.size == 0 { 0.0 } else { std.num.clamp(k.got.to_f32()/k.size.to_f32(),0.0,1.0) }
+        return SetupPlan { say:if k.say.is_empty() { "正在准备…" } else { k.say.clone() },step,part,button:"取消",act:"cancel" }
+    }
+    let h = helper_with(s,"codex") ?? return SetupPlan {}
+    if h.ready { return SetupPlan {} }
+    let from = "下载约 ${k.mb} MB，来自 OpenAI 的 ${k.source}。"
+    let state = state_known(h)
+    let (button,act,note) = if state == "missing" && k.have.is_empty() { ("安装 Codex","install",from) }
+        else if state == "out" { ("登录 Codex","login","会在浏览器里打开 OpenAI 的登录页面。") }
+        else if state == "old" && k.have == "ours" { ("更新 Codex","install",from) }
+        else if state == "broken" && k.have == "ours" { ("重新安装 Codex","install",from) }
+        else { return SetupPlan {} }
+    if k.failed.is_empty() { SetupPlan { step:note,button,act } } else { SetupPlan { say:k.say.clone(),step:k.step.clone(),button,act } }
+}
+
+/// The need as it is shown beside that button: a command that the button makes needless is left out.
+pub fn need_seen(s:State) -> Need {
+    let n = need_now(s)
+    if key_way(s) && n.state == "missing" { n.say = "这台 Mac 上没有找到反重力或 Codex。下面的办法选一个就能画。" }
+    if !setup_here(s) { return n }
+    if !setup_now(s).say.is_empty() { return Need { state:n.state } }
+    if n.state == "missing" { return Need { state:n.state,say:n.say } }
+    if n.command.starts_with("codex ") { let step = if n.state == "limited" { "不想等的话，登录后改用 Codex。" } else { "" }; return Need { state:n.state,say:n.say,step } }
+    Need { step:"登录一个就行：在终端运行下面这行登录反重力，或者按按钮登录 Codex。",..n }
+}
+
+/// Whether the button helps with what is in the way now. The menu shows it in any case.
+fn setup_here(s:State) -> bool {
+    let p = setup_now(s)
+    let n = need_now(s)
+    if p.act.is_empty() || n.say.is_empty() { return false }
+    p.act != "install" || !s.link.it.setup.failed.is_empty() || n.state == "missing" || n.command.starts_with("codex ")
+}
+
+fn setup_height(p:SetupPlan,w:f32) -> f32 {
+    let h = HIT
+    if !p.say.is_empty() { h += lines_height(p.say,13.0,w)+4.0 }
+    if p.part >= 0.0 { h += LOAD_BAR+8.0 }
+    if !p.step.is_empty() { h += lines_height(p.step,12.0,w)+4.0 }
+    h
+}
+
+/// `guide` shows where the other assistant's maker says how to install it.
+fn setup_panel(mut v:ui.View<Msg>,p:SetupPlan,w:f32,guide:bool) {
+    v.col("setup",ui.Box { h:.Fixed(setup_height(p,w)) }) { mut v =>
+        if !p.say.is_empty() { lines_of(mut v,"say",p.say,13.0,w,INK); v.rect("gap-say",ui.Box { h:.Fixed(4.0) }) }
+        if p.part >= 0.0 {
+            v.rect("gap-bar",ui.Box { h:.Fixed(4.0) })
+            v.row("bar",ui.Box { w:.Fixed(w),h:.Fixed(LOAD_BAR),style:v.style(ui.Style { radius:LOAD_BAR*0.5,bg:tint(LINES) }) }) { mut v =>
+                v.rect("part",ui.Box { w:.Fixed(std.num.max(LOAD_BAR,w*p.part)),h:.Fixed(LOAD_BAR),style:v.style(ui.Style { radius:LOAD_BAR*0.5,bg:tint(INK) }) })
+            }
+            v.rect("gap-step",ui.Box { h:.Fixed(4.0) })
+        }
+        if !p.step.is_empty() { lines_of(mut v,"step",p.step,12.0,w,MUTED); v.rect("gap-acts",ui.Box { h:.Fixed(4.0) }) }
+        v.row("acts",ui.Box { h:.Fixed(HIT),align:.Center,gap:6.0 }) { mut v =>
+            push_button(mut v,"act",p.button,if p.act == "cancel" { 0 } else { 1 },fast.width(p.button,11.0)+28.0,.Ui(.Setup(p.act.clone())))
+            if guide && p.act == "install" { push_button(mut v,"agy","反重力安装说明",2,132.0,.Ui(.InstallGuide("agy"))) }
+        }
+    }
+}
+
+// The press is the consent. The words are a choice of these, and the server knows no others either.
+fn ask_setup(mut s:State,act:str,mut fx:fast.Fx<Msg>) {
+    if act != "install" && act != "login" && act != "cancel" { return }
+    if !s.link.it.online || !s.link.it.setup_call.is_empty() || (act != "cancel" && setup_busy(s)) { return }
+    if act != "cancel" { s.link.it.setup = Setting { doing:act.clone(),have:s.link.it.setup.have.clone(),source:s.link.it.setup.source.clone(),mb:s.link.it.setup.mb } }
+    s.link.it.setup_call = bridge_call(mut s,"setup","POST","/v1/setup","{\"do\":\"$act\"}",15000,mut fx)
+    // An answer under way does not know of this yet.
+    s.link.it.state_call = ""
+}
+
+fn setup_answer(mut s:State,ok:bool,body:[u8],mut fx:fast.Fx<Msg>) {
+    s.link.it.setup_call = ""
+    let r = if ok && body.len() <= MOST_REPLY { fast.load<BridgeReply>(body) ?? BridgeReply {} } else { BridgeReply {} }
+    if !r.ok { s.link.it.setup.doing = ""; s.note.it = if r.error.is_empty() { "没有开始，请重试" } else { short(r.error,200) } }
+    s.link.it.state_call = ""
+    ask_state(mut s,mut fx)
+}

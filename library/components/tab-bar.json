@@ -1,0 +1,228 @@
+{
+  "id": "tab-bar", "title": "标签栏", "when": "手机应用里 3–5 个平级页面之间切换，固定在底部。", "avoid": "不要放“发布”“支付”这类操作，也不要超过 5 个。",
+  "note": "图标用 icon，当前页同时用颜色、字重和顶部短线表示。", "width": 390,
+  "states": [
+    {
+      "name": "首页选中",
+      "node": {
+        "type": "column", "width": "fill", "fill": "#FFFFFF", "gap": 0,
+        "children": [
+          {"type": "line", "fill": "#E5E7E2"},
+          {
+            "type": "row", "width": "fill", "padding": [0, 8], "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#17614F", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "house", "size": 24, "color": "#17614F"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "首页", "size": 13, "color": "#17614F", "weight": 600}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "layout-grid", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "分类", "size": 13, "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "shopping-bag", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "购物车", "size": 13, "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "user", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "我的", "size": 13, "color": "#5D636B"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "购物车选中",
+      "node": {
+        "type": "column", "width": "fill", "fill": "#FFFFFF", "gap": 0,
+        "children": [
+          {"type": "line", "fill": "#E5E7E2"},
+          {
+            "type": "row", "width": "fill", "padding": [0, 8], "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "house", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "首页", "size": 13, "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "layout-grid", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "分类", "size": 13, "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#17614F", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "shopping-bag", "size": 24, "color": "#17614F"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "购物车", "size": 13, "color": "#17614F", "weight": 600}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "user", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "我的", "size": 13, "color": "#5D636B"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "有新内容",
+      "node": {
+        "type": "column", "width": "fill", "fill": "#FFFFFF", "gap": 0,
+        "children": [
+          {"type": "line", "fill": "#E5E7E2"},
+          {
+            "type": "row", "width": "fill", "padding": [0, 8], "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#17614F", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "house", "size": 24, "color": "#17614F"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "首页", "size": 13, "color": "#17614F", "weight": 600}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "layout-grid", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "分类", "size": 13, "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {
+                    "type": "frame", "direction": "free", "width": 24, "height": 24,
+                    "children": [
+                      {"type": "icon", "icon": "shopping-bag", "size": 24, "color": "#5D636B", "x": 0, "y": 0},
+                      {"type": "circle", "x": 15, "y": 0, "size": 9, "fill": "#C43D2B"}
+                    ]
+                  },
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "购物车", "size": 13, "color": "#5D636B"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#FFFFFF", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "user", "size": 24, "color": "#5D636B"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "我的", "size": 13, "color": "#5D636B"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "首页选中", "theme": "dark",
+      "node": {
+        "type": "column", "width": "fill", "fill": "#14171A", "gap": 0,
+        "children": [
+          {"type": "line", "fill": "#21272A"},
+          {
+            "type": "row", "width": "fill", "padding": [0, 8], "align": "start", "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#7FD0B6", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "house", "size": 24, "color": "#7FD0B6"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "首页", "size": 13, "color": "#7FD0B6", "weight": 600}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#14171A", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "layout-grid", "size": 24, "color": "#A6AFB2"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "分类", "size": 13, "color": "#A6AFB2"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#14171A", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "shopping-bag", "size": 24, "color": "#A6AFB2"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "购物车", "size": 13, "color": "#A6AFB2"}
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "gap": 0,
+                "children": [
+                  {"type": "line", "fill": "#14171A", "width": 24, "height": 3},
+                  {"type": "spacer", "height": 8},
+                  {"type": "icon", "icon": "user", "size": 24, "color": "#A6AFB2"},
+                  {"type": "spacer", "height": 8},
+                  {"type": "text", "text": "我的", "size": 13, "color": "#A6AFB2"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

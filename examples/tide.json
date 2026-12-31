@@ -1,0 +1,16 @@
+{
+  "paper": 6,
+  "layers": [
+    {"kind":"text","x":26,"y":22,"w":418,"h":14,"ink":1,"text":"FIELD NOTES     /     PACIFIC     03"},
+    {"kind":"rect","x":26,"y":52,"w":428,"h":2,"ink":1},
+    {"kind":"circle","x":56,"y":86,"w":368,"h":368,"ink":5},
+    {"kind":"circle","x":136,"y":166,"w":208,"h":208,"ink":4},
+    {"kind":"rect","x":26,"y":266,"w":428,"h":12,"ink":6},
+    {"kind":"rect","x":26,"y":294,"w":428,"h":18,"ink":6},
+    {"kind":"rect","x":26,"y":328,"w":428,"h":24,"ink":6},
+    {"kind":"rect","x":26,"y":368,"w":428,"h":32,"ink":6},
+    {"kind":"rect","x":26,"y":414,"w":428,"h":44,"ink":6},
+    {"kind":"text","x":22,"y":426,"w":360,"h":104,"ink":1,"text":"TIDE"},
+    {"kind":"text","x":26,"y":556,"w":422,"h":14,"ink":1,"text":"THE COASTAL OBSERVATORY"}
+  ]
+}

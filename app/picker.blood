@@ -1,0 +1,831 @@
+namespace app
+
+// Who should do the work: one button in the box for words, and the card it opens. The assistants stand on the left with
+// how each is, the models of one of them on the right. The levels have a button and a small card of their own.
+
+const PICK_ROW:f32 = MENU_ROW
+const PICK_TALL:f32 = 46.0
+pub const PICK_CARD:f32 = 440.0
+const PICK_SIDE:f32 = 152.0
+const PICK_LEVELS:f32 = 200.0
+// Narrower than this the two columns are two pages.
+pub const PICK_TURN:f32 = 460.0
+// A longer list of models scrolls. Half a row shows that it goes on.
+const PICK_MOST:f32 = 12.5*32.0
+const PICK_FOOT:f32 = 37.0
+const PICK_SEEK:f32 = 38.0
+const PICK_NOTICE:f32 = 26.0
+// How long the pointer rests on an assistant before its models are shown.
+const PICK_REST:i64 = 120
+
+// What was measured, see docs/v1-chat.md. A model that nobody measured has no line.
+const MEASURED:[str;2] = [
+    "neon","快档实测：10 页同时画，共 68 秒",
+]
+
+/// One row on the right, or of the levels. `value` stands at its end.
+pub struct Choice {
+    pub text:str
+    pub say:str = ""
+    pub value:str = ""
+    pub on:bool = false
+    pub group:bool = false
+    pub agent:str = ""
+    pub model:str = ""
+    pub level:str = ""
+}
+
+fn measured(id:str) -> str {
+    for i in 0..MEASURED.len()/2 { if id == MEASURED[2*i] || id == "gemini-4-${MEASURED[2*i]}" { return MEASURED[2*i+1] } }
+    ""
+}
+
+fn chosen_with(s:State,agent:str,model:str) -> bool {
+    for w in with_now(s) { if w.agent == agent && w.model == model { return true } }
+    false
+}
+
+fn choice_of(s:State,h:Helper,m:Model) -> Choice {
+    Choice { text:if m.name.is_empty() { h.name.clone() } else { m.name.clone() },say:measured(m.id),on:chosen_with(s,h.id,m.id),agent:h.id.clone(),model:m.id.clone() }
+}
+
+// ---- how each assistant is ----
+
+const PICK_STATES:[str;10] = ["ready","looking","out","limited","offline","old","node","missing","broken","key"]
+
+/// One word of the bridge. An older bridge only says in words what is wrong.
+pub fn help_state(h:Helper) -> str {
+    for one in PICK_STATES { if h.state == one { return h.state.clone() } }
+    state_before(h)
+}
+
+// How it was before the look that goes on just now: the bridge keeps the words of the last one until then.
+fn state_before(h:Helper) -> str {
+    if h.why.contains("额度") { return "limited" }
+    if h.ready { return if list_waits(h) { "looking" } else { "ready" } }
+    if h.id == BUILTIN { "key" } else if h.why.contains("登录") { "out" } else if h.why.contains("连不上") { "offline" } else if h.why.contains("版本") { "old" }
+    else if h.why.contains("Node") { "node" } else if h.why.contains("没有") { "missing" } else { "broken" }
+}
+
+// What to say about it. One that is looked at once more keeps its reason, so that the card does not jump.
+fn state_known(h:Helper) -> str { let now = help_state(h); if now == "looking" && !h.why.is_empty() { state_before(h) } else { now } }
+
+/// The rows on the left: automatic, whoever can be asked or could be before, whoever needs a step, and last what is not
+/// installed.
+pub fn pick_sides(s:State) -> Vec<Helper> {
+    let out:Vec<Helper> = [Helper { name:"自动" }]
+    for part in 0..3u64 {
+        for h in s.link.it.helpers {
+            let at:u64 = if h.ready { 0 } else if state_known(h) == "missing" { 2 } else if h.signed { 0 } else { 1 }
+            if at == part { out.push(h.clone()) }
+        }
+    }
+    out
+}
+
+/// The small line below its name.
+pub fn side_line(s:State,h:Helper) -> str {
+    if h.id.is_empty() { return if auto_helper(s) is .Some(a) { apart("由",a.name,"来画") } else { "没有可用的" } }
+    if h.id == BUILTIN && !h.ready { return key_line(s) }
+    match help_state(h) {
+        "ready" => "已就绪"
+        "looking" => "正在查找…"
+        "out" => if h.signed { "登录失效了" } else { "未登录" }
+        "limited" => "额度用完"
+        "offline" => "连不上服务"
+        "old" => "版本太旧"
+        "node" => "缺少 Node.js"
+        "missing" => "没有安装"
+        _ => if h.why.is_empty() { "打不开" } else { h.why.clone() }
+    }
+}
+
+/// Whether there are assistants and none can be asked, so that the person has to do something first.
+pub fn nobody_ready(s:State) -> bool {
+    for h in s.link.it.helpers { if h.ready || (help_state(h) == "looking" && h.why.is_empty()) { return false } }
+    !s.link.it.helpers.is_empty()
+}
+
+// Whom to begin with when nobody is ready: signing in is less work than anything else, installing is the most.
+fn first_step(s:State) -> str {
+    let all = pick_sides(s)
+    for h in all { if state_known(h) == "out" { return h.id.clone() } }
+    if all.len() > 1 { all[1].id.clone() } else { "" }
+}
+
+// Who draws when nobody was chosen. The bridge says so; one that only a person may choose is never it.
+fn auto_helper(s:State) -> Option<Helper> {
+    for h in s.link.it.helpers { if h.ready && agent_name(h.id) == s.link.it.agent { return .Some(h.clone()) } }
+    for id in ["agy","codex",BUILTIN] { if helper_with(s,id) is .Some(h) && h.ready { return .Some(h) } }
+    .None
+}
+
+/// Who draws now without a choice, and why.
+pub fn auto_words(s:State) -> str {
+    let a = auto_helper(s) ?? return "现在没有助手能画。选一个助手，看看差哪一步。"
+    let who = "现在${apart("由",a.name,"来画")}"
+    if help_state(a) == "limited" { return "$who，不过它的额度用完了，恢复后才能画。" }
+    if a.id == "agy" { return "$who，它画页面最快。" }
+    if a.id == BUILTIN { return "$who，用你自己的密钥，${apart("费用由",shop_name(s,s.link.it.key_service),"收取")}。" }
+    let first = helper_with(s,"agy") ?? return "$who，它已经就绪。"
+    if help_state(first) == "limited" || !first.ready { return "$who，因为${side_trouble(first)}。" }
+    "$who，本机服务选了它。"
+}
+
+// What is wrong with it, as part of a sentence.
+fn side_trouble(h:Helper) -> str {
+    let after = match state_known(h) {
+        "looking" => "还在查找"
+        "out" => if h.signed { "的登录失效了" } else { "还没有登录" }
+        "limited" => "的额度用完了"
+        "offline" => "连不上它的服务"
+        "old" => "的版本太旧"
+        "node" => "需要 Node.js，这台电脑上没有找到"
+        "missing" => "还没有安装"
+        "key" => "还没有填密钥"
+        _ => "打不开"
+    }
+    apart("",h.name,after)
+}
+
+/// What to do about one that can't be asked, in the shape of the card of app/need.blood.
+pub fn side_need(h:Helper) -> Need {
+    let state = state_known(h)
+    let fix = h.fix.clone()
+    if fix.is_empty() && state == "out" && plain_value(h.id,32) { fix = if h.id == "pi" { "pi" } else { "${h.id} login" } }
+    let step = match state {
+        "looking" => "一般几秒就好。"
+        "out" => if h.id == "pi" { "在终端运行下面这行，再输入 /login。" } else { if h.signed { "在终端运行下面这行，重新登录一次。" } else { "在终端运行下面这行，按提示登录。" } }
+        "limited" => "恢复后就能用，也可以先换一个助手。"
+        "key" => "填入密钥就能用。"
+        "offline" => "检查网络或代理，连上后再查一次。"
+        "old" => if fix.is_empty() { "更新到最新版后再查一次。" } else { "在终端运行下面这行来更新。" }
+        "node" => if fix.is_empty() { "从 nodejs.org 安装后再查一次。" } else { "在终端运行下面这行来安装。" }
+        "missing" => if fix.is_empty() { "安装后再查一次，就能在这里选它的模型。" } else { "在终端运行下面这行来安装。" }
+        _ => if fix.is_empty() { "重新安装它，然后再查一次。" } else { "在终端运行下面这行，然后再查一次。" }
+    }
+    let say = if state == "looking" { "${apart("正在查找",h.name,"")}。" } else { "${side_trouble(h)}。" }
+    Need { state,say,step,command:fix }
+}
+
+/// How long ago the assistants were looked at, the longest of them. Empty when nobody knows.
+pub fn looked_words(s:State) -> str {
+    if s.link.it.looks { return "" }
+    let most:u64 = 0
+    let known = false
+    for h in s.link.it.helpers { if h.looked is .Some(n) { known = true; most = std.num.max(most,n) } }
+    if !known { "" } else if most < 60 { "刚刚查过" } else if most < 3600 { "${most/60} 分钟前" } else { "${most/3600} 小时前" }
+}
+
+/// Seconds between two questions how the assistants are while the card is open, 0 when nothing there can change soon.
+pub fn picker_pace(s:State) -> u64 {
+    if !picker_open(s) { return 0 }
+    if any_looking(s) { return 1 }
+    for h in s.link.it.helpers { if !h.ready && h.id != BUILTIN { return 2 } }
+    0
+}
+
+fn any_looking(s:State) -> bool {
+    if s.link.it.looks { return true }
+    for h in s.link.it.helpers { if help_state(h) == "looking" { return true } }
+    false
+}
+
+// Has the bridge look at every assistant again, once at a time.
+fn look_again(mut s:State,mut fx:fast.Fx<Msg>) {
+    if s.link.it.looks || !s.link.it.online { return }
+    s.link.it.looks = true
+    s.link.it.look_call = bridge_call(mut s,"look","POST","/v1/look","{}",10000,mut fx)
+}
+
+// It began, or the bridge is older and does not know this. How things are is asked either way, anew.
+fn look_answer(mut s:State,mut fx:fast.Fx<Msg>) {
+    s.link.it.look_call = ""
+    s.link.it.state_call = ""
+    ask_state(mut s,mut fx)
+}
+
+// ---- the rows ----
+
+fn models_of(h:Helper) -> Vec<Model> { if h.models.is_empty() { [Model { name:"默认" }] } else { h.models.clone() } }
+
+fn right_choices(s:State) -> Vec<Choice> {
+    let out:Vec<Choice> = []
+    if key_shown(s) { return out }
+    if helper_with(s,s.shell.it.who) is .Some(h) && h.ready { for m in models_of(h) { out.push(choice_of(s,h,m)) } }
+    out
+}
+
+// Over all assistants, whichever is shown. The name of an assistant finds all it has.
+fn found_choices(s:State) -> Vec<Choice> {
+    let q = s.shell.it.seek.trim().lower()
+    let out:Vec<Choice> = []
+    for h in pick_sides(s) {
+        if h.id.is_empty() || !h.ready { continue }
+        let whole = h.name.lower().contains(q)
+        let first = true
+        for m in models_of(h) {
+            if !whole && !m.name.lower().contains(q) && !m.id.lower().contains(q) { continue }
+            if first { out.push(Choice { text:h.name.clone(),group:true,agent:h.id.clone() }); first = false }
+            out.push(choice_of(s,h,m))
+        }
+    }
+    out
+}
+
+fn searching(s:State) -> bool { !s.shell.it.seek.trim().is_empty() }
+
+fn level_say(name:str) -> str {
+    match name { "快" => "最快出稿", "均衡" => "速度和细节兼顾", "仔细" => "想得更久", "最仔细" => "最慢，细节最多", _ => "" }
+}
+
+fn level_choices(s:State) -> Vec<Choice> {
+    let (levels,now) = levels_now(s)
+    let with = with_now(s)
+    let own = if with.len() == 1 && model_with(s,with[0]) is .Some(m) { m.level.clone() } else { "" }
+    let out:Vec<Choice> = []
+    for l in levels {
+        let name = level_name(l)
+        let same = false
+        for c in out { if c.text == name { same = true } }
+        if !same { out.push(Choice { text:name.clone(),level:l.clone(),say:level_say(name),on:!now.is_empty() && name == level_name(now),value:if !own.is_empty() && name == level_name(own) { "默认" } else { "" } }) }
+    }
+    out
+}
+
+/// The rows on the right, or those of the levels.
+pub fn choices(s:State) -> Vec<Choice> {
+    if s.shell.it.sub == "level" { level_choices(s) } else if searching(s) { found_choices(s) } else { right_choices(s) }
+}
+
+/// Whether there are so many models that one is found faster by typing.
+pub fn picker_seeks(s:State) -> bool {
+    let n:u64 = 0
+    for h in s.link.it.helpers { if h.ready { n += h.models.len() } }
+    n > 8
+}
+
+fn picker_open(s:State) -> bool { s.shell.it.menu.starts_with("models-") }
+
+fn picker_place(s:State) -> str { if picker_open(s) { s.shell.it.menu["models-".len()..s.shell.it.menu.len()].clone() } else { "side" } }
+
+pub fn models_id(place:str) -> ui.Id { ui.key(if place == "side" || place == "start" { "studio" } else { "small" }).child("models") }
+
+fn pick_card_id(place:str) -> ui.Id { models_id(place).child("at").child("card") }
+
+// ---- what the keys and presses do ----
+
+fn can_pick(c:Choice) -> bool { !c.group }
+
+fn first_choice(all:Vec<Choice>) -> u64 {
+    for i in 0..all.len() { if all[i].on && can_pick(all[i]) { return i } }
+    for i in 0..all.len() { if can_pick(all[i]) { return i } }
+    0
+}
+
+// Whether the name or one of its words begins with `q`, which is in small letters.
+fn begins_word(name:str,q:str) -> bool {
+    let t = name.lower()
+    t.starts_with(q) || t.contains(" $q") || t.contains("-$q")
+}
+
+// The row Enter takes while something is typed: "mini" means a Mini and no Gemini, whatever was chosen before.
+fn sought_choice(all:Vec<Choice>,q:str) -> u64 {
+    let out = all.len()
+    for i in 0..all.len() {
+        if !can_pick(all[i]) || !begins_word(all[i].text,q) { continue }
+        if all[i].on { return i }
+        if out == all.len() { out = i }
+    }
+    if out < all.len() { out } else { first_choice(all) }
+}
+
+fn next_choice(all:Vec<Choice>,row:u64,by:i32) -> u64 {
+    let n = all.len()
+    let i = row
+    for k in 0..n {
+        i = if by > 0 { (i+1)%n } else { (i+n-1)%n }
+        if can_pick(all[i]) { return i }
+    }
+    row
+}
+
+// The row a number stands for: the headings between them are not counted.
+fn nth_choice(all:Vec<Choice>,n:u64) -> u64 {
+    let left = n
+    for i in 0..all.len() { if can_pick(all[i]) { if left == 0 { return i }; left -= 1 } }
+    all.len()
+}
+
+// The next name that begins with what was typed, or has a word that does.
+fn typed_choice(all:Vec<Choice>,row:u64,t:str) -> u64 {
+    let q = t.lower()
+    if q.trim().is_empty() { return row }
+    for k in 0..all.len() {
+        let i = (row+1+k)%all.len()
+        if can_pick(all[i]) && begins_word(all[i].text,q) { return i }
+    }
+    row
+}
+
+fn choice_msg(c:Choice) -> Msg {
+    if !c.level.is_empty() { return .Ui(.Level(c.level.clone())) }
+    .Ui(.Model(c.agent.clone(),c.model.clone()))
+}
+
+fn pick_top(all:Vec<Choice>,row:u64) -> f64 {
+    let y = 0.0f64
+    for i in 0..std.num.min(row,all.len()) { y += choice_height(all[i]).to_f64() }
+    y
+}
+
+/// How far the list on the right is, in a room of `h`.
+pub fn pick_scroll(s:State,all:Vec<Choice>,h:f32) -> f64 { std.num.clamp(s.shell.it.list,0.0,std.num.max(0.0,pick_top(all,all.len())-h.to_f64())) }
+
+// Where the list has to be so that the row is in sight.
+fn scroll_to(s:State,all:Vec<Choice>,row:u64,h:f32) -> f64 {
+    let top = pick_top(all,row)
+    std.num.max(std.num.min(pick_scroll(s,all,h),top),pick_top(all,row+1)-h.to_f64())
+}
+
+fn open_picker(mut s:State,mut fx:fast.Fx<Msg>) {
+    let now = with_now(s)
+    s.shell.it.sub = ""
+    let who = if !now.is_empty() { now[0].agent.clone() } else if nobody_ready(s) { first_step(s) } else { "" }
+    show_side(mut s,who)
+    s.shell.it.right = !now.is_empty()
+    probe_safe(mut s,mut fx)
+    ask_state(mut s,mut fx)
+    picker_focus(s,mut fx)
+}
+
+// Puts the models of one assistant on the right, with what is chosen there in sight.
+fn show_side(mut s:State,who:str) {
+    s.shell.it.who = who.clone()
+    s.shell.it.seek = ""
+    s.shell.it.right = false
+    s.shell.it.aim = 0
+    if !key_busy(s) { s.link.it.key_new = false }
+    s.link.it.key_drop = false
+    let all = choices(s)
+    s.shell.it.row = first_choice(all)
+    // A few rows above it show where in the list it is.
+    s.shell.it.list = std.num.max(0.0,pick_top(all,s.shell.it.row)-3.0*PICK_ROW.to_f64())
+}
+
+fn go_side(mut s:State,who:str,into:bool,mut fx:fast.Fx<Msg>) {
+    if !picker_open(s) { return }
+    if s.shell.it.who != who || searching(s) { show_side(mut s,who) }
+    s.shell.it.aim = 0
+    s.shell.it.right = into
+    picker_focus(s,mut fx)
+}
+
+// The pointer moves over an assistant that is not shown. Going to the right it is on its way to a model, so the rest
+// that shows this assistant begins anew with every step.
+fn point_side(mut s:State,i:u64,x:f32,mut fx:fast.Fx<Msg>) {
+    let all = pick_sides(s)
+    // A key half typed does not go away because the pointer was moved out of the way.
+    if key_shown(s) && s.shell.it.right && !s.link.it.key.is_empty() { return }
+    if i >= all.len() || (all[i].id == s.shell.it.who && !searching(s)) { s.shell.it.aim = 0; return }
+    if s.shell.it.aim == i+1 && x <= s.shell.it.rest_x+2.0 { s.shell.it.rest_x = std.num.min(x,s.shell.it.rest_x); return }
+    s.shell.it.aim = i+1
+    s.shell.it.rest_x = x
+    s.shell.it.rests += 1
+    fx.ui.after(std.time.millis(PICK_REST),Msg.Ui(.Rest(s.shell.it.rests)))
+}
+
+fn rest_side(mut s:State,n:u64,mut fx:fast.Fx<Msg>) {
+    let all = pick_sides(s)
+    let i = s.shell.it.aim
+    if n != s.shell.it.rests || i == 0 || i > all.len() { return }
+    go_side(mut s,all[i-1].id,false,mut fx)
+}
+
+// The pointer lies on the right: whatever it crossed on the way does not count.
+fn hover_choice(mut s:State,row:u64) {
+    s.shell.it.aim = 0
+    let all = choices(s)
+    if row < all.len() && can_pick(all[row]) { s.shell.it.row = row; s.shell.it.right = true }
+}
+
+fn seek_model(mut s:State,t:str) {
+    s.shell.it.seek = t.clone()
+    s.shell.it.right = true
+    s.shell.it.aim = 0
+    let all = choices(s)
+    s.shell.it.row = if searching(s) { sought_choice(all,t.trim().lower()) } else { first_choice(all) }
+    s.shell.it.list = std.num.max(0.0,pick_top(all,s.shell.it.row)-3.0*PICK_ROW.to_f64())
+}
+
+fn picker_focus(s:State,mut fx:fast.Fx<Msg>) {
+    let place = picker_place(s)
+    if s.shell.it.sub.is_empty() && !searching(s) && key_shown(s) && s.shell.it.right { fx.ui.focus(pick_card_id(place).child("columns").child("right").child("key").child("field").child("secret")); return }
+    fx.ui.focus(if s.shell.it.sub.is_empty() && picker_seeks(s) { pick_card_id(place).child("seek") } else { models_id(place) })
+}
+
+// Something was picked. When comparing, the card stays for the next one.
+fn picked_model(mut s:State,agent:str,model:str,mut fx:fast.Fx<Msg>) {
+    choose_model(mut s,agent,model)
+    if !picker_open(s) { return }
+    if !s.versus { close_picker(mut s,true,mut fx); return }
+    let all = choices(s)
+    for i in 0..all.len() { if can_pick(all[i]) && all[i].agent == agent && all[i].model == model { s.shell.it.row = i; s.shell.it.right = true } }
+    picker_focus(s,mut fx)
+}
+
+// After a choice the person goes on writing. Leaving without one goes back to the button.
+fn close_picker(mut s:State,write:bool,mut fx:fast.Fx<Msg>) {
+    let place = picker_place(s)
+    if picker_open(s) { fx.ui.focus(if write { compose_id(place,0) } else { compose_at(place).child("under").child(if s.shell.it.sub == "level" { "level" } else { "model" }) }) }
+    s.shell.it.menu = ""
+    s.shell.it.sub = ""
+}
+
+fn turn_versus(mut s:State,on:bool,mut fx:fast.Fx<Msg>) {
+    let now = with_now(s)
+    s.versus = on
+    s.link.it.painter = ""
+    if !on && now.len() > 1 { s.with = [now[0].clone()] }
+    mask_names(mut s)
+    if !picker_open(s) { return }
+    open_picker(mut s,mut fx)
+}
+
+// ---- the button ----
+
+fn cut_to(t:str,size:f32,width:f32) -> str {
+    let all = wrap_lines(t,size,std.num.max(20.0f32,width))
+    if all.len() > 1 { "${all[0]}…" } else { t.clone() }
+}
+
+fn shared_level(all:Vec<With>) -> str {
+    if all.is_empty() { return "" }
+    for w in all { if w.level != all[0].level { return "" } }
+    all[0].level.clone()
+}
+
+/// Who does a request, in a few words.
+pub fn with_words(s:State,now:Vec<With>) -> str {
+    if now.is_empty() { return if nobody_ready(s) { "连接助手" } else { "自动" } }
+    if now.len() > 1 { return "${now.len()} 个模型" }
+    if model_with(s,now[0]) is .Some(m) { m.name.clone() } else if unchecked(s,now[0]) { now[0].model.clone() } else { agent_name(now[0].agent) }
+}
+
+// Whose model it is and which, in words with a small arrow, and how careful it works beside it.
+fn model_choice(mut v:ui.View<Msg>,s:State,place:str,most:f32) {
+    // Who does this request, also when that is another one because of a picture.
+    let now = with_sent(s)
+    let level = if s.link.it.picture.w == 0 { levels_now(s).1 } else { shared_level(now) }
+    let how = if level.is_empty() { "" } else { level_name(level) }
+    let open = s.shell.it.menu == "models-$place"
+    let deep = s.shell.it.sub == "level"
+    let room = most-34.0-(if how.is_empty() { 0.0 } else { fast.width(how,12.0)+34.0 })
+    let one = now.len() == 1
+    let who = if !one { with_words(s,now) } else if helper_with(s,now[0].agent) is .Some(h) { h.name.clone() } else { agent_name(now[0].agent) }
+    let model = if !one || now[0].model.is_empty() { "" } else { with_words(s,now) }
+    let left = room-fast.width(who,12.0)-(if one { 20.0 } else { 0.0 })-6.0
+    let tip = if now.is_empty() && nobody_ready(s) { "连接助手，现在没有能画的" } else { "选择模型，现在是 $who${if model.is_empty() { "" } else { " $model" }}${if one && unchecked(s,now[0]) { "，正在核对" } else { "" }}${if how.is_empty() { "" } else { "，$how" }}" }
+    v.col("model",ui.Box { w:.Hug,h:.Fixed(UNDER) }) { mut v =>
+        let lit = open && !deep
+        let ink = if lit || v.is_hovered(v.scope_id()) { INK } else { MUTED }
+        v.on_click(.Ui(.Menu("models-$place",0.0,0.0)))
+        let look = v.style(ui.Style { radius:ROUND,bg:if lit { tint(QUIET_NEAR) } else { .None },hover_bg:tint(QUIET_NEAR),pad:ui.Insets { left:8.0,top:0.0,right:4.0,bottom:0.0 } })
+        v.row("look",ui.Box { w:.Hug,h:.Fill,align:.Center,gap:6.0,style:look }) { mut v =>
+            if one { maker_mark(mut v,"mark",now[0].agent,14.0) }
+            words_hug(mut v,"name",cut_to(who,12.0,room),12.0,ui.FACE_MEDIUM,INK)
+            // Two letters and dots say nothing, so it goes when there is no room.
+            if !model.is_empty() && left >= 40.0 { words_hug(mut v,"model",cut_to(model,12.0,left),12.0,ui.FACE_REGULAR,MUTED) }
+            icon(mut v,"more","down",12.0,ink)
+        }
+        v.decorative()
+    }
+    v.describe_label(tip)
+    if !how.is_empty() { plain_choice(mut v,"level",how,"选择级别，现在是$how",open && deep,.Ui(.Levels(place.clone()))) }
+}
+
+/// Opens the levels at once, without going through the models.
+fn open_levels(mut s:State,place:str,mut fx:fast.Fx<Msg>) {
+    if levels_now(s).0.is_empty() { s.note.it = "这个模型没有级别可选"; return }
+    s.shell.it.menu = "models-$place"
+    s.shell.it.sub = "level"
+    s.shell.it.seek = ""
+    s.shell.it.list = 0.0
+    s.shell.it.row = first_choice(choices(s))
+    picker_focus(s,mut fx)
+}
+
+// ---- the card ----
+
+const START_TITLE:f32 = 36.0
+// The two buttons at the foot of the first page and the room around them.
+const START_OWN:f32 = 48.0
+
+pub fn choice_height(c:Choice) -> f32 { if c.say.is_empty() || c.group { PICK_ROW } else { PICK_TALL } }
+
+/// What is said above the models of one that can be asked, though something is to know.
+fn side_notice(h:Helper) -> str {
+    if !h.ready { return "" }
+    match state_known(h) { "limited" => "额度用完了，恢复后才能画", "looking" => if list_waits(h) { "正在读取它的模型…" } else { "" }, _ => "" }
+}
+
+fn why_height(s:State,h:Helper,wide:f32) -> f32 {
+    let p = if h.id == "codex" { setup_now(s) } else { SetupPlan {} }
+    if !p.act.is_empty() { return (if p.say.is_empty() { lines_height(side_need(h).say,13.0,wide)+4.0 } else { 0.0 })+setup_height(p,wide)+16.0 }
+    let n = side_need(h)
+    lines_height(n.say,13.0,wide)+6.0+lines_height(n.step,12.0,wide)+(if n.command.is_empty() { 0.0 } else { 10.0+command_height(n,wide) })+10.0+HIT+8.0
+}
+
+// As high as the assistant that needs most, so that the card stays still while the pointer goes over them.
+fn columns_height(s:State,right:f32) -> f32 {
+    let most = PICK_TALL*pick_sides(s).len().to_f32()+PICK_FOOT
+    for h in s.link.it.helpers {
+        let own = h.id == BUILTIN && own_there(s)
+        let need = if own && key_open(s) { key_height(s,right-16.0) } else if h.ready { let y = if side_notice(h).is_empty() { 0.0f32 } else { PICK_NOTICE }; for m in models_of(h) { y += if measured(m.id).is_empty() { PICK_ROW } else { PICK_TALL } }; if own { y+PICK_FOOT } else { y } } else { why_height(s,h,right-16.0) }
+        most = std.num.max(most,std.num.min(need,PICK_MOST))
+    }
+    most
+}
+
+fn models_panel(mut v:ui.View<Msg>,s:State,place:str) {
+    let w = v.width()
+    let h = v.height()
+    let level = s.shell.it.sub == "level"
+    let turn = w < PICK_TURN
+    let all = choices(s)
+    let wide = std.num.min(if level { PICK_LEVELS } else { PICK_CARD },w-16.0)
+    let right = if turn { wide-16.0 } else { wide-PICK_SIDE-33.0 }
+    let head = 16.0+(if !level && picker_seeks(s) { PICK_SEEK } else { 0.0 })
+    let need = head+(if level { pick_top(all,all.len()).to_f32() } else { columns_height(s,right)+(if turn { PICK_ROW } else { 0.0 }) })
+    let tall = std.num.min(need,h-16.0)
+    let (x,y) = box_menu_spot(s,s.shell.it.menu,wide,tall,w,h)
+    behind(mut v)
+    let over = v.style(ui.Style { overlay:true,blocks_input:false })
+    // The room of the list on the right, which the keys have to know to keep their row in sight.
+    let room = tall-head
+    if !level {
+        if turn { room -= PICK_ROW }
+        if !searching(s) && helper_with(s,s.shell.it.who) is .Some(o) && !side_notice(o).is_empty() { room -= PICK_NOTICE }
+        if !searching(s) && s.shell.it.who == BUILTIN && own_there(s) { room -= PICK_FOOT }
+    }
+    v.stack("models",ui.Box { h:.Fill,style:over }) { mut v =>
+        let none = v.style(ui.Style { blocks_input:false })
+        v.stack("at",ui.Box { h:.Fill,pad:offset(x,y),style:none }) { mut v =>
+            v.col("card",ui.Box { w:.Fixed(wide),h:.Fixed(tall),pad:ui.Insets.all(8.0),style:floating(mut v,12.0) }) { mut v =>
+                if level { v.scroll("list",ui.Box { h:.Fill }) { mut v => for i in 0..all.len() { choice_row(mut v,s,all[i],i,s.shell.it.row == i,wide-16.0) } }; return }
+                if picker_seeks(s) { seek_field(mut v,s,all,turn,room) }
+                v.row("columns",ui.Box { h:.Fixed(tall-head),gap:8.0 }) { mut v =>
+                    if !turn || !(s.shell.it.right || searching(s)) { side_column(mut v,s,if turn { wide-16.0 } else { PICK_SIDE },turn) }
+                    if !turn { v.rect("edge",ui.Box { w:.Fixed(1.0),h:.Fill,style:v.style(ui.Style { bg:tint(LINES) }) }) }
+                    if !turn || s.shell.it.right || searching(s) { right_column(mut v,s,all,right,turn,room) }
+                }
+            }
+        }
+    }
+    if level { level_keys(mut v,s,all) } else { picker_keys(mut v,s,all,turn,room) }
+}
+
+// What a key other than a letter does in the card, also while the field for typing has the keyboard.
+fn pick_key(s:State,all:Vec<Choice>,turn:bool,room:f32,k:ui.KeyIn) -> Option<Msg> {
+    let row = s.shell.it.row
+    let right = s.shell.it.right || searching(s)
+    let sides = pick_sides(s)
+    let at:u64 = 0
+    for i in 0..sides.len() { if sides[i].id == s.shell.it.who { at = i } }
+    let n = sides.len()
+    let h = sides[at].clone()
+    match k {
+        .Escape => .Some(Msg.Ui(.LeavePicker))
+        .Down | .Up => {
+            let down = k is .Down
+            if !right { return .Some(Msg.Ui(.Who(sides[if down { (at+1)%n } else { (at+n-1)%n }].id.clone(),false))) }
+            if all.is_empty() { return .None }
+            let to = next_choice(all,row,if down { 1 } else { -1 })
+            .Some(Msg.Ui(.Row(to,scroll_to(s,all,to,room))))
+        }
+        .Left => if right && !searching(s) { .Some(Msg.Ui(.Who(h.id.clone(),false))) } else { .None }
+        .Right => if !right && (h.ready || key_shown(s) || (turn && !h.id.is_empty())) { .Some(Msg.Ui(.Who(h.id.clone(),true))) } else { .None }
+        .Enter => {
+            if right && row < all.len() && can_pick(all[row]) { return .Some(choice_msg(all[row])) }
+            if h.id.is_empty() && !searching(s) { return .Some(Msg.Ui(.Model("",""))) }
+            if searching(s) { .None } else if key_shown(s) { .Some(Msg.Ui(.Who(h.id.clone(),true))) } else if !right && (h.ready || turn) { .Some(Msg.Ui(.Who(h.id.clone(),true))) } else if !h.ready { .Some(Msg.Ui(.LookAgain)) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+fn picker_keys(mut v:ui.View<Msg>,s:State,all:Vec<Choice>,turn:bool,room:f32) {
+    let row = s.shell.it.row
+    let right = s.shell.it.right
+    let sides = [h.id.clone() for h in pick_sides(s)]
+    let who = s.shell.it.who
+    // Which keys do something is worked out here, since nothing of the state can be asked later.
+    let does:Vec<Option<Msg>> = [pick_key(s,all,turn,room,.Escape),pick_key(s,all,turn,room,.Down),pick_key(s,all,turn,room,.Up),pick_key(s,all,turn,room,.Left),pick_key(s,all,turn,room,.Right),pick_key(s,all,turn,room,.Enter)]
+    let tops = [scroll_to(s,all,i,room) for i in 0..all.len()]
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
+        match e.kind {
+            .Key { key,.. } if key is .Escape || key is .Down || key is .Up || key is .Left || key is .Right || key is .Enter || key is .Space => {
+                let i:u64 = match key { .Escape => 0, .Down => 1, .Up => 2, .Left => 3, .Right => 4, _ => 5 }
+                if does[i] is .Some(m) { .Send(m.clone()) } else { .Take }
+            }
+            .Key { key:.Char { ch },.. } if ch >= 49 && ch <= 57 => {
+                let n = (ch-49).to_u64()
+                if !right { return if n < sides.len() { .Send(Msg.Ui(.Who(sides[n].clone(),n > 0))) } else { .Take } }
+                let i = nth_choice(all,n)
+                if i < all.len() { .Send(choice_msg(all[i])) } else { .Take }
+            }
+            .Text { text } if text.len() == 1 && text.byte(0) >= 49 && text.byte(0) <= 57 => .Take
+            .Text { text } => { let to = typed_choice(all,row,text); if to < tops.len() { .Send(Msg.Ui(.Row(to,tops[to]))) } else { .Take } }
+            _ => .Pass
+        }
+    }
+}
+
+fn level_keys(mut v:ui.View<Msg>,s:State,all:Vec<Choice>) {
+    let row = s.shell.it.row
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
+        match e.kind {
+            .Key { key:.Down,.. } => .Send(Msg.Ui(.Row(next_choice(all,row,1),0.0)))
+            .Key { key:.Up,.. } => .Send(Msg.Ui(.Row(next_choice(all,row,-1),0.0)))
+            .Key { key:.Escape,.. } => .Send(Msg.Ui(.LeavePicker))
+            .Key { key:.Enter,.. } | .Key { key:.Space,.. } => if row < all.len() { .Send(choice_msg(all[row])) } else { .Take }
+            .Key { key:.Char { ch },.. } if ch >= 49 && ch <= 57 => if (ch-49).to_u64() < all.len() { .Send(choice_msg(all[(ch-49).to_u64()])) } else { .Take }
+            .Text { .. } => .Take
+            _ => .Pass
+        }
+    }
+}
+
+fn seek_field(mut v:ui.View<Msg>,s:State,all:Vec<Choice>,turn:bool,room:f32) {
+    let blank = s.shell.it.seek.is_empty()
+    let st = v.style(ui.Style { bg:tint(SOFT),hover_bg:tint(SOFT),pressed_bg:tint(SOFT),radius:6.0,font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(if blank { 0x8c8c8c } else { INK }),caret_ink:tint(BLUE),pad:ui.Insets.xy(8.0,6.0) })
+    v.field("seek","搜索全部模型",s.shell.it.seek,ui.FieldSpec { h:.Fixed(30.0),style:st }) { move t => Msg.Ui(.Seek(move t)) }
+    has_keys(mut v)
+    let keys:Vec<ui.KeyIn> = if blank { [.Escape,.Down,.Up,.Enter,.Left,.Right] } else { [.Escape,.Down,.Up,.Enter] }
+    for k in keys { if pick_key(s,all,turn,room,k) is .Some(m) { v.on_key(k,ui.Mods {},move m) } }
+    v.rect("gap",ui.Box { h:.Fixed(8.0) })
+}
+
+// ---- the left column ----
+
+fn side_column(mut v:ui.View<Msg>,s:State,wide:f32,turn:bool) {
+    let all = pick_sides(s)
+    v.col("sides",ui.Box { w:.Fixed(wide),h:.Fill }) { mut v =>
+        v.scroll("list",ui.Box { h:.Fill }) { mut v => for i in 0..all.len() { side_row(mut v,s,all[i],i,wide,turn) } }
+        v.row("foot",ui.Box { h:.Fixed(PICK_FOOT),align:.End,gap:4.0 }) { mut v =>
+            let busy = any_looking(s)
+            let t = if busy { "正在查找…" } else { "重新查找" }
+            let look = ui.Style { radius:ROUND,hover_bg:if busy { .None } else { tint(QUIET) },pad:ui.Insets.xy(8.0,0.0) }
+            v.row("again",ui.Box { w:.Hug,h:.Fixed(HIT),align:.Center,style:v.style(look) }) { mut v =>
+                if !busy { v.on_click(.Ui(.LookAgain)) }
+                words_hug(mut v,"name",t,12.0,ui.FACE_REGULAR,MUTED); v.decorative()
+            }
+            v.describe_label(t)
+            v.space()
+            let ago = looked_words(s)
+            if !ago.is_empty() && !busy { v.row("when",ui.Box { w:.Hug,h:.Fixed(HIT),align:.Center,pad:ui.Insets { left:0.0,top:0.0,right:8.0,bottom:0.0 } }) { mut v => words_hug(mut v,"text",ago,11.0,ui.FACE_REGULAR,FAINT) } }
+        }
+    }
+}
+
+fn side_row(mut v:ui.View<Msg>,s:State,h:Helper,i:u64,wide:f32,turn:bool) {
+    let auto = h.id.is_empty()
+    let shown = !turn && !searching(s) && s.shell.it.who == h.id
+    let gone = !auto && !h.ready && state_known(h) == "missing"
+    let on:u64 = 0
+    if auto { on = if with_now(s).is_empty() { 1 } else { 0 } } else { for w in with_now(s) { if w.agent == h.id { on += 1 } } }
+    let st = v.style(row_look(shown || (turn && s.shell.it.who == h.id),true))
+    v.row("side-${if auto { "auto" } else { h.id.clone() }}",ui.Box { h:.Fixed(PICK_TALL),align:.Center,gap:7.0,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+        v.on_click(if auto { Msg.Ui(.Model("","")) } else { Msg.Ui(.Who(h.id.clone(),turn || (h.id == BUILTIN && key_open(s)))) })
+        if auto { icon(mut v,"mark","auto",18.0,INK) } else { maker_mark(mut v,"mark",if gone { "off:${h.id}" } else { h.id.clone() },18.0) }
+        let room = wide-16.0-25.0-(if on > 0 { 23.0 } else { 0.0 })
+        v.col("words",ui.Box { gap:2.0 }) { mut v =>
+            words(mut v,"name",cut_to(h.name,12.0,room),12.0,ui.FACE_MEDIUM,if gone { FAINT } else { INK })
+            words(mut v,"line",cut_to(side_line(s,h),11.0,room),11.0,ui.FACE_REGULAR,if gone { FAINT } else { MUTED })
+        }
+        v.decorative()
+        if s.versus && on > 0 && !auto { words(mut v,"count","$on",11.0,ui.FACE_MEDIUM,INK); v.decorative() } else if on > 0 { icon(mut v,"on","check",16.0,INK) }
+    }
+    if !shown || s.shell.it.aim > 0 { v.on_input_masked(ui.InputMask.of(.Move)) { move e => .Send(Msg.Ui(.Point(i,e.x))) } }
+    v.describe_label("${h.name}，${side_line(s,h)}${if on > 0 { "，已选" } else { "" }}")
+}
+
+// ---- the right column ----
+
+fn right_column(mut v:ui.View<Msg>,s:State,all:Vec<Choice>,wide:f32,turn:bool,room:f32) {
+    let who = helper_with(s,s.shell.it.who)
+    v.col("right",ui.Box { w:.Fixed(wide),h:.Fill }) { mut v =>
+        if turn {
+            let st = v.style(ui.Style { radius:ROUND,hover_bg:tint(QUIET) })
+            v.row("back",ui.Box { h:.Fixed(PICK_ROW),align:.Center,gap:4.0,pad:ui.Insets.xy(4.0,0.0),style:st }) { mut v =>
+                v.on_click(.Ui(.Who(s.shell.it.who.clone(),false)))
+                icon(mut v,"icon","back",16.0,INK)
+                words(mut v,"name",if who is .Some(h) && !searching(s) { "返回 · ${h.name}" } else { "返回" },12.0,ui.FACE_MEDIUM,INK); v.decorative()
+            }
+            v.describe_label("返回")
+        }
+        if searching(s) {
+            if all.is_empty() { quiet_words(mut v,"none","没有叫这个名字的模型",wide) } else { pick_list(mut v,s,all,wide,room) }
+            return
+        }
+        if who is .Some(h) {
+            if key_shown(s) { key_form(mut v,s,wide-16.0); return }
+            if !h.ready { why_panel(mut v,s,h,wide-16.0); return }
+            let t = side_notice(h)
+            if !t.is_empty() { v.row("notice",ui.Box { h:.Fixed(PICK_NOTICE),align:.Center,pad:ui.Insets.xy(8.0,0.0) }) { mut v => words(mut v,"text",t,11.0,ui.FACE_REGULAR,MUTED) } }
+            pick_list(mut v,s,all,wide,room)
+            if h.id == BUILTIN && own_there(s) { key_foot(mut v,s) }
+        } else { quiet_words(mut v,"auto",auto_words(s),wide) }
+    }
+    // Between the rows too the pointer has arrived.
+    if s.shell.it.aim > 0 { v.on_input_masked(ui.InputMask.of(.Move)) { move _ => .Send(Msg.Ui(.Hover(9999))) } }
+}
+
+fn quiet_words(mut v:ui.View<Msg>,key:str,t:str,wide:f32) {
+    v.col(key,ui.Box { pad:ui.Insets.all(8.0) }) { mut v => lines_of(mut v,"text",t,12.0,wide-16.0,MUTED) }
+}
+
+fn why_panel(mut v:ui.View<Msg>,s:State,h:Helper,wide:f32) {
+    let n = side_need(h)
+    let p = if h.id == "codex" { setup_now(s) } else { SetupPlan {} }
+    if !p.act.is_empty() {
+        v.col("why",ui.Box { gap:4.0,pad:ui.Insets { left:8.0,top:8.0,right:8.0,bottom:0.0 } }) { mut v =>
+            if p.say.is_empty() { lines_of(mut v,"say",n.say,13.0,wide,INK) }
+            setup_panel(mut v,p,wide,false)
+        }
+        return
+    }
+    v.col("why",ui.Box { gap:0.0,pad:ui.Insets { left:8.0,top:8.0,right:8.0,bottom:0.0 } }) { mut v =>
+        lines_of(mut v,"say",n.say,13.0,wide,INK)
+        v.rect("gap-step",ui.Box { h:.Fixed(6.0) })
+        lines_of(mut v,"step",n.step,12.0,wide,MUTED)
+        if !n.command.is_empty() {
+            v.rect("gap-command",ui.Box { h:.Fixed(10.0) })
+            command_box(mut v,n,wide)
+        }
+        v.rect("gap-steps",ui.Box { h:.Fixed(10.0) })
+        v.row("steps",ui.Box { h:.Fixed(HIT),gap:6.0 }) { mut v =>
+            if n.state == "looking" { return }
+            if s.link.it.looks || help_state(h) == "looking" { v.row("busy",ui.Box { h:.Fixed(HIT),align:.Center }) { mut v => words(mut v,"text","正在查找…",12.0,ui.FACE_REGULAR,MUTED) } }
+            else { push_button(mut v,"look","再查一次",0,76.0,.Ui(.LookAgain)) }
+            if n.state == "missing" && (h.id == "codex" || h.id == "agy") { push_button(mut v,"guide","安装说明",2,76.0,.Ui(.InstallGuide(h.id.clone()))) }
+        }
+    }
+}
+
+// Rows of two heights, and only those in sight are drawn.
+fn pick_list(mut v:ui.View<Msg>,s:State,all:Vec<Choice>,wide:f32,room:f32) {
+    let y = pick_scroll(s,all,room)
+    let first:u64 = 0
+    while first+1 < all.len() && pick_top(all,first+1) <= y { first += 1 }
+    let end = first
+    while end < all.len() && pick_top(all,end) < y+room.to_f64() { end += 1 }
+    let cut = v.style(ui.Style { clip_children:true })
+    v.col("list",ui.Box { h:.Fill,style:cut }) { mut v =>
+        v.list("rows",ui.Box { h:.Fill },ui.ListAt { first,end,anchor:first,top:(pick_top(all,first)-y).to_f32(),sticky:.None,count:all.len() }) { mut v =>
+            for i in first..end { v.row_ix(i,ui.Box { h:.Fixed(choice_height(all[i])) }) { mut v => choice_row(mut v,s,all[i],i,s.shell.it.right && s.shell.it.row == i,wide) } }
+        }
+    }
+    let far = std.num.max(0.0,pick_top(all,all.len())-room.to_f64())
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+        match e.kind {
+            .Wheel { dy,precise,.. } => { let to = std.num.clamp(y+(if precise { dy.to_f64() } else { dy.to_f64()*WHEEL }),0.0,far); if to == y { .Take } else { .Send(Msg.Ui(.ScrollPicker(to))) } }
+            _ => .Pass
+        }
+    }
+}
+
+fn choice_row(mut v:ui.View<Msg>,s:State,c:Choice,i:u64,lit:bool,wide:f32) {
+    let st = v.style(ui.Style { hover_bg:.None,pressed_bg:.None,..row_look(lit,can_pick(c)) })
+    v.row("row-$i",ui.Box { h:.Fixed(choice_height(c)),align:.Center,gap:7.0,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+        if c.group { words(mut v,"name",c.text,11.0,ui.FACE_MEDIUM,MUTED); return }
+        v.on_click(choice_msg(c))
+        let boxes = s.versus && !c.agent.is_empty()
+        let tail = (if c.value.is_empty() { 0.0 } else { fast.width(c.value,11.0)+13.0 })+(if boxes || c.on { 23.0 } else { 0.0 })
+        let mark = if c.agent.is_empty() { "" } else { model_mark(c.agent,c.text) }
+        let marked = has_mark(mark)
+        let room = wide-16.0-tail-7.0-(if marked { 23.0 } else { 0.0 })
+        if marked { brand(mut v,"mark",mark,16.0,false) }
+        v.col("words",ui.Box { gap:2.0 }) { mut v =>
+            words(mut v,"name",cut_to(c.text,12.0,room),12.0,if c.on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR },INK)
+            if !c.say.is_empty() { words(mut v,"say",cut_to(c.say,11.0,room),11.0,ui.FACE_REGULAR,MUTED) }
+        }
+        v.decorative()
+        if !c.value.is_empty() { words(mut v,"value",c.value,11.0,ui.FACE_REGULAR,MUTED); v.decorative() }
+        if boxes {
+            let box = v.style(ui.Style { radius:4.0,border_w:1.0,border:tint(if c.on { INK } else { 0xc4c4c0 }),bg:tint(if c.on { INK } else { 0xffffff }) })
+            v.row("box",ui.Box { w:.Fixed(16.0),h:.Fixed(16.0),align:.Center,justify:.Center,style:box }) { mut v => if c.on { icon(mut v,"check","check",14.0,0xffffff) } }
+        }
+        else if c.on { icon(mut v,"on","check",16.0,INK) }
+    }
+    if !lit && !c.group { v.on_input_masked(ui.InputMask.of(.Move)) { move _ => .Send(Msg.Ui(.Hover(i))) } }
+    v.describe_label("${c.text}${if c.on { "，已选" } else { "" }}")
+}
+
+fn switch_mark(mut v:ui.View<Msg>,on:bool) {
+    let st = v.style(ui.Style { radius:9.0,bg:tint(if on { INK } else { 0xd3d3cf }) })
+    v.row("switch",ui.Box { w:.Fixed(30.0),h:.Fixed(18.0),align:.Center,pad:ui.Insets { left:if on { 14.0 } else { 2.0 } },style:st }) { mut v =>
+        let knob = v.style(ui.Style { radius:7.0,bg:tint(0xffffff) })
+        v.rect("knob",ui.Box { w:.Fixed(14.0),h:.Fixed(14.0),style:knob })
+    }
+}

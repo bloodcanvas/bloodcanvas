@@ -1,0 +1,241 @@
+namespace engine
+
+/// Where one node ended up.
+@derive(Copy) pub struct Placed {
+    pub id: NodeId
+    /// Final place and size, in the parent's coordinates and before the node's own rotation.
+    pub rect: Rect
+    /// From the node's own coordinates, with its top left at 0,0, to the canvas.
+    pub world: Transform
+    /// The upright box around the node on the canvas.
+    pub bounds: Rect
+    priv slot: u64
+    /// Place in `items` of the parent, or `NOWHERE` at the top level.
+    priv parent: u64
+    /// Just past the node's last descendant in `items`.
+    priv end: u64
+    /// Whether this is a connector, which takes no room in its parent, and its place in `lines`.
+    priv line: bool = false
+    priv wire: u64 = 0
+}
+
+priv const NOWHERE: u64 = 18446744073709551615
+
+/// The final size and place of every node that isn't hidden, in paint order. Good for one revision of one scene.
+/// A connector that misses an end has no size, and `find` doesn't give it.
+pub struct LayoutResult {
+    pub items: Vec<Placed>
+    /// Place in `items` for each slot of the scene.
+    priv at: Vec<u64>
+    priv lines: Vec<Line>
+    priv revision: u64
+}
+
+/// Whether the scene is still the one that was laid out. Queries stop the program when it isn't.
+pub fn LayoutResult.fits(l: LayoutResult, s: Scene) -> bool { l.revision == s.revision && l.at.len() == s.slots.len() }
+
+/// `.None` for a hidden node, one inside a hidden node, or one that isn't there.
+pub fn LayoutResult.find(l: LayoutResult, s: Scene, id: NodeId) -> Option<Placed> requires l.fits(s) {
+    let .Some(slot) = slot_of(s, id) else { return .None }
+    if l.at[slot] == NOWHERE { return .None }
+    .Some(l.items[l.at[slot]])
+}
+
+/// Lays out the whole scene.
+///
+/// `measure` gives the size of a text. It gets the width to wrap at, or `.None` for its natural width.
+/// Rotation doesn't count: a rotated child takes the room of its unrotated box.
+///
+/// Widths come first, children before parents and then back down, since a text's height depends on its width.
+/// Heights follow in the same way.
+pub fn layout(s: Scene, measure: (Node, Option<f64>) -> Size) -> LayoutResult {
+    let l = LayoutResult { items: Vec.with_capacity(s.len()), at: Vec.filled(s.slots.len(), NOWHERE), lines: [], revision: s.revision }
+    flatten(s, mut l)
+    for across in [true, false] {
+        for k in 0..l.items.len() {
+            let i = l.items.len() - 1 - k
+            if l.items[i].line { continue }
+            let n = s.slots[l.items[i].slot].node
+            let mode = sizing(s, l.items, i, across)
+            if mode is .Fixed {
+                l.items[i].rect.resize(across, n.length(across))
+            } else if n.kind is .Text {
+                if across {
+                    let size = measure(n, .None)
+                    l.items[i].rect.w = usable(size.w)
+                    l.items[i].rect.h = usable(size.h)
+                } else if !(sizing(s, l.items, i, true) is .Hug) {
+                    l.items[i].rect.h = usable(measure(n, .Some(l.items[i].rect.w)).h)
+                }
+            } else if n.kind.holds() && (mode is .Hug || !(n.layout.flow is .Free)) {
+                l.items[i].rect.resize(across, content(n.layout, l.items, i, across))
+            } else {
+                l.items[i].rect.resize(across, n.length(across))
+            }
+        }
+        for i in 0..l.items.len() { share(s, mut l.items, i, across) }
+    }
+    for i in 0..l.items.len() {
+        if l.items[i].line { continue }
+        place(s, mut l.items, i)
+        let p = l.items[i]
+        let local = p.rect.to_parent(s.slots[p.slot].node.rotation)
+        let world = if p.parent == NOWHERE { local } else { l.items[p.parent].world.times(local) }
+        l.items[i].world = world
+        l.items[i].bounds = world.bounds(p.rect.w, p.rect.h)
+    }
+    // Last, as a connector may end on any node.
+    for i in 0..l.items.len() {
+        if !l.items[i].line { continue }
+        let n = s.slots[l.items[i].slot].node
+        let size = if n.text.is_empty() { Size {} } else { measure(n, .None) }
+        connect(s, mut l, i, Size { w: usable(size.w), h: usable(size.h) })
+    }
+    l
+}
+
+/// Lists the visible nodes, parents first.
+priv fn flatten(s: Scene, mut l: LayoutResult) {
+    let todo: Vec<(u64, u64)> = []
+    let top = s.slots[0].children
+    for k in 0..top.len() { todo.push((top[top.len() - 1 - k], NOWHERE)) }
+    while todo.try_pop() is .Some(next) {
+        let (slot, parent) = next
+        let n = s.slots[slot].node
+        if n.hidden { continue }
+        let i = l.items.len()
+        l.at[slot] = i
+        l.items.push(Placed { id: n.id, rect: Rect { x: n.x, y: n.y }, world: Transform {}, bounds: Rect {}, slot, parent, end: i + 1, line: n.kind is .Connector })
+        let children = s.slots[slot].children
+        for k in 0..children.len() { todo.push((children[children.len() - 1 - k], i)) }
+    }
+    for k in 0..l.items.len() {
+        let p = l.items[l.items.len() - 1 - k]
+        if p.parent != NOWHERE { l.items[p.parent].end = std.num.max(l.items[p.parent].end, p.end) }
+    }
+}
+
+/// A child fills only what a row or column gives it.
+priv fn sizing(s: Scene, items: Vec<Placed>, i: u64, across: bool) -> Sizing {
+    let p = items[i]
+    let n = s.slots[p.slot].node
+    let mode = if across { n.width } else { n.height }
+    if mode is .Fill && (p.parent == NOWHERE || s.slots[items[p.parent].slot].node.layout.flow is .Free) { return .Fixed }
+    mode
+}
+
+priv fn usable(v: f64) -> f64 { if v > 0.0 { std.f64.min(v, MAX_PX) } else { 0.0 } }
+
+priv fn Node.length(n: Node, across: bool) -> f64 { if across { n.w } else { n.h } }
+
+priv fn Rect.length(r: Rect, across: bool) -> f64 { if across { r.w } else { r.h } }
+
+priv fn Rect.resize(mut r: Rect, across: bool, v: f64) { if across { r.w = v } else { r.h = v } }
+
+/// The transform from this box's own coordinates to its parent's.
+priv fn Rect.to_parent(r: Rect, rotation: f64) -> Transform {
+    if rotation == 0.0 { return Transform.translate(r.x, r.y) }
+    Transform.translate(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        .times(Transform.rotate(rotation))
+        .times(Transform.translate(-r.w / 2.0, -r.h / 2.0))
+}
+
+/// Padding before and after.
+priv fn AutoLayout.pads(a: AutoLayout, across: bool) -> (f64, f64) {
+    if across { (a.left, a.right) } else { (a.top, a.bottom) }
+}
+
+/// Whether children follow each other on this axis.
+priv fn AutoLayout.runs(a: AutoLayout, across: bool) -> bool { (a.flow is .Row) == across }
+
+/// The length that just holds the children of item `i`.
+priv fn content(a: AutoLayout, items: Vec<Placed>, i: u64, across: bool) -> f64 {
+    let sum = 0.0
+    let most = 0.0
+    let count: u64 = 0
+    let c = i + 1
+    while c < items[i].end {
+        if items[c].line { c = items[c].end; continue }
+        let r = items[c].rect
+        let v = r.length(across)
+        if a.flow is .Free { v += if across { r.x } else { r.y } }
+        sum += v
+        most = std.f64.max(most, v)
+        count += 1
+        c = items[c].end
+    }
+    if a.flow is .Free { return usable(most) }
+    let (before, after) = a.pads(across)
+    if !a.runs(across) { return usable(before + most + after) }
+    let gaps = if count > 1 { a.gap * (count - 1).to_f64() } else { 0.0 }
+    usable(before + sum + gaps + after)
+}
+
+/// Gives the filling children of item `i` their length.
+priv fn share(s: Scene, mut items: Vec<Placed>, i: u64, across: bool) {
+    if items[i].end == i + 1 { return }
+    let a = s.slots[items[i].slot].node.layout
+    if a.flow is .Free { return }
+    let (before, after) = a.pads(across)
+    let room = items[i].rect.length(across) - before - after
+    if a.runs(across) {
+        let fills: u64 = 0
+        let count: u64 = 0
+        let c = i + 1
+        while c < items[i].end {
+            if items[c].line { c = items[c].end; continue }
+            if sizing(s, items, c, across) is .Fill { fills += 1 } else { room -= items[c].rect.length(across) }
+            count += 1
+            c = items[c].end
+        }
+        if fills == 0 { return }
+        room = (room - a.gap * (count - 1).to_f64()) / fills.to_f64()
+    }
+    let c = i + 1
+    while c < items[i].end {
+        if !items[c].line && sizing(s, items, c, across) is .Fill { items[c].rect.resize(across, usable(room)) }
+        c = items[c].end
+    }
+}
+
+/// Puts the children of item `i` one after another.
+priv fn place(s: Scene, mut items: Vec<Placed>, i: u64) {
+    if items[i].end == i + 1 { return }
+    let a = s.slots[items[i].slot].node.layout
+    if a.flow is .Free { return }
+    let row = a.flow is .Row
+    let sum = 0.0
+    let count: u64 = 0
+    let c = i + 1
+    while c < items[i].end {
+        if items[c].line { c = items[c].end; continue }
+        sum += items[c].rect.length(row)
+        count += 1
+        c = items[c].end
+    }
+    if count == 0 { return }
+    let (before, after) = a.pads(row)
+    let (side, far) = a.pads(!row)
+    let gaps = (count - 1).to_f64()
+    let left = items[i].rect.length(row) - before - after - sum
+    let gap = a.gap
+    let at = before
+    match a.main {
+        .Start => {}
+        .Center => at += (left - gap * gaps) / 2.0
+        .End => at += left - gap * gaps
+        .SpaceBetween => if count > 1 { gap = usable(left / gaps) }
+    }
+    let depth = items[i].rect.length(!row) - side - far
+    c = i + 1
+    while c < items[i].end {
+        if items[c].line { c = items[c].end; continue }
+        let r = items[c].rect
+        let spare = depth - r.length(!row)
+        let off = side + (match a.cross { .Start => 0.0, .Center => spare / 2.0, .End => spare })
+        items[c].rect.x = if row { at } else { off }
+        items[c].rect.y = if row { off } else { at }
+        at += r.length(row) + gap
+        c = items[c].end
+    }
+}

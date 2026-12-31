@@ -1,0 +1,42 @@
+namespace app
+
+/// The host changes the pointer. It hears of a new shape as the name of an asset that nobody stores.
+const SHAPE_ASSET:str = "bc-pointer/"
+
+fn handle_shape(h:Handle) -> str {
+    if h.x == 0 && h.y == 0 { "" } else if h.x == 0 { "ns" } else if h.y == 0 { "ew" } else if h.x == h.y { "nwse" } else { "nesw" }
+}
+
+/// What a press at this place would do, told by the pointer. Empty: the usual arrow.
+fn shape_at(s:State,e:ui.InputEvent) -> str {
+    let held = s.space.it || s.tool.it == "hand"
+    if !s.gesture.it.is_empty() {
+        let g = s.gesture.it[0]
+        if g.kind == "pan" { return "grab" }
+        if g.kind == "resize" { return handle_shape(g.handle) }
+        if g.kind == "draw" { return "cross" }
+        return if g.kind == "move" && g.copied { "copy" } else { "" }
+    }
+    if e.kind is .Leave { return "" }
+    if held { return "hand" }
+    if s.tool.it == "rect" || s.tool.it == "ellipse" { return "cross" }
+    if s.tool.it == "text" { return "text" }
+    let p = board_point(s,e)
+    let h = handle_at(s,p.x,p.y)
+    if h.x != 0 || h.y != 0 { return handle_shape(h) }
+    if e.mods.opt && hit(s.doc,p.x,p.y) != 256 { "copy" } else { "" }
+}
+
+fn wear(mut s:State,shape:str,mut fx:fast.Fx<Msg>) {
+    if s.touch.it.shape == shape { return }
+    s.touch.it.shape = shape.clone()
+    fx.asset("$SHAPE_ASSET$shape")
+}
+
+/// The host's answer about a shape. A host that has none says no, and that is fine.
+fn shape_answer(msg:Msg) -> bool {
+    match msg {
+        .Device(.Asset { name,.. }) | .Device(.No { name,.. }) => name.starts_with(SHAPE_ASSET)
+        _ => false
+    }
+}

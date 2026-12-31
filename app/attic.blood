@@ -1,0 +1,134 @@
+namespace app
+
+// Where the undo history puts its older states. Each state stays complete, but boards and layers that did not
+// change between them are kept once. The newest step of each list stays whole: `replay` and the log read it.
+
+struct StowedBoard {
+    /// Everything of the board but its layers.
+    head:Board
+    layers:Vec<u64>
+}
+
+pub struct StowedFrame { id:u64,x:i32,y:i32,board:u64 }
+
+@derive(std.Default)
+pub struct Attic {
+    pub layers:Vec<Layer>
+    pub boards:Vec<StowedBoard>
+    // The board last seen of each frame. The next state of it is most likely nearly the same.
+    last:Map<u64,u64>
+    // Steps stowed since the last sweep. Those no longer in the history left things behind here.
+    held:u64
+}
+
+const MOST_LEFT_BEHIND:u64 = 16
+
+fn same_head(a:Board,b:Board) -> bool {
+    a.paper == b.paper && a.w == b.w && a.h == b.h && a.name == b.name && a.next_id == b.next_id && a.source == b.source
+}
+
+fn stow_frame(mut c:Attic,f:Frame) -> StowedFrame {
+    let known = c.last.get(f.id) ?? c.boards.len()
+    let has = known < c.boards.len()
+    let was = if has { c.boards[known].layers.clone() } else { [] }
+    let ids:Vec<u64> = []
+    for i in 0..f.board.layers.len() {
+        let l = f.board.layers[i]
+        let at = c.layers.len()
+        if i < was.len() && c.layers[was[i]].id == l.id { at = was[i] }
+        else { for k in was { if c.layers[k].id == l.id { at = k; break } } }
+        if at == c.layers.len() || !same_layer(c.layers[at],l) { at = c.layers.len(); c.layers.push(l.clone()) }
+        ids.push(at)
+    }
+    let board = known
+    if !has || ids != was || !same_head(c.boards[known].head,f.board) {
+        board = c.boards.len()
+        let head = Board { paper:f.board.paper,w:f.board.w,h:f.board.h,name:f.board.name.clone(),next_id:f.board.next_id,source:f.board.source.clone(),layers:[] }
+        c.boards.push(StowedBoard { head:move head,layers:move ids })
+        c.last.insert(f.id,board)
+    }
+    StowedFrame { id:f.id,x:f.x,y:f.y,board }
+}
+
+fn fetch_frame(mut c:Attic,k:StowedFrame) -> Frame {
+    let d = c.boards[k.board].head.clone()
+    d.layers = [c.layers[i].clone() for i in c.boards[k.board].layers]
+    c.last.insert(k.id,k.board)
+    Frame { id:k.id,x:k.x,y:k.y,board:move d }
+}
+
+fn stow(mut c:Attic,mut k:Step) {
+    if !k.stowed.is_empty() { return }
+    if !k.snapshot.is_empty() {
+        for f in std.mem.take(mut k.snapshot[0].frames) { k.stowed.push(stow_frame(mut c,f)) }
+    } else if k.frame.id != 0 {
+        let blank = Frame { id:k.frame.id,x:k.frame.x,y:k.frame.y,board:Board { paper:1,layers:[] } }
+        k.stowed.push(stow_frame(mut c,std.mem.replace(mut k.frame,move blank)))
+    } else { return }
+    c.held += 1
+}
+
+fn fetch(mut c:Attic,mut k:Step) {
+    if k.stowed.is_empty() { return }
+    let frames = [fetch_frame(mut c,f) for f in std.mem.take(mut k.stowed)]
+    if k.snapshot.is_empty() { k.frame = frames[0].clone() } else { k.snapshot[0].frames = move frames }
+}
+
+fn stow_steps(mut c:Attic,mut steps:Vec<Step>) -> u64 {
+    let n = steps.len()
+    let stowed:u64 = 0
+    for i in 0..n {
+        if i+1 == n { fetch(mut c,mut steps[i]) } else { stow(mut c,mut steps[i]) }
+        if !steps[i].stowed.is_empty() { stowed += 1 }
+    }
+    stowed
+}
+
+// Keeps only what a step still refers to.
+fn sweep_attic(mut c:Attic,mut past:Vec<Step>,mut future:Vec<Step>) {
+    let old = std.mem.take(mut c)
+    let boards:Map<u64,u64> = Map.new()
+    let layers:Map<u64,u64> = Map.new()
+    keep_steps(mut c,mut old,mut past,mut boards,mut layers)
+    keep_steps(mut c,mut old,mut future,mut boards,mut layers)
+}
+
+fn keep_steps(mut c:Attic,mut old:Attic,mut steps:Vec<Step>,mut boards:Map<u64,u64>,mut layers:Map<u64,u64>) {
+    for i in 0..steps.len() {
+        for j in 0..steps[i].stowed.len() {
+            let f = steps[i].stowed[j].board
+            let to = keep_board(mut c,mut old,f,mut boards,mut layers)
+            steps[i].stowed[j].board = to
+            c.last.insert(steps[i].stowed[j].id,to)
+        }
+    }
+}
+
+fn keep_board(mut c:Attic,mut old:Attic,from:u64,mut boards:Map<u64,u64>,mut layers:Map<u64,u64>) -> u64 {
+    let known = boards.get(from) ?? c.boards.len()
+    if known < c.boards.len() { return known }
+    let ids:Vec<u64> = []
+    for i in old.boards[from].layers.clone() {
+        let to = layers.get(i) ?? c.layers.len()
+        // Each layer is taken once: from then on `layers` knows where it went.
+        if to == c.layers.len() { c.layers.push(std.mem.replace(mut old.layers[i],shape("",0,0,0,0,0))); layers.insert(i,to) }
+        ids.push(to)
+    }
+    let to = c.boards.len()
+    c.boards.push(StowedBoard { head:old.boards[from].head.clone(),layers:move ids })
+    boards.insert(from,to)
+    to
+}
+
+/// Called once after each message.
+pub fn tidy_history(mut s:State) {
+    let past = stow_steps(mut s.attic.it,mut s.past.it)
+    let future = stow_steps(mut s.attic.it,mut s.future.it)
+    let live = past+future
+    if s.attic.it.held == 0 { return }
+    if live == 0 { let _ = std.mem.take(mut s.attic.it) }
+    else if s.attic.it.held >= live+MOST_LEFT_BEHIND {
+        sweep_attic(mut s.attic.it,mut s.past.it,mut s.future.it)
+        s.attic.it.held = live
+    }
+}

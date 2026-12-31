@@ -1,0 +1,629 @@
+namespace app
+
+const BLUE:u32 = 0x0d99ff
+const INK:u32 = 0x1a1a1a
+const MUTED:u32 = 0x707070
+const LINES:u32 = 0xe4e4e1
+const SOFT:u32 = 0xf2f2f0
+const SELECTED:u32 = 0xe5f4ff
+const RIGHT:f32 = 240.0
+
+// The sizes of the interface. Some are estimates: they are named here once, so that a better number changes every place.
+const WHITE:u32 = 0xffffff
+// What cannot be chosen, and hints beside something else.
+const FAINT:u32 = 0xa0a0a0
+// The ground of a button that is not the main one, of the words of a person, and of a row under the pointer.
+const QUIET:u32 = 0xefefec
+const QUIET_NEAR:u32 = 0xe5e5e1
+const QUIET_DOWN:u32 = 0xdadad5
+const MAIN_NEAR:u32 = 0x3a3a3a
+const MAIN_DOWN:u32 = 0x505050
+const WRONG:u32 = 0xc0260a
+// An icon that is pressed, and how round it and the buttons are.
+const ICON:f32 = 32.0
+const ROUND:f32 = 8.0
+const MENU_ROUND:f32 = 12.0
+const MENU_PAD:f32 = 6.0
+const MENU_ROW:f32 = 32.0
+const MENU_LINE:f32 = 9.0
+// A row with a second line that explains it.
+const MENU_TALL:f32 = 46.0
+const MENU_TEXT:f32 = 12.0
+
+/// What the workbench itself remembers until it closes: menus, what is being typed, the tree.
+@derive(std.Default)
+pub struct Shell {
+    // The box for words that has the keyboard, its first shown line, and whether all of it is selected.
+    pub boxed:str
+    pub line:u64
+    pub whole:bool
+    // The run whose suggestion was taken or not wanted.
+    pub passed:str
+    // Any other field has the keyboard.
+    pub writing:bool
+    // The part of the conversation whose buttons have the keyboard.
+    pub near:str
+    // The open menu, and where it points in the window.
+    pub menu:str
+    pub mx:f32
+    pub my:f32
+    // A value being typed. It counts once Enter is pressed or something else is done.
+    pub key:str
+    pub text:str
+    pub rename:Branch
+    pub layers:bool
+    pub folded:bool
+    pub bare:bool
+    // A board was picked itself, not something on it.
+    pub board:bool
+    // Two or more boards picked together, the open one among them.
+    pub pages:Vec<u64>
+    pub started:bool
+    // The request on its way is what left the start page.
+    pub leaving:bool
+    // The property panel, which only opens when asked for.
+    pub props:bool
+    // The pane that was opened last: "layers", "log" or "props".
+    pub top:str
+    // Words for the assistant, typed beside the selection.
+    pub quick:str
+    // What could be done next with pages just taken. Each goes once it was used.
+    pub next:Vec<str>
+    pub open:Vec<Branch>
+    pub at:f64
+    // The tree goes to the selection, unless the person scrolled or picked there.
+    pub follow:bool
+    pub seen:str
+    pub query:str
+    // In the card of models: "level" for the levels alone, the row the keys are on, how far the list is, what is typed to find one.
+    pub sub:str
+    pub row:u64
+    pub list:f64
+    pub seek:str
+    // The assistant whose models are shown, and whether the keys are among them.
+    pub who:str
+    pub right:bool
+    // Which assistant the pointer rests on, counted from 1, where it was, and the number of that rest.
+    pub aim:u64
+    pub rest_x:f32
+    pub rests:u64
+    pub hi:u64
+    pub clip:Vec<Layer>
+    pub round:bool
+    pub notes:u64
+    pub noted:str
+    // What was selected before undo and redo.
+    pub kept:Vec<u64>
+    // What a typed value led to, shown once the action after it is done.
+    pub said:str
+    pub from:f32
+    // The view moves just now, and how often it did.
+    pub moving:bool
+    pub moves:u64
+    // The zoom whose letters the view shows while it moves, 0 for its own.
+    pub letters:i32
+    pub review:Review
+    // The row of the list that a slash opens, and whether it was closed.
+    pub slash:u64
+    pub slash_shut:bool
+    pub rivals:Rivals
+}
+
+pub enum Act {
+    Menu(str,f32,f32), CloseMenu, Context(f32,f32,f32,f32)
+    Type(str,str), Enter(str), Step(str,str,i32), Cancel
+    Toggle(u64,u64), FoldAll, Pick(u64,u64,bool), PickTo(u64,u64), Rename(u64,u64), RenamePick, Flip(u64,u64,str), ScrollTree(f64)
+    Ink(str,u64), Put(str,i32), Icon(str), Redraw, Group, DropFlow, Restack(bool), Copy, Cut, Paste, Deselect
+    Layers(bool), Folded(bool), Bare, Drag(ui.DragEvent), DragPane(str,f32,ui.DragEvent)
+    Query(str), Choose(i32,u64)
+    Compose(str,u64,str,f32), Break(str,u64,f32), Join(str,u64,f32), Line(str,u64), Example(str,str)
+    Start(bool), Open(f32,f32), Fresh, Look(u64,f32,f32), Send(f32,f32), Ways(u64)
+    Ask(str), Over(str), Stop(str), StopTalk, Fold(str)
+    CloseBatch(str), Others, Keep(str), Retry(str,str), Row(u64,f64)
+    Hover(u64), Who(str,bool), Point(u64,f32), Rest(u64), LookAgain, LeavePicker, ScrollPicker(f64), Model(str,str), Level(str), Versus(bool)
+    Seek(str), Talk(str), DropTalk(str), Visit(str,f32,f32), NameTalk(str), Aside(u64)
+    Before(bool), Sides(u64,bool), Checks(bool), Another, StopAsked(u64), CloseAsked(u64,bool), Props(bool), Quick(str)
+    QuickSend, Next(str), HideNote(u64), Wires, Walk(str)
+    Still(u64), Judge(str), Peek(ui.InputEvent), PeekTo(str,f32,f32), Style(str), Picture(str), LookRow(u64)
+    Slash(str,str), SlashRow(u64), SlashShut, Rivals(str), RivalPage(u64), Blind(bool)
+    Compare(str), Levels(str), Recall(str)
+    Shelf(bool), NewTalk, StepTalk(bool), Near(str), CopyWords(str), DrawAgain(str), ShowTaken(str,f32,f32), RetryBatch(str), Unqueue(u64), Detail
+    InstallGuide(str), Setup(str), ToCode
+    KeyForm(str), KeyShop(str), KeyText(ui.FieldChange), KeySave, KeyPage, KeyChange(bool), KeyDrop(u64)
+    InBox(str,u64), Writing(bool), LeaveBox, WholeBox(str,str), LineScroll(u64,bool)
+}
+
+// ---- parts ----
+
+fn tint(c:u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(c,1.0)) }
+
+fn words(mut v:ui.View<Msg>,key:str,t:str,size:f32,face:u8,c:u32) {
+    let st = v.style(ui.Style { color:tint(c),font:ui.Font.sized(size,face) })
+    v.text_box(key,t,.Fixed(fast.width(t,size)+6.0),.Hug,st)
+}
+
+/// As wide as the words really are, for what has to end exactly at an edge.
+fn words_hug(mut v:ui.View<Msg>,key:str,t:str,size:f32,face:u8,c:u32) {
+    let st = v.style(ui.Style { color:tint(c),font:ui.Font.sized(size,face) })
+    v.text_box(key,t,.Hug,.Hug,st)
+}
+
+fn words_fill(mut v:ui.View<Msg>,key:str,t:str,size:f32,face:u8,c:u32) {
+    let st = v.style(ui.Style { color:tint(c),font:ui.Font.sized(size,face) })
+    v.text_box(key,t,.Fill,.Hug,st)
+}
+
+fn icon_button(mut v:ui.View<Msg>,key:str,name:str,tip:str,box:f32,size:f32,on:bool,move m:Msg) { icon_at(mut v,key,name,tip,box,size,on,.Below,move m) }
+
+fn icon_at(mut v:ui.View<Msg>,key:str,name:str,tip:str,box:f32,size:f32,on:bool,side:Side,move m:Msg) {
+    let st = v.style(ui.Style { radius:ROUND,bg:if on { tint(SELECTED) } else { .None },hover_bg:tint(if on { 0xd6ecfd } else { QUIET }),pressed_bg:tint(if on { 0xc4e3fb } else { QUIET_DOWN }) })
+    v.stack(key,ui.Box { w:.Fixed(box),h:.Fixed(box),style:st }) { mut v =>
+        v.on_click(move m)
+        v.row("middle",ui.Box { w:.Fixed(box),h:.Fixed(box),align:.Center,justify:.Center }) { mut v => icon(mut v,"icon",name,size,if on { 0x007be5 } else { INK }) }
+        // The button has the name and the click. Another part here would take a screen reader's press and do nothing.
+        v.decorative()
+        hint(mut v,tip,box,box,side)
+    }
+    v.describe_label(tip)
+}
+
+fn small_icon(mut v:ui.View<Msg>,key:str,name:str,tip:str,move m:Msg) { icon_button(mut v,key,name,tip,ICON,20.0,false,move m) }
+
+/// The same at the right edge of the window, where a label has room only to the left.
+fn edge_icon(mut v:ui.View<Msg>,key:str,name:str,tip:str,move m:Msg) { icon_at(mut v,key,name,tip,ICON,20.0,false,.Left,move m) }
+
+fn rule(mut v:ui.View<Msg>,key:str) {
+    let st = fill(mut v,LINES)
+    v.rect(key,ui.Box { h:.Fixed(1.0),style:st })
+}
+
+fn draft_or(s:State,key:str,value:str) -> str { if s.shell.it.key == key { s.shell.it.text.clone() } else { value.clone() } }
+
+/// Stands after every field but those of the message box: while it has the keyboard, the canvas has no keys.
+fn has_keys(mut v:ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.focus_change()) { move e => .Send(Msg.Ui(.Writing(e.kind is .Focus))) }
+}
+
+fn writes(mut s:State,on:bool) {
+    s.shell.it.writing = on
+    if on { s.shell.it.boxed = ""; s.shell.it.whole = false }
+}
+
+/// A person writes words or a value somewhere, so no key may change the design.
+fn at_words(s:State) -> bool { in_box(s) || s.shell.it.writing }
+
+// What only a field says. After anything else the canvas has its keys again, also when the field went away unheard.
+fn of_field(m:Msg) -> bool {
+    m is .Write(_) || m is .Ui(.Type(_,_)) || m is .Ui(.Step(_,_,_)) || m is .Ui(.Quick(_)) || m is .Ui(.QuickSend) || m is .Ui(.Query(_)) || m is .Ui(.Choose(_,_)) || m is .Ui(.Seek(_)) || m is .Ui(.Row(_,_)) || m is .Ui(.Hover(_)) || m is .Ui(.Who(_,_)) || m is .Ui(.Point(_,_)) || m is .Ui(.Rest(_)) || m is .Ui(.ScrollPicker(_)) || key_msg(m)
+        || m is .Log(.Name(_)) || m is .Log(.Keep) || m is .Log(.Remark(_)) || m is .Log(.Post) || m is .Log(.Answer(_)) || m is .Log(.Reply) || m is .Log(.Code(_)) || m is .Log(.Join)
+}
+
+/// A box to type a value in, with a letter or an icon in front. Enter, the arrows and leaving it all count.
+fn value_box(mut v:ui.View<Msg>,s:State,key:str,mark:str,tip:str,value:str) {
+    let on = s.shell.it.key == key
+    let box = v.style(ui.Style { radius:5.0,bg:tint(SOFT),border_w:1.0,border:tint(if on { BLUE } else { SOFT }),hover_border:tint(if on { BLUE } else { LINES }) })
+    v.row(key,ui.Box { h:.Fixed(HIT),align:.Center,style:box }) { mut v =>
+        if !mark.is_empty() {
+            v.row("mark",ui.Box { w:.Fixed(22.0),h:.Fill,align:.Center,justify:.Center }) { mut v =>
+                if mark.len() > 1 { icon(mut v,"icon",mark,18.0,MUTED) } else { words(mut v,"letter",mark,11.0,ui.FACE_REGULAR,MUTED) }
+            }
+        }
+        let st = v.style(ui.Style { bg:tint(SOFT),hover_bg:tint(SOFT),pressed_bg:tint(SOFT),radius:4.0,font:ui.Font.sized(11.0,ui.FACE_REGULAR),color:tint(INK),caret_ink:tint(BLUE),pad:ui.Insets.xy(if mark.is_empty() { 7.0 } else { 1.0 },5.0) })
+        v.field("input",tip,draft_or(s,key,value),ui.FieldSpec { h:.Fixed(HIT-2.0),style:st }) { move t => Msg.Ui(.Type(key.clone(),move t)) }
+        has_keys(mut v)
+        v.on_key(.Enter,ui.Mods {},Msg.Ui(.Enter(key.clone())))
+        v.on_key(.Escape,ui.Mods {},Msg.Ui(.Cancel))
+        if !mark.is_empty() {
+            v.on_key(.Up,ui.Mods {},Msg.Ui(.Step(key.clone(),value.clone(),1)))
+            v.on_key(.Down,ui.Mods {},Msg.Ui(.Step(key.clone(),value.clone(),-1)))
+            v.on_key(.Up,ui.Mods { shift:true },Msg.Ui(.Step(key.clone(),value.clone(),10)))
+            v.on_key(.Down,ui.Mods { shift:true },Msg.Ui(.Step(key.clone(),value.clone(),-10)))
+        }
+    }
+}
+
+// ---- what the workbench does ----
+
+fn page_id() -> ui.Id { ui.key("studio").child("desk").child("stage").child("glass") }
+
+fn layers_id() -> ui.Id { ui.key("studio").child("desk").child("stage").child("right-place").child("panes").child("layers") }
+
+fn quick_id() -> ui.Id { ui.key("studio").child("desk").child("stage").child("quick").child("bar").child("say") }
+
+fn panel_id() -> ui.Id { ui.key("studio").child("desk").child("stage").child("right").child("body") }
+
+/// Nothing was made yet, so the canvas can ask what to make.
+pub fn untouched(s:State) -> bool {
+    s.others.is_empty() && s.doc.layers.is_empty() && s.doc.name.is_empty() && s.notes.is_empty()
+}
+
+fn asking(s:State) -> bool { untouched(s) && !s.shell.it.started && !s.link.it.busy && s.link.it.cards.is_empty() && waiting_ways(s) == 0 && !any_run(s) && !talked(s) }
+
+// A conversation the person can go back to has something in it, such as a request that broke off.
+fn talked(s:State) -> bool { !s.talk.is_empty() && !s.link.it.log.is_empty() }
+
+fn open_sample(mut s:State) {
+    let pages = screens("夜跑报名",false,0,1)
+    if pages.len() != 3 { return }
+    s.doc = pages[0].clone()
+    s.others = [Frame { id:2,x:470,y:0,board:pages[1].clone() },Frame { id:3,x:940,y:0,board:pages[2].clone() }]
+    s.active = 1
+    s.start_id = 1
+    s.next_id = std.num.max(4u64,s.next_id)
+    s.bx = 0
+    s.by = 0
+    fit_row(mut s,0,0,1330,844,false)
+    identify(mut s.doc)
+    for i in 0..s.others.len() { identify(mut s.others[i].board) }
+    choose(mut s,256)
+}
+
+fn empty_board() -> Board { Board { paper:8,layers:[],w:390,h:844 } }
+
+fn set_empty(mut s:State) {
+    s.doc = empty_board()
+    s.others.clear()
+    s.notes.clear()
+    s.comments.clear()
+    s.active = 1
+    s.start_id = 1
+    s.next_id = 2
+    s.bx = 0
+    s.by = 0
+    s.cx = 195.0
+    s.cy = 422.0
+    s.zoom = 70
+    s.tab.it = ""
+    s.shell.it.started = false
+    s.shell.it.next.clear()
+    choose(mut s,256)
+}
+
+fn fresh_project(mut s:State) {
+    if untouched(s) { s.shell.it.started = false; return }
+    let old = checkpoint(s)
+    old.action = "load"
+    old.named = true
+    old.title = s.title.clone()
+    let next = s.next_id
+    s.exported_scope.it = ""
+    s.pending_edits.it.clear()
+    s.changes.it.clear()
+    s.jobs.it.clear()
+    set_empty(mut s)
+    // Ids are never used twice, or undo would mix two boards up.
+    s.active = next
+    s.start_id = next
+    s.next_id = next+1
+    s.project = "local"
+    s.title = ""
+    s.style = ""
+    record(mut s,move old)
+}
+
+fn commit_text(mut s:State) {
+    if s.shell.it.key.is_empty() { return }
+    let key = std.mem.take(mut s.shell.it.key)
+    if key.starts_with("talk/") { let t = std.mem.take(mut s.shell.it.text); name_talk(mut s,key[5..key.len()].clone(),t); return }
+    let t = std.mem.take(mut s.shell.it.text)
+    let at = s.shell.it.rename
+    match key {
+        "title" => retitle(mut s,t)
+        "board-name" => name_board(mut s,t)
+        "content" => set_words(mut s,s.pick,t)
+        "rename" => {
+            if at.id == 0 { if at.frame == s.active { name_board(mut s,t) } }
+            else if at.frame == s.active { let i = layer_at(s.doc,at.id); set_words(mut s,i,t.trim()) }
+        }
+        "board-x" => { let x = calc(t,s.bx) ?? return; let y = s.by; move_board(mut s,x,y) }
+        "board-y" => { let y = calc(t,s.by) ?? return; let x = s.bx; move_board(mut s,x,y) }
+        "board-w" => { let w = calc(t,s.doc.w) ?? return; let h = s.doc.h; if w != s.doc.w { set_size(mut s,w,h) } }
+        "board-h" => { let h = calc(t,s.doc.h) ?? return; let w = s.doc.w; if h != s.doc.h { set_size(mut s,w,h) } }
+        "note-text" => if s.sticky.it != 0 && s.notes[s.sticky.it-1].text != t { edit_note(mut s,Msg.WriteNote(t.clone())) }
+        _ => set_value(mut s,key,t)
+    }
+}
+
+// Things that happen by themselves leave what is being typed and an open menu alone.
+fn by_itself(m:Msg) -> bool {
+    m is .Device(_) || m is .BridgeTick(_) || m is .ScrollChat(_,_) || m is .ScrollBoards(_) || m is .Ui(.Near(_)) || m is .Space(_) || m is .Ui(.HideNote(_)) || m is .Ui(.Still(_)) || m is .Ui(.ScrollTree(_)) || m is .Ui(.Over(_)) || m is .Tour(.Calm(_))
+}
+
+// What is said by the box for words. Anything else means that the person went on to something else.
+fn of_box(m:Msg) -> bool {
+    m is .Say(_) || m is .SendChat || m is .Ui(.Compose(_,_,_,_)) || m is .Ui(.Break(_,_,_)) || m is .Ui(.Join(_,_,_)) || m is .Ui(.Line(_,_)) || m is .Ui(.InBox(_,_)) || m is .Ui(.WholeBox(_,_)) || m is .Ui(.LineScroll(_,_)) || m is .Ui(.Recall(_)) || m is .Ui(.Slash(_,_)) || m is .Ui(.SlashRow(_)) || m is .Ui(.SlashShut) || m is .Ui(.Send(_,_)) || m is .Ui(.StopTalk) || m is .Ui(.Menu(_,_,_)) || m is .Ui(.CloseMenu) || m is .Ui(.StepTalk(_)) || m is .Ui(.Detail) || m is .Ui(.InstallGuide(_)) || m is .Ui(.Setup(_)) || m is .Ui(.KeyForm(_)) || key_msg(m)
+}
+
+/// Before anything else happens: a value typed is kept, and a menu closes. Answers whether that was all.
+pub fn shell_before(mut s:State,msg:Msg) -> bool {
+    if msg is .Ui(.HideNote(n)) {
+        if n == s.shell.it.notes { s.note.it = ""; s.shell.it.noted = "" }
+        return true
+    }
+    if by_itself(msg) { return false }
+    if !of_box(msg) { s.shell.it.boxed = ""; s.shell.it.whole = false }
+    if !of_field(msg) { s.shell.it.writing = false }
+    if !still_writes(msg) { end_text(mut s) }
+    s.shell.it.kept = if msg is .Undo || msg is .Redo { picked_ids(s) } else { [] }
+    let typing = msg is .Ui(.Cancel) || (msg is .Ui(.Type(k,_)) && k == s.shell.it.key) || (msg is .Ui(.Step(k,_,_)) && k == s.shell.it.key)
+    if !typing && s.gesture.it.is_empty() && s.draft.it.is_empty() && !s.busy.it && !s.shell.it.key.is_empty() {
+        let note = std.mem.take(mut s.note.it)
+        commit_text(mut s)
+        s.shell.it.said = std.mem.take(mut s.note.it)
+        s.note.it = move note
+    }
+    let menu = msg is .Ui(.Query(_)) || msg is .Ui(.Choose(_,_)) || msg is .Ui(.Who(_,_)) || msg is .Ui(.Point(_,_)) || msg is .Ui(.Rest(_)) || msg is .Ui(.LookAgain) || (msg is .Ui(.CopyWords(_)) && picker_open(s)) || ((msg is .Ui(.InstallGuide(_)) || msg is .Ui(.Setup(_))) && picker_open(s)) || msg is .Ui(.Row(_,_)) || msg is .Ui(.Hover(_)) || msg is .Ui(.LeavePicker) || msg is .Ui(.Style(_)) || msg is .Ui(.LookRow(_)) || msg is .Ui(.ScrollPicker(_)) || msg is .Ui(.Level(_)) || msg is .Ui(.Seek(_)) || msg is .Ui(.Model(_,_)) || msg is .Ui(.Versus(_)) || msg is .Ui(.Checks(_)) || msg is .Ui(.Blind(_)) || msg is .Ui(.DropTalk(_)) || msg is .Ui(.NameTalk(_)) || (s.shell.it.menu == "talks" && (msg is .Ui(.Type(_,_)) || msg is .Ui(.Enter(_)) || msg is .Ui(.Cancel))) || msg is .Paint(_) || msg is .Paper(_) || msg is .Ui(.Ink(_,_)) || msg is .Ui(.Menu(_,_,_)) || key_msg(msg)
+    if !menu { s.shell.it.menu = "" }
+    false
+}
+
+/// A number for what a message did to the selection, kept because the message itself is used up.
+pub fn shell_kind(msg:Msg) -> u64 {
+    if msg is .Pointer(ev,_,_,_) && ev.kind is .Start { return 1 }
+    if msg is .Canvas(e,_) && e.kind is .Down { .. } { return 1 }
+    if msg is .Focus(_) || msg is .Blank(_,_) || msg is .NewBoard(_) { return 2 }
+    if msg is .Ui(.Pick(_,id,_)) { return if id == 0 { 2 } else { 3 } }
+    if msg is .Ui(.PickTo(_,_)) || msg is .Ui(.ScrollTree(_)) { return 3 }
+    if msg is .Leaf(_) { return 4 }
+    if msg is .TakeItem(_) || msg is .Undo || msg is .Redo || msg is .Adopt(_) || msg is .Sample(_) { return 5 }
+    0
+}
+
+pub fn shell_after(mut s:State,kind:u64,mut fx:fast.Fx<Msg>) {
+    let together = !s.gesture.it.is_empty() && (s.gesture.it[0].kind == "pages" || (s.gesture.it[0].kind == "box" && !s.gesture.it[0].base_pages.is_empty()))
+    if count(s) > 0 || kind == 2 || kind == 3 || kind == 5 || (kind == 1 && !together) { s.shell.it.pages.clear() }
+    if kind == 1 { s.shell.it.board = !s.gesture.it.is_empty() && (s.gesture.it[0].kind == "frame" || s.gesture.it[0].kind == "pages" || !s.shell.it.pages.is_empty()) }
+    else if kind == 2 { s.shell.it.board = true }
+    else if kind == 5 {
+        s.shell.it.board = false
+        let ids = std.mem.take(mut s.shell.it.kept)
+        if !ids.is_empty() && count(s) == 0 && s.sticky.it == 0 { pick_ids(mut s,ids) }
+    }
+    if kind == 4 && typing_layer(s) == 256 && s.pick < s.doc.layers.len() && (s.doc.layers[s.pick].kind == "text" || s.doc.layers[s.pick].kind == "button") {
+        fx.ui.focus(panel_id().child("words").child("content").child("input"))
+    }
+    send_names(mut s,mut fx)
+    let now = "${s.active}/${s.pick}/${s.mask.it}"
+    if now != s.shell.it.seen {
+        s.shell.it.seen = now
+        s.shell.it.follow = kind != 3
+        if count(s) > 0 { s.shell.it.board = false; reveal(mut s) }
+    }
+    let said = std.mem.take(mut s.shell.it.said)
+    if s.note.it.is_empty() { s.note.it = move said }
+    if s.note.it.is_empty() { s.shell.it.noted = ""; return }
+    if s.note.it == s.shell.it.noted { return }
+    s.shell.it.noted = s.note.it.clone()
+    s.shell.it.notes += 1
+    fx.ui.after(std.time.millis(4000),Msg.Ui(.HideNote(s.shell.it.notes)))
+}
+
+fn side_width(s:State) -> f32 { std.num.clamp(s.side,300.0,460.0) }
+
+// Right press on the canvas: what lies there is selected first, then the menu is about it.
+fn context(mut s:State,x:f32,y:f32,wx:f32,wy:f32) {
+    s.shell.it.menu = "context"
+    s.shell.it.hi = 9999
+    s.shell.it.pages.clear()
+    s.shell.it.mx = x
+    s.shell.it.my = y
+    let id = s.active
+    let inside = wx >= s.bx.to_f32() && wx < (s.bx+s.doc.w).to_f32() && wy >= s.by.to_f32() && wy < (s.by+s.doc.h).to_f32()
+    if !inside { for f in s.others { if wx >= f.x.to_f32() && wx < (f.x+f.board.w).to_f32() && wy >= f.y.to_f32() && wy < (f.y+f.board.h).to_f32() { id = f.id; inside = true } } }
+    if !inside { choose(mut s,256); s.shell.it.board = false; return }
+    activate(mut s,id)
+    let i = hit(s.doc,wx-s.bx.to_f32(),wy-s.by.to_f32())
+    if i == 256 { choose(mut s,256); s.shell.it.board = true; return }
+    let layer = pick_target(s,i)
+    if !selected(s,layer) { choose(mut s,layer) }
+}
+
+pub fn ui_action(mut s:State,a:Act,mut fx:fast.Fx<Msg>) {
+    match a {
+        .Menu(name,x,y) => {
+            if s.shell.it.menu == name { s.shell.it.menu = ""; return }
+            if name.starts_with("picture-") && s.link.it.sees == 0 { s.shell.it.menu = ""; s.note.it = BLIND; return }
+            s.shell.it.menu = name.clone()
+            s.shell.it.mx = x
+            s.shell.it.my = y
+            // No row is chosen until an arrow key does.
+            s.shell.it.hi = 9999
+            if picker_open(s) { open_picker(mut s,mut fx) }
+            if looks_open(s) { open_looks(mut s,mut fx) }
+            if name == "talks" { ask_time(mut s,mut fx) }
+            if name == "ask" { s.shell.it.query = ""; s.shell.it.hi = 0; fx.ui.focus(ui.key("studio").child("ask").child("box").child("query")) }
+            if name == "icons" { s.shell.it.query = ""; fx.ui.focus(ui.key("studio").child("menu").child("icons").child("query")) }
+        }
+        .CloseMenu => if in_box(s) { let place = s.shell.it.boxed.clone(); let i = last_line(s,place); to_line(mut s,place,i,mut fx) }
+        .Context(x,y,wx,wy) => context(mut s,x,y,wx,wy)
+        .Type(k,t) => { writes(mut s,true); s.shell.it.key = k.clone(); s.shell.it.text = t.clone() }
+        .Enter(_) => fx.ui.focus(page_id())
+        .Cancel => { s.shell.it.key = ""; s.shell.it.text = ""; fx.ui.focus(page_id()) }
+        .Step(k,shown,by) => {
+            let t = if s.shell.it.key == k && !s.shell.it.text.trim().is_empty() { s.shell.it.text.clone() } else { shown.clone() }
+            s.shell.it.key = k.clone()
+            s.shell.it.text = if by > 0 { "($t)+$by" } else { "($t)-${0-by}" }
+            commit_text(mut s)
+        }
+        .Toggle(f,id) => set_open(mut s,f,id,!is_open(s,f,id))
+        .FoldAll => s.shell.it.open.clear()
+        .Pick(f,id,add) => pick_row(mut s,f,id,add)
+        .PickTo(f,id) => pick_range(mut s,f,id)
+        .Rename(f,id) => {
+            pick_row(mut s,f,id,false)
+            if s.active != f { return }
+            s.shell.it.layers = true
+            s.shell.it.top = "layers"
+            s.shell.it.bare = false
+            s.shell.it.follow = true
+            s.shell.it.rename = Branch { frame:f,id }
+            s.shell.it.key = "rename"
+            let i = layer_at(s.doc,id)
+            s.shell.it.text = if id == 0 { frame_name(s.doc,s.active) } else if i < 256 { s.doc.layers[i].text.clone() } else { "" }
+            fx.ui.focus(layers_id().child("tree").child("rename"))
+        }
+        .RenamePick => {
+            let id = if s.pick < s.doc.layers.len() { s.doc.layers[s.pick].id } else { 0 }
+            let f = s.active
+            ui_action(mut s,Act.Rename(f,id),mut fx)
+        }
+        .Flip(f,id,key) => {
+            activate(mut s,f)
+            if s.active == f { let i = layer_at(s.doc,id); flip(mut s,i,key) }
+        }
+        .ScrollTree(y) => { s.shell.it.at = y; s.shell.it.follow = false }
+        .Ink(k,c) => set_ink(mut s,k,c)
+        .Put(k,n) => set_value(mut s,k,"$n")
+        .Icon(name) => set_icon(mut s,name)
+        .Redraw => redraw(mut s)
+        .Group => group_layers(mut s)
+        .DropFlow => drop_flow(mut s)
+        .Restack(front) => restack(mut s,front)
+        .Copy => if copy_layers(mut s) { s.note.it = "已复制图层" }
+        .Cut => if copy_layers(mut s) { cut_layers(mut s) }
+        .Paste => paste_layers(mut s)
+        .Deselect => { choose(mut s,256); s.shell.it.board = false; s.shell.it.pages.clear(); s.shell.it.props = false }
+        .Layers(on) => { s.shell.it.layers = on; if on { s.shell.it.top = "layers"; s.shell.it.bare = false }; s.shell.it.follow = true }
+        .Folded(on) => s.shell.it.folded = on
+        .Bare => s.shell.it.bare = !s.shell.it.bare
+        .Drag(ev) => {
+            if ev.kind is .Start { s.shell.it.from = side_width(s) }
+            else if ev.kind is .Move || ev.kind is .End { s.side = std.num.clamp(s.shell.it.from+ev.x-ev.start_x,300.0,460.0); compose_log(mut s) }
+        }
+        .DragPane(edge,room,ev) => drag_pane(mut s,edge,room,ev)
+        .Query(t) => { s.shell.it.query = t.clone(); s.shell.it.hi = 0 }
+        .Choose(by,most) => if most > 0 {
+            let at = s.shell.it.hi
+            s.shell.it.hi = if at >= most { if by > 0 { 0 } else { most-1 } } else if by > 0 { (at+1)%most } else { (at+most-1)%most }
+        }
+        .Compose(place,i,t,w) => compose_type(mut s,place,i,t,w,mut fx)
+        .Break(place,i,w) => compose_break(mut s,place,i,w,mut fx)
+        .Join(place,i,w) => compose_join(mut s,place,i,w,mut fx)
+        .Line(place,i) => to_line(mut s,place,i,mut fx)
+        .Example(t,place) => put_words(mut s,t,place,mut fx)
+        .Open(w,h) => { s.link.it.room_w = w; s.link.it.room_h = h; ui_action(mut s,.Start(true),mut fx) }
+        .Start(sample) => {
+            s.shell.it.started = true
+            if sample {
+                let old = checkpoint(s)
+                old.action = "load"
+                old.named = true
+                old.title = s.title.clone()
+                if untouched(s) { open_sample(mut s); s.title = "城市夜跑报名"; record(mut s,move old) }
+            }
+        }
+        .Fresh => { fresh_project(mut s); open_talk(mut s,""); to_line(mut s,"start",0,mut fx) }
+        .Look(seq,w,h) => look_at(mut s,seq,w,h)
+        .Send(w,h) => {
+            if w > 0.0 { s.link.it.room_w = w; s.link.it.room_h = h }
+            send_chat(mut s,mut fx)
+        }
+        .Ways(n) => s.link.it.ways = n
+        .Ask(place) => ask_about(mut s,place,mut fx)
+        .Over(key) => s.link.it.over = key.clone()
+        .Stop(batch) => stop_batch(mut s,batch,mut fx)
+        .StopTalk => stop_talk(mut s,mut fx)
+        .Fold(run) => fold_run(mut s,run)
+        .Retry(run,key) => retry_page(mut s,run,key,mut fx)
+        .Row(i,to) => { s.shell.it.row = i; s.shell.it.list = to; s.shell.it.right = true }
+        .Hover(i) => hover_choice(mut s,i)
+        .Who(id,into) => go_side(mut s,id,into,mut fx)
+        .Point(i,x) => point_side(mut s,i,x,mut fx)
+        .Rest(n) => rest_side(mut s,n,mut fx)
+        .LookAgain => look_again(mut s,mut fx)
+        .LeavePicker => if looks_open(s) { close_looks(mut s,false,mut fx) } else { close_picker(mut s,false,mut fx) }
+        .Style(id) => choose_look(mut s,id,mut fx)
+        .Picture(how) => picture_step(mut s,how,mut fx)
+        .LookRow(i) => s.shell.it.row = i
+        .Slash(place,name) => slash_do(mut s,place,name,mut fx)
+        .SlashRow(i) => s.shell.it.slash = i
+        .Rivals(batch) => open_rivals(mut s,batch,mut fx)
+        .RivalPage(i) => s.shell.it.rivals.page = i
+        .Blind(on) => turn_blind(mut s,on)
+        .Shelf(on) => { s.shelf = if on { 1 } else { 2 }; if on { ask_time(mut s,mut fx) } }
+        .NewTalk => new_talk(mut s,mut fx)
+        .StepTalk(back) => step_talk(mut s,back)
+        .Near(key) => s.shell.it.near = key.clone()
+        .CopyWords(t) => { fx.clip(t); s.note.it = "已复制" }
+        .DrawAgain(run) => draw_again(mut s,run,mut fx)
+        .ShowTaken(run,w,h) => show_taken(mut s,run,w,h)
+        .RetryBatch(batch) => retry_batch(mut s,batch,mut fx)
+        .Unqueue(i) => unqueue(mut s,i)
+        .Detail => s.detail = !s.detail
+        .InBox(place,i) => at_line(mut s,place,i)
+        .Writing(on) => writes(mut s,on)
+        .LeaveBox => { s.shell.it.whole = false; fx.ui.focus(ui.Id.none()) }
+        .WholeBox(place,what) => whole_box(mut s,place,what,mut fx)
+        .LineScroll(n,down) => scroll_lines(mut s,n,down)
+        .Compare(place) => turn_compare(mut s,place,mut fx)
+        .Levels(place) => open_levels(mut s,place,mut fx)
+        .Recall(place) => recall(mut s,place,mut fx)
+        .SlashShut => s.shell.it.slash_shut = true
+        .ScrollPicker(y) => s.shell.it.list = y
+        .Seek(t) => seek_model(mut s,t)
+        .Model(agent,model) => picked_model(mut s,agent,model,mut fx)
+        .Level(id) => { choose_level(mut s,id); close_picker(mut s,true,mut fx) }
+        .Versus(on) => turn_versus(mut s,on,mut fx)
+        .Talk(id) => open_talk(mut s,id)
+        .DropTalk(id) => drop_talk(mut s,id,mut fx)
+        .NameTalk(id) => {
+            for t in s.link.it.talks { if t.id == id { s.shell.it.key = "talk/$id"; s.shell.it.text = t.title.clone() } }
+            fx.ui.focus((if s.shell.it.menu == "talks" { talks_id() } else { shelf_id() }).child("name").child("input"))
+        }
+        .Visit(id,w,h) => visit_actor(mut s,id,w,h)
+        .Keep(run) => keep_left(mut s,run)
+        .CloseBatch(batch) => close_batch(mut s,batch)
+        .Others => s.link.it.others = !s.link.it.others
+        .Props(on) => { s.shell.it.props = on; if on { s.shell.it.top = "props"; s.shell.it.bare = false }; if on && s.tab.it != "prototype" { s.tab.it = "" } }
+        .Before(on) => s.link.it.before = on
+        .Sides(seq,old) => turn_side(mut s,seq,old)
+        .Checks(on) => s.checks = on
+        .Another => another(mut s,mut fx)
+        .StopAsked(i) => stop_asked(mut s,i,mut fx)
+        .CloseAsked(i,again) => close_asked(mut s,i,again,mut fx)
+        .Quick(t) => s.shell.it.quick = t.clone()
+        .QuickSend => quick_send(mut s,mut fx)
+        .InstallGuide(id) => install_guide(mut s,id,mut fx)
+        .Setup(act) => ask_setup(mut s,act,mut fx)
+        .ToCode => to_code(mut s,mut fx)
+        .KeyForm(place) => open_key(mut s,place,mut fx)
+        .KeyShop(id) => choose_shop(mut s,id,mut fx)
+        .KeyText(c) => type_key(mut s,c)
+        .KeySave => save_key(mut s,mut fx)
+        .KeyPage => key_page(mut s,mut fx)
+        .KeyChange(on) => change_key(mut s,on,mut fx)
+        .KeyDrop(step) => drop_key(mut s,step,mut fx)
+        .Next(what) => next_step(mut s,what,mut fx)
+        .Aside(seq) => { let i = card_index(s,seq); if i < s.link.it.cards.len() { put_aside(mut s,i,true) } }
+        .HideNote(_) => {}
+        .Walk(way) => walk(mut s,way,mut fx)
+        .Judge(what) => judge(mut s,what,mut fx)
+        .Peek(e) => peek(mut s,e)
+        .PeekTo(how,w,h) => peek_to(mut s,how,w,h)
+        .Still(n) => view_rests(mut s,n,mut fx)
+        .Wires => s.tab.it = if s.tab.it == "prototype" { "" } else { "prototype" }
+    }
+}
+
+fn cut_layers(mut s:State) {
+    let old = s.doc.clone()
+    if !batch(mut s,Msg.Delete) { return }
+    identify(mut s.doc)
+    remember(mut s,move old)
+}
+
+fn floating(mut v:ui.View<Msg>,radius:f32) -> ui.StyleId {
+    v.style(card_look(radius))
+}
+
+/// `look`: 0 plain, 1 the main thing to do here. Neither has an edge.
+/// `look`: 0 quiet, 1 the main one, 2 plain words that only the pointer gives a ground.
+fn push_button(mut v:ui.View<Msg>,key:str,t:str,look:u64,w:f32,move m:Msg) {
+    let main = look == 1
+    let st = v.style(ui.Style { radius:ROUND,bg:tint(if main { INK } else if look == 2 { SOFT } else { QUIET }),hover_bg:tint(if main { MAIN_NEAR } else { QUIET_NEAR }),pressed_bg:tint(if main { MAIN_DOWN } else { QUIET_DOWN }),
+        color:tint(if main { WHITE } else if look == 2 { MUTED } else { INK }),font:ui.Font.aligned(if look == 2 { 13.0 } else { 11.0 },ui.FACE_MEDIUM,.Center) })
+    v.button_box(key,t,.Fixed(w),.Fixed(HIT),st,move m)
+}
+
+/// A row of any menu: quiet under the pointer or the keys.
+fn row_look(lit:bool,can:bool) -> ui.Style { ui.Style { radius:ROUND,bg:if lit && can { tint(QUIET) } else { .None },hover_bg:if can { tint(QUIET) } else { .None },pressed_bg:if can { tint(QUIET_NEAR) } else { .None } } }

@@ -1,0 +1,33 @@
+namespace app.tests
+
+test "small text is laid out large enough to be drawn as it is, with room to spare, and keeps its edge" {
+    let l = app.shape("text",0,0,120,14,2)
+    let z:f32 = 0.27
+    let w = 120.0*z
+    let (x,room) = app.type_room(l,z)
+    assert x == 0.0 && room >= w*1.1
+    l.align = "right"
+    let (r,wide) = app.type_room(l,z)
+    assert (r+wide-w).abs() < 0.01 && wide == room
+    l.align = "center"
+    let (c,mid) = app.type_room(l,z)
+    assert (c+mid*0.5-w*0.5).abs() < 0.01 && mid == room
+    // No letter is asked for in a size the window would enlarge.
+    for h in [3.0f32,3.8,5.9,7.0,8.0,20.0] { let k = app.type_shrink(h); assert h/k >= 5.99 && k <= 1.0 && (h >= 6.0) == (k == 1.0) }
+    // At its real size a text that is too long is still cut where its box ends.
+    let (a,b) = app.type_room(l,1.0)
+    assert a == 0.0 && b == 120.0
+}
+
+test "a board seen from afar paints its small words shrunk, around the same middle" {
+    let t = app.shape("text",100,50,120,14,2)
+    t.text = "周四"
+    let b = app.shape("button",100,100,160,44,2)
+    b.text = "下单"
+    let v = painted(app.Board { paper:1,layers:[t.clone(),b.clone()] },0.25)
+    assert v.decl.paint_texts.len() == 2
+    for p in v.decl.paint_texts { assert p.scale < 1.0 }
+    let p = v.decl.paint_texts[0]
+    // Shrunk about its middle, its left edge is the layer's.
+    assert (p.x+p.w*0.5-p.w*p.scale*0.5-25.0).abs() < 0.01
+}

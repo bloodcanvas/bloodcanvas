@@ -1,0 +1,138 @@
+namespace app.tests
+
+fn elbow() -> app.Layer {
+    let l = app.shape("line",20,30,100,60,11)
+    l.points = [0,0,50,0,50,60,100,60]
+    l.stroke = 2
+    l.stroke_ink = 11
+    l.head = "arrow"
+    l
+}
+
+fn holding(l:app.Layer) -> app.Board { app.Board { paper:8,w:400,h:300,layers:[l.clone()] } }
+
+test "a line needs whole pairs of points and known ends" {
+    assert app.valid(holding(elbow()))
+    for bad in 0..7 {
+        let l = elbow()
+        match bad {
+            0 => l.points = [0,0]
+            1 => l.points = [0,0,5]
+            2 => { for i in 0..32 { l.points.push(i.to_i32()) } ; for i in 0..32 { l.points.push(i.to_i32()) } }
+            3 => l.points[0] = 0-1
+            4 => l.points[2] = 5000
+            5 => l.tail = "<script>"
+            _ => l.kind = "rect"
+        }
+        assert !app.valid(holding(l))
+    }
+}
+
+test "older files open and a line survives saving" {
+    let old = std.json.decode<app.Board>("{\"paper\":8,\"layers\":[{\"kind\":\"rect\",\"x\":0,\"y\":0,\"w\":9,\"h\":9,\"ink\":1}]}")?
+    assert app.valid(old) && old.source.is_empty() && old.layers[0].points.is_empty()
+    let d = holding(elbow())
+    d.source = "flowchart TD\nA --> B"
+    let text = std.json.encode<app.Board>(d)
+    assert std.json.encode<app.Board>(std.json.decode<app.Board>(text)?) == text
+    d.source = "a".repeat(app.MAX_SOURCE+1)
+    assert !app.valid(d)
+}
+
+test "only the line itself takes a click, not the box around it" {
+    let d = holding(elbow())
+    d.layers.insert(0,app.shape("rect",0,0,400,300,1))?
+    assert app.hit(d,40.0,30.0) == 1 && app.hit(d,40.0,34.0) == 1 && app.hit(d,70.0,60.0) == 1
+    assert app.hit(d,40.0,70.0) == 0 && app.hit(d,100.0,50.0) == 0
+    // A flat line has a box one point high and still can be hit from both sides.
+    let flat = app.shape("line",20,200,100,1,0)
+    flat.points = [0,0,100,0]
+    flat.stroke = 1
+    d.layers.push(flat.clone())
+    assert app.hit(d,60.0,197.0) == 2 && app.hit(d,60.0,204.0) == 2 && app.hit(d,60.0,210.0) == 0
+}
+
+test "every end is drawn in the picture and the page" {
+    for end in ["","arrow","one","many","zero-one","zero-many","circle","cross"] {
+        let l = elbow()
+        l.head = end.clone()
+        l.dash = true
+        let d = holding(l)
+        assert app.valid(d)
+        let picture = app.svg(d)
+        assert picture.contains("<polyline") && picture.contains("stroke-dasharray") && picture.contains("#5b677e")
+        assert picture.contains("<path") == !end.is_empty()
+        assert !picture.contains("<rect x='20'")
+        let s = app.State.new()
+        s.doc = d.clone()
+        app.identify(mut s.doc)
+        let page = app.html(s)
+        assert page.contains("class=\"item line\"") && page.contains("<polyline") && !page.contains("height:60px;opacity:1;background")
+    }
+}
+
+test "a stretched line keeps its form" {
+    let l = elbow()
+    l.w = 200
+    let d = holding(l)
+    assert app.hit(d,119.0,60.0) == 0 && app.hit(d,70.0,60.0) == 256
+}
+
+test "lines draw on the board being edited and on distant ones" {
+    let d = holding(elbow())
+    d.layers.push(app.shape("rect",0,0,20,20,2))
+    for z in [0.05f32,1.0,4.0] {
+        let v = ui.View.new<app.Msg>(64,800.0,700.0)
+        v.begin()
+        app.art_flat(mut v,d,z,0,false)
+        assert v.node_count() == (if z < 0.1 { 5u64 } else { 7u64 })
+        let far = painted(d,z)
+        assert far.node_count() >= 2
+    }
+}
+
+test "a dashed line has gaps in the editor" {
+    for dash in [false,true] {
+        let l = elbow()
+        l.dash = dash
+        let v = ui.View.new<app.Msg>(64,800.0,700.0)
+        v.begin()
+        app.art_flat(mut v,holding(l),1.0,0,false)
+        assert v.decl.strokes.len() > 0
+        // No piece is longer than a dash, or the first one goes up to the corner.
+        let longest = 0.0f32
+        for k in v.decl.strokes { longest = std.num.max(longest,k.end_w.to_array()[3]) }
+        assert if dash { longest < 6.1 } else { longest > 40.0 }
+    }
+}
+
+test "the handoff says where a line goes, how it is drawn and what stands at its ends" {
+    let s = app.State.new()
+    let l = elbow()
+    l.w = 200
+    l.dash = true
+    l.tail = "one"
+    s.doc = holding(l)
+    app.identify(mut s.doc)
+    let raw = handoff_raw(app.html(s))
+    // In page pixels, like the box, and stretched with it.
+    assert raw.contains("\"points\":[20,30,120,30,120,90,220,90]")
+    assert raw.contains("\"dash\":true") && raw.contains("\"startMark\":\"one\"") && raw.contains("\"endMark\":\"arrow\"")
+    s.doc.layers[0].dash = false
+    s.doc.layers[0].head = ""
+    s.doc.layers[0].tail = ""
+    let plain = handoff_raw(app.html(s))
+    assert !plain.contains("\"dash\"") && !plain.contains("Mark\"")
+    // Every point on one spot: nothing to draw, and nothing that stops the app.
+    s.doc.layers[0].points = [0,0,0,0]
+    assert app.valid(s.doc) && !handoff_raw(app.html(s)).is_empty()
+}
+
+test "dashes go on around a corner" {
+    let way:Vec<f32> = [0.0,0.0,8.0,0.0,8.0,30.0]
+    let a = app.dashes(way)
+    // 0–6 across; then the gap ends two points down.
+    assert a[0] == 0.0 && a[2] == 6.0 && (a[5]-2.0).abs() < 0.01 && (a[7]-8.0).abs() < 0.01
+    let bent = app.dashes([0.0,0.0,4.0,0.0,4.0,30.0])
+    assert bent[2] == 4.0 && bent[4] == 4.0 && (bent[7]-2.0).abs() < 0.01
+}

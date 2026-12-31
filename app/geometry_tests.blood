@@ -1,0 +1,138 @@
+namespace app.tests
+
+test "arbitrary board dimensions and stable ids survive repeated identification" {
+    let d = app.Board { paper:0,w:1440,h:900,name:"Desktop",layers:[] }
+    let a = app.shape("button",1250,830,190,70,2)
+    a.id = 7
+    d.layers.push(a.clone())
+    d.layers.push(app.shape("ellipse",300,400,320,120,1))
+    d.layers.push(a.clone())
+    assert app.valid(d)
+    app.identify(mut d)
+    assert d.layers[0].id == 7 && d.layers[1].id > 7 && d.layers[2].id > d.layers[1].id
+    let before = std.json.encode<app.Board>(d)
+    app.identify(mut d)
+    assert std.json.encode<app.Board>(d) == before
+    d.w = 1439
+    assert !app.valid(d)
+    d.w = 4097
+    assert !app.valid(d)
+}
+
+test "wide artboards retain geometry through fit and self linked duplication" {
+    let s = app.State.new()
+    s.doc.w = 1440
+    s.doc.h = 900
+    s.doc.layers[0].target = 1
+    send(mut s,.Fit(1488.0,972.0,true))
+    assert s.cx == 720.0 && s.cy == 450.0 && s.zoom == 100
+    send(mut s,.NewBoard(true))
+    assert s.bx == 1520 && s.cx == 2240.0 && s.cy == 450.0
+    assert s.doc.layers[0].target == s.active && s.others[0].board.layers[0].target == 1
+}
+
+test "svg respects extended palette, opacity, visibility, strokes and labels" {
+    let d = app.Board { paper:8,w:1440,h:900,layers:[] }
+    let b = app.shape("button",800,600,200,40,15)
+    b.text = "A&B"
+    b.stroke = 2
+    b.opacity = 50
+    b.radius = 8
+    d.layers.push(b.clone())
+    d.layers.push(app.shape("ellipse",100,100,200,60,10))
+    b.hidden = true
+    b.text = "invisible"
+    d.layers.push(move b)
+    assert app.valid(d)
+    let svg = app.svg(d)
+    assert svg.contains("viewBox='0 0 1440 900'") && svg.contains("#b4fa53")
+    assert svg.contains("A&amp;B") && !svg.contains("invisible")
+    assert svg.contains("<ellipse") && svg.contains("stroke-width='2'") && svg.contains("opacity='0.5")
+}
+
+test "extended selection covers all 256 layers and skips hidden or locked targets" {
+    let s = app.State.new()
+    s.doc.layers.clear()
+    for i in 0..256 { s.doc.layers.push(app.shape("rect",10,10,40,40,1)) }
+    s.doc.layers[253].hidden = true
+    s.doc.layers[254].locked = true
+    assert app.valid(s.doc)
+    send(mut s,.All)
+    send(mut s,.Paint(5))
+    assert s.doc.layers[255].ink == 5 && s.doc.layers[64].ink == 5
+    assert s.doc.layers[253].ink == 1 && s.doc.layers[254].ink == 1
+    send(mut s,.Delete)
+    assert s.doc.layers.len() == 2
+}
+
+test "ellipse corners miss, group drags and deletes children, hidden parents suppress svg" {
+    let s = app.State.new()
+    let g = app.shape("group",10,10,200,100,0)
+    g.id = 7
+    let l = app.shape("ellipse",10,10,200,100,1)
+    l.parent = 7
+    s.doc.layers = [g.clone(),l.clone()]
+    gesture(mut s,11.0,11.0,11.0,11.0)
+    assert s.pick == 64
+    gesture(mut s,110.0,60.0,140.0,90.0)
+    assert s.doc.layers[0].x == 40 && s.doc.layers[1].y == 40
+    send(mut s,.Duplicate)
+    assert s.doc.layers.len() == 4 && s.doc.layers[2].id != 7 && s.doc.layers[3].parent == s.doc.layers[2].id
+    send(mut s,.Delete)
+    assert s.doc.layers.len() == 2
+    s.doc.layers[0].hidden = true
+    assert !app.svg(s.doc).contains("<ellipse")
+}
+
+test "world to local drag clamps to non default board edges" {
+    let s = app.State.new()
+    s.doc.w = 800
+    s.doc.h = 400
+    s.doc.layers = [app.shape("rect",300,300,30,30,1)]
+    gesture(mut s,310.0,310.0,1000.0,1100.0)
+    assert s.doc.layers[0].x == 770 && s.doc.layers[0].y == 370
+}
+
+test "large imported layer ids normalize without colliding or overflowing" {
+    let d = app.Board { paper:0,layers:[app.shape("rect",10,10,40,40,1),app.shape("rect",0,10,40,40,1)] }
+    d.layers[0].id = 9223372036854775807
+    app.identify(mut d)
+    let id = d.layers[1].id
+    assert id > 0 && id < 9007199254740991 && id != d.layers[0].id
+    app.identify(mut d)
+    assert d.layers[1].id == id
+}
+
+test "group parent cycles and invalid inline images are rejected" {
+    let d = app.Board { paper:0,layers:[app.shape("group",10,10,40,40,1),app.shape("group",0,10,40,40,1)] }
+    d.layers[0].id = 1
+    d.layers[0].parent = 2
+    d.layers[1].id = 2
+    d.layers[1].parent = 1
+    assert !app.valid(d)
+    d.layers[1].parent = 0
+    assert app.valid(d)
+    d.layers[0].kind = "image"
+    d.layers[0].image = "data:image/png;base64,AAAA"
+    assert !app.valid(d)
+}
+
+test "cancel restores high selection words and offboard drags keep local precision" {
+    let s = app.State.new()
+    s.doc.layers.clear()
+    for i in 0..256 { s.doc.layers.push(app.shape("rect",10,10,40,40,1)) }
+    send(mut s,.All)
+    cancel_move(mut s,100.0,100.0)
+    send(mut s,.Paint(10))
+    assert s.doc.layers[64].ink == 10 && s.doc.layers[255].ink == 10
+}
+
+test "group opacity multiplies across ancestry, hidden layers leave no SVG content" {
+    let d = app.Board { paper:0,layers:[
+        app.Layer { id:1,kind:"group",x:0,y:0,w:200,h:200,ink:1,opacity:50 },
+        app.Layer { id:2,kind:"button",parent:1,x:10,y:10,w:120,h:44,ink:3,opacity:50,text:"下一步" }
+    ] }
+    assert app.svg(d).contains("opacity='0.25")
+    d.layers[0].opacity = 0
+    assert !app.svg(d).contains("下一步") && app.hit(d,32.0,32.0) == 256
+}

@@ -1,0 +1,115 @@
+namespace app
+
+// One bit per layer, split into four words to keep hit tests allocation free.
+@derive(Copy)
+struct Selection { words:[u64;4] = [0;4] }
+
+fn contains_layer(m:Selection,i:u64) -> bool {
+    i < MOST_LAYERS && (m.words[i/64] & (1u64 << (i%64))) != 0
+}
+
+fn include_layer(mut m:Selection,i:u64) {
+    if i < MOST_LAYERS { m.words[i/64] |= 1u64 << (i%64) }
+}
+
+fn choose(mut s:State,i:u64) {
+    s.sticky.it = 0
+    s.touch.it.typing = 0
+    s.touch.it.blank.clear()
+    s.pick = if i >= s.doc.layers.len() { if s.doc.layers.len() <= 64 { 64 } else { NO_LAYER } } else { i }
+    s.mask.it = 0
+    s.extra.it.clear()
+}
+
+fn bits(s:State) -> Selection {
+    let m = Selection {}
+    m.words[0] = s.mask.it
+    for i in 0..s.extra.it.len() { m.words[i+1] = s.extra.it[i] }
+    if s.pick < s.doc.layers.len() { include_layer(mut m,s.pick) }
+    m
+}
+
+fn selected(s:State,i:u64) -> bool { contains_layer(bits(s),i) }
+
+fn set_bits(mut s:State,m:Selection) {
+    choose(mut s,NO_LAYER)
+    s.mask.it = m.words[0]
+    if m.words[1] != 0 || m.words[2] != 0 || m.words[3] != 0 {
+        for j in 1..4 { s.extra.it.push(m.words[j]) }
+    }
+    for i in 0..s.doc.layers.len() { if contains_layer(m,i) { s.pick = i } }
+}
+
+fn toggle(mut s:State,i:u64) {
+    if i >= s.doc.layers.len() { return }
+    let m = bits(s)
+    m.words[i/64] = m.words[i/64] ^ (1u64 << (i%64))
+    set_bits(mut s,m)
+}
+
+fn select_all(mut s:State) {
+    let m = Selection {}
+    // Beside what is selected, or else on the board itself.
+    let up = if count(s) > 0 && s.pick < s.doc.layers.len() { s.doc.layers[s.pick].parent } else { 0 }
+    for i in 0..s.doc.layers.len() {
+        if s.doc.layers[i].parent == up && layer_editable(s.doc,i) { include_layer(mut m,i) }
+    }
+    set_bits(mut s,m)
+}
+
+fn count(s:State) -> u64 {
+    let m = bits(s)
+    let n:u64 = 0
+    for i in 0..s.doc.layers.len() { if contains_layer(m,i) { n += 1 } }
+    n
+}
+
+@derive(Copy)
+pub struct Bounds { x:i32 = 4096,y:i32 = 4096,r:i32 = 0,b:i32 = 0 }
+
+fn bounds(d:Board,m:Selection) -> Bounds {
+    let a = Bounds {}
+    for i in 0..d.layers.len() {
+        if !contains_layer(m,i) { continue }
+        let l = d.layers[i]
+        if l.x < a.x { a.x = l.x }
+        if l.y < a.y { a.y = l.y }
+        if l.x+l.w > a.r { a.r = l.x+l.w }
+        if l.y+l.h > a.b { a.b = l.y+l.h }
+    }
+    a
+}
+
+// Group transforms act on the subtree even when a descendant is hidden.
+fn descendants(d:Board,m:Selection) -> Selection {
+    let all = m
+    for i in 0..d.layers.len() {
+        let j = i
+        for depth in 0..d.layers.len() {
+            j = parent_index(d,j)
+            if j == NO_LAYER { break }
+            if contains_layer(m,j) { include_layer(mut all,i); break }
+        }
+    }
+    all
+}
+
+fn batch(mut s:State,msg:Msg) -> bool {
+    let n = s.doc.layers.len()
+    let roots = bits(s)
+    let m = descendants(s.doc,roots)
+    for i in 0..n { if contains_layer(roots,i) && !layer_editable(s.doc,i) { return false } }
+    match msg {
+        .Paint(c) => {
+            for j in 0..n { if contains_layer(m,j) { s.doc.layers[j].ink = c } }
+        }
+        .Delete => {
+            let a:Vec<Layer> = []
+            for j in 0..n { if !contains_layer(m,j) { a.push(s.doc.layers[j].clone()) } }
+            s.doc.layers = move a
+            choose(mut s,NO_LAYER)
+        }
+        _ => return false
+    }
+    true
+}

@@ -1,0 +1,35 @@
+sequenceDiagram
+  title 手机号登录
+  autonumber
+  actor U as 用户
+  participant A as 客户端
+  participant G as API 网关
+  participant S as 认证服务
+  participant R as Redis
+  participant D as 用户库
+  U->>A: 输入手机号，点“获取验证码”
+  A->>G: POST /auth/code
+  G->>S: 转发请求
+  S->>S: 检查频率限制
+  S->>R: 保存验证码（5 分钟）
+  S-->>A: 已发送
+  Note over U,A: 短信约 3 秒内到达
+  U->>A: 输入验证码
+  A->>S: POST /auth/login
+  S->>R: 读取验证码
+  alt 验证码正确
+    S->>D: 查询或创建用户
+    D-->>S: 用户资料
+    opt 新设备
+      S-)U: 发送登录提醒
+    end
+    S-->>A: 访问令牌 + 刷新令牌
+    A-->>U: 进入首页
+  else 验证码错误或过期
+    S--xA: 401 验证码无效
+    A-->>U: 提示重新输入
+  end
+  loop 每 15 分钟
+    A->>S: 用刷新令牌续期
+  end
+  Note right of D: 密码不落库

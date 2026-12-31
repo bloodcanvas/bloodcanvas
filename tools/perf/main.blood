@@ -1,0 +1,56 @@
+namespace canvasbench
+
+fn fixture(boards:u64,layers:u64) -> app.State {
+    let board = app.Board { paper:8,layers:[] }
+    for i in 0..layers {
+        let x = 10+(i%10).to_i32()*46
+        let y = 10+(i/10).to_i32()*57
+        let kind = if i%5 == 0 { "text" } else if i%3 == 0 { "circle" } else { "rect" }
+        let item = app.shape(kind,x,y,40,40,i%8)
+        if kind == "text" { item.h = 12; item.text = "A${i}" }
+        board.layers.push(move item)
+    }
+    app.identify(mut board)
+    let s = app.State { doc:board.clone(),next_id:boards+1,pick:0 }
+    let columns:u64 = if boards == 20 { 5 } else { 10 }
+    for i in 1..boards {
+        s.others.push(app.Frame { id:i+1,x:(i%columns).to_i32()*560,y:(i/columns).to_i32()*680,board:board.clone() })
+    }
+    s
+}
+
+fn measure(boards:u64,layers:u64,zoom:i32,round:u64) needs { std.sys.Stdio } {
+    let s = fixture(boards,layers)
+    let v = ui.View.new<app.Msg>(2048,1440.0,900.0)
+    let e = fast.Env {}
+    s.zoom = zoom
+    let ns:Vec<u64> = []
+    let fewest:u64 = 99999999
+    let most:u64 = 0
+    // Warm up the same View and allocator before recording. Pan 2 screen points per draw.
+    for i in 0..140 {
+        s.cx = 240.0+i.to_f32()*200.0/zoom.to_f32()
+        v.begin()
+        let t = std.perf.now_ns()
+        app.draw(s,e,mut v)
+        let elapsed = std.perf.now_ns()-t
+        if i < 20 { continue }
+        ns.push(elapsed)
+        let nodes = v.node_count()
+        if nodes < fewest { fewest = nodes }
+        if nodes > most { most = nodes }
+    }
+    let data = std.json.encode<Vec<u64>>(ns)
+    std.sys.Stdio.eprintln("{\"boards\":$boards,\"layers\":$layers,\"zoom\":$zoom,\"round\":$round,\"nodes_min\":$fewest,\"nodes_max\":$most,\"samples_ns\":$data}")
+}
+
+pub fn main() {
+    provide { std.sys.SystemStdio } {
+        for round in 1..4 {
+            for z in [1i32,25,100,200] {
+                measure(20,100,z,round)
+                measure(100,64,z,round)
+            }
+        }
+    }
+}

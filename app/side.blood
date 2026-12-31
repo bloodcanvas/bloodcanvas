@@ -1,0 +1,132 @@
+namespace app
+
+// The left column is the conversation. The boards and their layers are a pane at the right.
+
+fn side_head(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let listed = shelf_width(s)
+    let desktop = e.platform is .Desktop && listed == 0.0
+    let left:f32 = if desktop { 78.0 } else { 10.0 }
+    v.row("title",ui.Box { h:.Fixed(44.0),align:.Center,gap:2.0,pad:ui.Insets { left,top:0.0,right:8.0,bottom:0.0 } }) { mut v =>
+        v.col("name",ui.Box { h:.Fixed(28.0),justify:.Center }) { mut v =>
+            title_field(mut v,s,side_width(s)-left-8.0-2.0*(ICON+2.0))
+        }
+        small_icon(mut v,"menu","menu","主菜单",Msg.Ui(.Menu("main",listed+side_width(s)-60.0,40.0)))
+        small_icon(mut v,"fold","side","收起左栏",Msg.Ui(.Folded(true)))
+    }
+}
+
+// `room` is the width of the canvas that nothing covers.
+fn side(mut v:ui.View<Msg>,s:State,e:fast.Env,room:f32,h:f32) {
+    let w = side_width(s)
+    let white = fill(mut v,0xffffff)
+    v.col("side",ui.Box { w:.Fixed(w),h:.Fill,style:white }) { mut v =>
+        side_head(mut v,s,e)
+        rule(mut v,"line")
+        let line:f32 = if talks_known(s) { TALK } else { 0.0 }
+        if line > 0.0 { talk_line(mut v,s) }
+        v.col("chat",ui.Box { h:.Fill,pad:ui.Insets { left:16.0,top:12.0,right:16.0,bottom:16.0 },gap:10.0 }) { mut v => chat_panel(mut v,s,e,"side",ui.Size { w:room,h },w-32.0,h-45.0-28.0-line) }
+    }
+}
+
+const ROW:f32 = 28.0
+
+// Where the tree is scrolled to. A layer chosen on the canvas is brought into sight.
+fn tree_at(s:State,rows:Vec<TreeRow>,view:f32) -> f64 {
+    let most = std.num.max(0.0f64,rows.len().to_f64()*ROW.to_f64()-view.to_f64())
+    let at = std.num.clamp(s.shell.it.at,0.0,most)
+    if !s.shell.it.follow || s.pick >= s.doc.layers.len() { return at }
+    for i in 0..rows.len() {
+        if rows[i].frame != s.active || rows[i].at != s.pick { continue }
+        let y = i.to_f64()*ROW.to_f64()
+        if y >= at && y+ROW.to_f64() <= at+view.to_f64() { return at }
+        return std.num.clamp(y-view.to_f64()*0.5,0.0,most)
+    }
+    at
+}
+
+fn tree(mut v:ui.View<Msg>,s:State,e:fast.Env,h:f32) {
+    let rows = tree_rows(s)
+    v.col("tree",ui.Box { h:.Fill,pad:ui.Insets { left:8.0,top:4.0,right:8.0,bottom:8.0 } }) { mut v =>
+        v.row("head",ui.Box { h:.Fixed(36.0),align:.Center,pad:ui.Insets { left:8.0,top:0.0,right:0.0,bottom:0.0 } }) { mut v =>
+            words_fill(mut v,"name","画板  ${s.others.len()+1}",11.0,ui.FACE_SEMIBOLD,INK)
+            small_icon(mut v,"fold","minus","全部收起",.Ui(.FoldAll))
+            small_icon(mut v,"add","plus","新建画板",.Ui(.Menu("frame",v.width()*0.5-90.0,v.height()*0.6-10.0)))
+            small_icon(mut v,"close","x","关闭图层",.Ui(.Layers(false)))
+        }
+        let view = h-48.0
+        if s.shell.it.key == "rename" {
+            let st = v.style(ui.Style { radius:4.0,border_w:1.0,border:tint(BLUE),bg:tint(0xffffff),hover_bg:tint(0xffffff),pressed_bg:tint(0xffffff),font:ui.Font.sized(11.0,ui.FACE_REGULAR),color:tint(INK),caret_ink:tint(BLUE),pad:ui.Insets.xy(6.0,5.0) })
+            v.field("rename","新名称",s.shell.it.text,ui.FieldSpec { h:.Fixed(26.0),style:st }) { move t => Msg.Ui(.Type("rename",move t)) }
+            has_keys(mut v)
+            v.on_key(.Enter,ui.Mods {},Msg.Ui(.Enter("rename")))
+            v.on_key(.Escape,ui.Mods {},Msg.Ui(.Cancel))
+            view -= 26.0
+        }
+        fast.rows(mut v,e,"rows",fast.Scroll { y:tree_at(s,rows,view) },rows.len(),ROW,{ to => Msg.Ui(.ScrollTree(to.y)) }) { mut v,i =>
+            let r = rows[i]
+            if r.slot == 0 { tree_row(mut v,s,s.doc,r,e) } else { tree_row(mut v,s,s.others[r.slot-1].board,r,e) }
+        }
+    }
+}
+
+fn layer_icon(l:Layer) -> str {
+    if l.kind == "group" { if l.flow == "row" { "row" } else if l.flow == "column" { "column" } else { "group" } } else { l.kind.clone() }
+}
+
+fn tree_row(mut v:ui.View<Msg>,s:State,d:Board,r:TreeRow,e:fast.Env) {
+    let board = r.id == 0
+    let on = if board { r.slot == 0 && count(s) == 0 && s.shell.it.board || holds(picked_pages(s),r.frame) } else { r.slot == 0 && selected(s,r.at) }
+    let gone = !board && d.layers[r.at].hidden
+    let shut = !board && d.layers[r.at].locked
+    let ink:u32 = if gone { 0xa0a0a0 } else { INK }
+    let st = v.style(ui.Style { radius:5.0,bg:if on { tint(SELECTED) } else if r.inside { tint(0xf2f9ff) } else { .None },hover_bg:tint(if on { SELECTED } else { SOFT }) })
+    v.row("row",ui.Box { h:.Fixed(ROW),align:.Center,gap:4.0,pad:ui.Insets { left:2.0+16.0*std.num.min(r.depth,10).to_f32(),top:0.0,right:4.0,bottom:0.0 },style:st }) { mut v =>
+        v.on_click(if board { Msg.Focus(r.frame) } else { Msg.Ui(.Pick(r.frame,r.id,false)) })
+        let me = v.scope_id()
+        if r.kids {
+            v.row("fold",ui.Box { w:.Fixed(16.0),h:.Fill,align:.Center,justify:.Center,style:v.style(ui.Style { radius:4.0,hover_bg:tint(0xe0e0de) }) }) { mut v =>
+                v.on_click(.Ui(.Toggle(r.frame,r.id)))
+                icon(mut v,"icon",if r.open { "down" } else { "right" },16.0,MUTED)
+            }
+            v.describe_label(if r.open { "收起" } else { "展开" })
+        } else { v.rect("none",ui.Box { w:.Fixed(16.0),h:.Fixed(1.0) }); v.decorative() }
+        icon(mut v,"kind",if board { "frame" } else { layer_icon(d.layers[r.at]) },16.0,ink)
+        let name = if board { frame_name(d,r.frame) } else { plain_name(d.layers[r.at]) }
+        words_fill(mut v,"name",name,11.0,if board { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },ink)
+        v.decorative()
+        if board && r.frame == s.start_id { icon(mut v,"start","play",14.0,BLUE) }
+        if !board {
+            let near = v.hover_within(me)
+            if shut || near || e.touch() { icon_button(mut v,"lock",if shut { "lock" } else { "unlock" },if shut { "解锁" } else { "锁定" },20.0,16.0,false,.Ui(.Flip(r.frame,r.id,"locked"))) }
+            if gone || near || e.touch() { icon_button(mut v,"eye",if gone { "eyex" } else { "eye" },if gone { "显示" } else { "隐藏" },20.0,16.0,false,.Ui(.Flip(r.frame,r.id,"hidden"))) }
+        }
+    }
+    v.describe_label(if board { frame_name(d,r.frame) } else { plain_name(d.layers[r.at]) })
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind {
+            // The arrow in front and the lock and eye at the end are not the name.
+            .Down { button:.Left,clicks:2 } => if ev.x > 18.0+16.0*r.depth.to_f32() && ev.x < ev.rect.w-48.0 { .Send(Msg.Ui(.Rename(r.frame,r.id))) } else { .Pass }
+            .Down { button:.Left,.. } if ev.mods.shift && !board => .Send(Msg.Ui(.PickTo(r.frame,r.id)))
+            .Down { button:.Left,.. } if ev.mods.cmd && !board => .Send(Msg.Ui(.Pick(r.frame,r.id,true)))
+            _ => .Pass
+        }
+    }
+}
+
+// The words on a layer name it, as everywhere else in the app.
+fn plain_name(l:Layer) -> str {
+    if !l.text.is_empty() { return short(l.text,60) }
+    let t = match l.kind {
+        "text" => "文字"
+        "group" => if l.flow.is_empty() { "编组" } else { "自动布局" }
+        "circle" => "圆形"
+        "ellipse" => "椭圆"
+        "button" => "按钮"
+        "image" => "图片"
+        "icon" => "图标"
+        "line" => "线条"
+        "path" => "曲线"
+        _ => "矩形"
+    }
+    t.clone()
+}

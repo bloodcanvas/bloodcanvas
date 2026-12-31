@@ -1,0 +1,127 @@
+namespace app
+
+// What keeps the person from a first drawing: one sentence, and one step they can take. The bridge says how the
+// assistants are, see tools/mcp/health.py. How the bridge itself is only the app can know. A command is shown and
+// can be copied. Nothing here runs it.
+
+@derive(std.Json,std.Default)
+pub struct Need { pub state:str = "",pub say:str = "",pub step:str = "",pub command:str = "" }
+
+@derive(std.Json)
+struct Needing { need:Need = Need {} }
+
+const COMMAND_PAD:f32 = 8.0
+const COPY_WIDE:f32 = 48.0
+// A server that starts with the app has answered by the time the app waits this long between two questions.
+const STARTING:u64 = 8000
+
+fn read_need(mut s:State,body:[u8]) {
+    let n = (fast.load<Needing>(body) ?? Needing {}).need
+    s.link.it.need = Need { state:short(n.state,20),say:short(n.say,240),step:short(n.step,240),command:short(n.command,200) }
+}
+
+/// What to say now. `say` is empty when nothing is in the way.
+pub fn need_now(s:State) -> Need {
+    let k = s.link.it
+    if k.off { return Need { state:"off",say:"手机和网页暂时连不上本机助手，请用电脑版。" } }
+    if k.online {
+        // The kept key is on its way to the server that has just started, so nothing is missing yet.
+        if !k.need.say.is_empty() && k.need.state != "limited" && key_busy(s) && nobody_ready(s) { return Need { state:"starting",say:"正在检查密钥。",step:"一般几秒就好，可以先把想做的写下来。" } }
+        return k.need.clone()
+    }
+    if k.trouble.contains("xcode-select") {
+        return Need { state:"server",say:"这台 Mac 上还缺 Python，画图用的本机服务需要它。",step:"在终端运行下面这行，装好后这里会自动接上。",command:"xcode-select --install" }
+    }
+    if k.trouble.contains("重新下载") { return Need { state:"server",say:"应用文件不完整，画图用的本机服务启动不了。",step:"请重新下载并安装，画过的内容不会丢。" } }
+    if k.trouble.contains("不可写") { return Need { state:"server",say:"画图用的本机服务没有启动：它的文件夹不能写入。",step:"看看磁盘是不是满了。能写入后这里会自动接上。" } }
+    if k.trouble.contains("版本") { return Need { state:"server",say:"本机服务和应用的版本不同。",step:"把两边都更新到最新，然后重新打开应用。" } }
+    if k.trouble.is_empty() && k.wait < STARTING { return Need { state:"starting",say:"正在连接画图用的本机服务。",step:"一般几秒就好，可以先把想做的写下来。" } }
+    if k.own { return Need { state:"server",say:"画图用的本机服务没有启动。",step:"正在自动重试，写好的话会留着。一直这样的话，退出应用再打开。" } }
+    Need { state:"server",say:"还没有连上画图用的本机服务。",step:"在 Blood Canvas 的代码文件夹里运行下面这行，运行后这里会自动接上。",command:"python3 tools/mcp/server.py --bridge-only" }
+}
+
+/// Why nothing can be sent now. Empty when it can: a quota that is used up may be back already.
+fn blocked(s:State) -> str {
+    let n = need_now(s)
+    if n.state == "limited" { "" } else { n.say.clone() }
+}
+
+/// `w` is the whole box.
+fn command_lines(n:Need,w:f32) -> Vec<str> { wrap_lines(n.command,12.0,w-COPY_WIDE-3.0*COMMAND_PAD) }
+
+fn command_height(n:Need,w:f32) -> f32 { std.num.max(HIT,18.0*command_lines(n,w).len().to_f32())+2.0*COMMAND_PAD }
+
+/// The command as it is typed, and a button that copies it.
+fn command_box(mut v:ui.View<Msg>,n:Need,w:f32) {
+    let look = v.style(ui.Style { radius:10.0,border_w:1.0,border:tint(LINES),bg:tint(WHITE) })
+    v.row("command",ui.Box { align:.Center,gap:COMMAND_PAD,pad:ui.Insets.all(COMMAND_PAD),style:look }) { mut v =>
+        let lines = command_lines(n,w)
+        let words = v.style(ui.Style { font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(INK) })
+        v.col("line",ui.Box { w:.Fill }) { mut v => for i in 0..lines.len() { v.text_box("part-$i",lines[i],.Fill,.Fixed(18.0),words) } }
+        push_button(mut v,"copy","复制",0,COPY_WIDE,.Ui(.CopyWords(n.command.clone())))
+    }
+    v.describe_label("终端命令：${n.command}")
+}
+
+fn can_look(n:Need) -> bool { n.state == "missing" && !n.command.is_empty() }
+
+fn install_guide(mut s:State,id:str,mut fx:fast.Fx<Msg>) {
+    if id != "codex" && id != "agy" { return }
+    let _ = bridge_call(mut s,"guide","POST","/v1/guide","{\"agent\":\"$id\"}",10000,mut fx)
+}
+
+fn can_retry(n:Need) -> bool { n.state == "server" && n.command.is_empty() }
+
+/// How tall the card is, 0 when there is none.
+fn need_height(s:State,w:f32) -> f32 {
+    if need_now(s).say.is_empty() { return 0.0 }
+    let n = need_seen(s)
+    let help = if setup_here(s) { setup_height(setup_now(s),w-24.0) } else { 0.0 }
+    let own = key_way_height(s,w-24.0)
+    if n.say.is_empty() { return help+(if own > 0.0 { 4.0+own } else { 0.0 }) }
+    let h = lines_height(n.say,13.0,w-24.0)
+    if help > 0.0 { h += 4.0+help }
+    if !n.step.is_empty() { h += 4.0+lines_height(n.step,12.0,w-24.0) }
+    if !n.command.is_empty() { h += 4.0+command_height(n,w-24.0) }
+    if can_retry(n) || can_look(n) { h += 4.0+HIT }
+    if own > 0.0 { h += 4.0+own }
+    h
+}
+
+/// The same in the panel, where a request that met the limit says so itself.
+fn need_beside(s:State,w:f32) -> f32 {
+    let n = need_now(s)
+    if n.state == "limited" && n.command.is_empty() && !talk_rows(s,w).is_empty() { 0.0 } else { need_height(s,w) }
+}
+
+fn need_card(mut v:ui.View<Msg>,s:State,place:str,w:f32) {
+    if need_now(s).say.is_empty() { return }
+    let n = need_seen(s)
+    v.col("need",ui.Box { w:.Fixed(w),h:.Fixed(need_height(s,w)),gap:4.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+        if !n.say.is_empty() { lines_of(mut v,"say",n.say,13.0,w-24.0,INK) }
+        if !n.step.is_empty() { lines_of(mut v,"step",n.step,12.0,w-24.0,MUTED) }
+        if !n.command.is_empty() {
+            command_box(mut v,n,w-24.0)
+        }
+        if can_look(n) {
+            v.row("guides",ui.Box { h:.Fixed(HIT),align:.Center,gap:6.0 }) { mut v =>
+                push_button(mut v,"agy","反重力安装说明",2,132.0,.Ui(.InstallGuide("agy")))
+                push_button(mut v,"codex","Codex 安装说明",2,132.0,.Ui(.InstallGuide("codex")))
+            }
+        }
+        if setup_here(s) { setup_panel(mut v,setup_now(s),w-24.0,n.state == "missing") }
+        key_way_panel(mut v,s,place,w-24.0)
+        if can_retry(n) { push_button(mut v,"retry","马上重试",0,76.0,.Reconnect) }
+    }
+}
+
+/// Words that were not sent yet are there again after the app was closed. An invitation is a secret and never kept.
+fn keep_words(mut s:State) {
+    let k = s.link.it
+    if is_invite(k.text.trim()) { s.words = ""; return }
+    if k.queue.is_empty() { if s.words != k.text { s.words = k.text.clone() }; return }
+    let all = ""
+    for w in k.queue { all.push("${w.text}\n") }
+    all.push(k.text)
+    s.words = short_text(all.trim().clone())
+}

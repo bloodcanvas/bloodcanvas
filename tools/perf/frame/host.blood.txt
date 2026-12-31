@@ -1,0 +1,355 @@
+/// Frame bench: a real window, the app's own draw and on, synthetic pan or drag.
+/// Arguments: BOARDSxLAYERS@ZOOM[:drag|:look|:path|:work|:zoom|:move] ... ; the word "offscreen" first opens a hidden window.
+/// `same DIR PROJECT...` draws every page alone and writes the exports of the same page beside it.
+namespace desktop
+
+// A frame this long is reported with what ran in it.
+const STALL_NS:u64 = 50000000
+
+struct Case { boards:u64,layers:u64,zoom:i32,drag:bool,look:bool,path:bool,work:bool,zooms:bool,moves:bool }
+
+// `look`: a fifth of the layers are icons, and every tenth is a card with a shadow and two colours.
+// `path`: every layer is a smooth chart line of twelve values with a fill below and a dot at its end.
+fn fixture(boards:u64,layers:u64,look:bool,path:bool) -> app.State {
+    let names = app.icon_names()
+    let board = app.Board { paper:8,layers:[] }
+    for i in 0..layers {
+        let x = 10+(i%16).to_i32()*29
+        let y = 10+(i/16).to_i32()*36
+        let kind = if i%5 == 0 { "text" } else if i%3 == 0 { "circle" } else { "rect" }
+        let item = app.shape(kind,x,y,26,26,i%8)
+        if kind == "text" { item.h = 12; item.text = "A${i}" }
+        if path {
+            item = app.shape("path",10+(i%8).to_i32()*58,10+(i/8).to_i32()*22,54,20,14)
+            for k in 0..12 { item.points.push(if k == 11 { 10000 } else { k.to_i32()*909 }); item.points.push(((i*7+k*k*5)%23).to_i32()*430) }
+            item.stroke = 2
+            item.stroke_ink = 2
+            item.smooth = true
+            item.area = true
+            item.head = "dot"
+        }
+        if look && i%5 == 1 { item.kind = "icon"; item.icon = names[i%names.len()].clone() }
+        if look && i%10 == 2 { item.kind = "rect"; item.radius = 6; item.shadow = 2; item.ink2 = .Some(5) }
+        board.layers.push(move item)
+    }
+    app.identify(mut board)
+    let s = app.State { doc:board.clone(),next_id:boards+1,pick:0 }
+    let columns:u64 = if boards <= 20 { 5 } else if boards <= 100 { 10 } else if boards == 200 { 20 } else { 32 }
+    for i in 1..boards {
+        s.others.push(app.Frame { id:i+1,x:(i%columns).to_i32()*560,y:(i/columns).to_i32()*680,board:board.clone() })
+    }
+    s
+}
+
+// `work`: two assistants draw ten pages, a third changes a layer, and what they do shows on the canvas.
+fn at_work(mut s:app.State) {
+    s.link.it.online = true
+    for k in 0..2u64 {
+        let screens = ""
+        for i in 0..5 { screens.push("${if i > 0 { "," } else { "" }}{\"key\":\"p$i\",\"name\":\"页面 $i\",\"w\":390,\"h\":844,\"state\":\"drawing\"}") }
+        app.receive_run(mut s,k+1,"{\"run\":\"r-$k\",\"batch\":\"b\",\"direction\":${k+1},\"of\":2,\"state\":\"working\",\"title\":\"方向 $k\",\"screens\":[$screens],\"by\":{\"agent\":\"${if k == 0 { "agy" } else { "codex" }}\",\"model\":\"Gemini 4 Neon\",\"level\":\"low\",\"seconds\":0},\"colors\":{\"background\":\"#0b3d2e\",\"card\":\"#145c46\",\"main\":\"#b6ff4d\"}}")
+    }
+    app.receive_run(mut s,3,"{\"run\":\"r-9\",\"state\":\"working\",\"by\":{\"agent\":\"claude\",\"model\":\"Opus\",\"level\":\"low\",\"seconds\":0}}")
+    s.link.it.asked.push(app.Asked { run:"r-9",about:app.About { frame:1,ids:[s.doc.layers[0].id],words:"大一点" } })
+}
+
+fn read_case(t:str) -> Option<Case> {
+    let drag = t.ends_with(":drag")
+    let look = t.ends_with(":look")
+    let path = t.ends_with(":path")
+    let work = t.ends_with(":work")
+    let zooms = t.ends_with(":zoom")
+    let moves = t.ends_with(":move")
+    let body = if drag || look || path || work || zooms || moves { t[0..t.len()-5].clone() } else { t.clone() }
+    let x = body.find("x") ?? return .None
+    let z = body.find("@") ?? return .None
+    let boards = std.text.parse_u64(body[0..x]) ?? return .None
+    let layers = std.text.parse_u64(body[x+1..z]) ?? return .None
+    let zoom = std.text.parse_u64(body[z+1..body.len()]) ?? return .None
+    if boards == 0 || boards > 1000 || layers == 0 || layers > 256 || zoom == 0 || zoom > 800 { return .None }
+    .Some(Case { boards,layers,zoom:zoom.to_i32(),drag,look,path,work,zooms,moves })
+}
+
+// See-through layers of every kind on white, on a dark colour and on a middle one, then lines, dashes and borders.
+fn see_through() -> app.Board {
+    let d = app.Board { paper:1,w:480,h:640,name:"See-through",layers:[] }
+    for i in 0..3 {
+        let x = 10+i.to_i32()*156
+        if i > 0 { d.layers.push(app.shape("rect",x,10,150,400,if i == 1 { 2 } else { 6 })) }
+        for k in 0..4 {
+            let y = 20+k.to_i32()*50
+            let r = app.shape("rect",x+8,y,40,40,if i == 1 { 1 } else { 2 })
+            r.opacity = 80-20*k.to_i32()
+            d.layers.push(r.clone())
+            r.x += 45
+            r.ink = 4
+            d.layers.push(r.clone())
+            let t = app.shape("text",x+98,y+8,48,20,r.ink)
+            t.opacity = r.opacity
+            t.text = "夜 Ag"
+            t.ink = if i == 1 { 1 } else { 2 }
+            d.layers.push(move t)
+        }
+        for k in 0..2 {
+            let l = app.shape("line",x+10,225+k.to_i32()*60,120,40,2)
+            l.points = [0,40,40,40,40,0,120,0]
+            l.stroke = 6-4*k.to_i32()
+            l.stroke_ink = if i == 1 { 1 } else { 2 }
+            l.dash = k == 1
+            l.head = "arrow"
+            l.opacity = 40
+            d.layers.push(l.clone())
+            l.kind = "path"
+            l.dash = false
+            l.head = ""
+            l.y += 110
+            l.points = [0,9000,2000,2000,4000,7000,6000,0,8000,6000,10000,3000]
+            if k == 0 { d.layers.push(move l) }
+        }
+        let c = app.shape("icon",x+100,350,40,40,if i == 1 { 1 } else { 2 })
+        c.icon = "house"
+        c.opacity = 40
+        d.layers.push(move c)
+    }
+    for k in 0..4 {
+        let r = app.shape(if k == 2 { "circle" } else if k == 3 { "ellipse" } else { "rect" },20+k.to_i32()*112,430,if k == 3 { 90 } else { 60 },60,3)
+        r.stroke = 8
+        r.stroke_ink = 4
+        r.radius = if k == 1 { 14 } else { 0 }
+        d.layers.push(move r)
+    }
+    let g = app.shape("group",20,510,200,110,1)
+    g.id = 900
+    g.opacity = 50
+    d.layers.push(move g)
+    let c = app.shape("rect",20,510,200,110,2)
+    c.parent = 900
+    d.layers.push(move c)
+    let t = app.shape("text",40,540,150,28,1)
+    t.parent = 900
+    t.text = "Half a group"
+    d.layers.push(move t)
+    let l = app.shape("line",250,520,200,90,2)
+    l.points = [0,90,60,90,60,0,140,0,140,90,200,90]
+    l.stroke = 3
+    l.stroke_ink = 4
+    l.dash = true
+    d.layers.push(move l)
+    app.identify(mut d)
+    d
+}
+
+/// Boards that are hard to draw right, none of them active: words under and over shapes,
+/// opacity, strokes, long captions, a picture, ellipses, groups and hidden layers.
+fn gallery() -> app.State {
+    let s = app.State.new()
+    s.doc = app.Board { paper:9,w:200,h:200,name:"Active",layers:[] }
+    s.bx = -260
+    let d = app.Board { paper:1,name:"Overlaps",layers:[] }
+    for i in 0..12 {
+        let k = i.to_i32()
+        let t = app.shape("text",20+k*6,20+k*22,200,24,i%8)
+        t.text = "Layer ${i} 夜跑 words"
+        d.layers.push(move t)
+        let r = app.shape(if i%3 == 0 { "circle" } else { "rect" },60+k*14,28+k*22,40,40,(i+3)%16)
+        r.opacity = 100-k*7
+        r.stroke = k%4
+        r.stroke_ink = 4
+        r.radius = k
+        d.layers.push(move r)
+    }
+    for i in 0..4 {
+        let k = i.to_i32()
+        let b = app.shape("button",280,300+k*60,if i == 3 { 40 } else { 170 },if i == 2 { 14 } else { 44 },2)
+        b.text = if i == 1 { "A caption much longer than its button can hold" } else { "立即报名 ${i}" }
+        b.stroke_ink = 1
+        b.stroke = k
+        b.radius = 10
+        d.layers.push(move b)
+    }
+    let e = app.shape("ellipse",20,330,220,90,6)
+    e.stroke = 3
+    d.layers.push(e.clone())
+    e.y = 440
+    e.opacity = 50
+    d.layers.push(move e)
+    let p = app.shape("image",30,480,110,90,1)
+    for i in 0..1089 { p.preview.push(if (i/33+i%33)%2 == 0 { 0xff5935ffu32 } else { 0x354bffffu32 }) }
+    d.layers.push(move p)
+    let g = app.shape("group",0,0,200,200,1)
+    g.id = 900
+    g.opacity = 50
+    d.layers.push(move g)
+    let c = app.shape("rect",330,20,120,120,4)
+    c.parent = 900
+    d.layers.push(move c)
+    let w = app.shape("text",330,50,120,30,2)
+    w.parent = 900
+    w.text = "Half"
+    d.layers.push(move w)
+    let n = app.shape("text",330,160,60,40,2)
+    n.text = "Wider than its own box"
+    d.layers.push(move n)
+    let x = app.shape("rect",0,0,480,600,0)
+    x.hidden = true
+    d.layers.push(move x)
+    app.identify(mut d)
+    s.others.push(app.Frame { id:2,x:0,y:0,board:move d })
+    s.others.push(app.Frame { id:3,x:-1000,y:0,board:see_through() })
+    let at:i32 = 540
+    let id:u64 = 4
+    for web in [false,true] {
+        let pages = app.screens(if web { "订单" } else { "夜跑报名" },web,0,20)
+        for b in pages {
+            s.others.push(app.Frame { id,x:at,y:if web { 900 } else { 0 },board:b.clone() })
+            at += b.w+60
+            id += 1
+        }
+        at = 0
+    }
+    s
+}
+
+fn on(mut m: runtime.Model, move msg: app.Msg, mut c: ui.Cmds<app.Msg>) {
+    c = runtime.on(mut m, move msg, std.mem.replace(mut c, ui.Cmds.new<app.Msg>()))
+    let _ = m.take_asks()
+}
+
+// The pages of a project, or of the board that is hard to draw for the word "gallery".
+fn pages_of(path:str) -> app.State needs { std.sys.Fs } {
+    if path == "gallery" { return gallery() }
+    let raw = std.sys.Fs.read(path) catch { _ => [] }
+    let s = app.State.new()
+    app.on(mut s,app.Msg.LoadProject((std.text.from_utf8(raw) ?? "").clone()),mut fast.Fx.new<app.Msg>())
+    // Opening counts as a change. The export is of the file as it is.
+    if s.revision > 1 { s.revision -= 1 }
+    s
+}
+
+fn save(path:str,body:str) needs { std.sys.Fs,std.sys.Stdio } { std.sys.Fs.write(path,std.bytes.of_str(body)) catch { _ => std.sys.Stdio.eprintln("cannot write $path") } }
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.sys.HostTelemetry.Live } {
+        let args = std.os.args()
+        let shots = args.len() == 2 && args[0] == "shots"
+        let same = args.len() > 2 && args[0] == "same"
+        let hidden = shots || same || (args.len() > 0 && args[0] == "offscreen")
+        let cases:Vec<Case> = []
+        let first:u64 = if same { args.len() } else if shots { 2 } else if hidden { 1 } else { 0 }
+        for i in first..args.len() {
+            let .Some(c) = read_case(args[i]) else { std.sys.Stdio.eprintln("bad case ${args[i]}"); return 2 }
+            cases.push(move c)
+        }
+        let none: Vec<u8> = []
+        let m = runtime.Model.open(.Desktop, none.view_of(), [])
+        let r = if hidden { ui.app.Runner.open_headless<ui.app.Main, app.Msg>() } else { ui.app.Runner.open<ui.app.Main, app.Msg>() }
+        defer r.close()
+        r.set_idle_wait_ms(1)
+        if shots {
+            for (z,x,y) in [(5i32,2000.0f32,900.0f32),(12,2000.0,900.0),(25,1200.0,700.0),(50,800.0,400.0),(100,300.0,300.0),(100,1500.0,1300.0),(200,250.0,150.0),(200,250.0,430.0)] {
+                m.state = gallery()
+                m.state.zoom = z
+                m.state.cx = x
+                m.state.cy = y
+                r.invalidate(ui.app.MAIN)
+                for i in 0..4 {
+                    let _ = r.next(mut m,
+                        { m, mut sh => sh.window_with(ui.app.MAIN, "frame bench", ui.app.WindowSpec {
+                            kind: .Standard { initial_size: ui.Size { w: 1440.0, h: 900.0 }, min: .Some(ui.Size { w: 900.0, h: 600.0 }) }, theme: .Light }) },
+                        { _, m, mut v => runtime.draw(m, mut v) },
+                        { mut m, move x, mut c => on(mut m, move x, mut c) })
+                }
+                let path = "${args[1]}/z${z}-${x.to_i32()}-${y.to_i32()}.png"
+                let done = ui.WindowHost.screenshot(r.window_handle(ui.app.MAIN),std.bytes.of_str(path))
+                std.sys.Stdio.eprintln("$path $done")
+            }
+            return 0
+        }
+        for f in 2..(if same { args.len() } else { 2 }) {
+            let s = pages_of(args[f])
+            save("${args[1]}/${f-1}.html",app.html(s))
+            let boards:Vec<app.Frame> = [app.Frame { id:s.active,x:0,y:0,board:s.doc.clone() }]
+            for o in s.others { boards.push(o.clone()) }
+            for o in boards {
+                let name = "${args[1]}/${f-1}-${o.id}"
+                save("$name.svg",app.svg(o.board))
+                r.invalidate(ui.app.MAIN)
+                for i in 0..4 {
+                    let _ = r.next(mut m,
+                        { m, mut sh => sh.window_with(ui.app.MAIN, "frame bench", ui.app.WindowSpec {
+                            kind: .Standard { initial_size: ui.Size { w: 1440.0, h: 900.0 }, min: .Some(ui.Size { w: 900.0, h: 600.0 }) }, theme: .Light }) },
+                        { _, m, mut v => app.art_flat(mut v,o.board,1.0,0,false) },
+                        { mut m, move x, mut c => on(mut m, move x, mut c) })
+                    r.invalidate(ui.app.MAIN)
+                }
+                let _ = ui.WindowHost.screenshot(r.window_handle(ui.app.MAIN),std.bytes.of_str("$name.app.png"))
+            }
+        }
+        for c in cases {
+            m.state = fixture(c.boards,c.layers,c.look,c.path)
+            m.state.zoom = c.zoom
+            // The camera looks at the middle of the grid.
+            let columns:u64 = if c.boards <= 20 { 5 } else if c.boards <= 100 { 10 } else if c.boards == 200 { 20 } else { 32 }
+            m.state.cx = (columns*280).to_f32()
+            m.state.cy = ((c.boards+columns-1)/columns*340).to_f32()
+            if c.work { at_work(mut m.state); let x = app.ghost_rows(m.state)[0]; m.state.cx = (x.x+x.r).to_f32()*0.5; m.state.cy = x.b.to_f32() }
+            if c.drag { app.on(mut m.state,.Select(1),mut fast.Fx.new<app.Msg>()) }
+            let ns:Vec<u64> = []
+            let work:Vec<u64> = []
+            let last = std.perf.now_ns()
+            let from = last
+            // A press on the first layer of the open board, held while the pointer goes to and fro.
+            let hold = ui.DragEvent { kind:.Start,x:720.0,y:450.0,start_x:720.0,start_y:450.0,dx:0.0,dy:0.0,rect:ui.Rect.new(0.0,0.0,1440.0,900.0) }
+            if c.moves {
+                let l = m.state.doc.layers[1]
+                m.state.cx = (m.state.bx+l.x+l.w/2).to_f32()
+                m.state.cy = (m.state.by+l.y+l.h/2).to_f32()
+                app.on(mut m.state,.Drag(hold),mut fast.Fx.new<app.Msg>())
+                if m.state.gesture.it.is_empty() || app.count(m.state) != 1 { std.sys.Stdio.eprintln("nothing to move"); return 3 }
+            }
+            // What ran in each frame, for the frames that stall. The rest of `next` is layout, showing the picture and the wait for events.
+            let send_ns:u64 = 0
+            let on_ns:u64 = 0
+            let draw_ns:u64 = 0
+            let cpu = std.sys.HostTelemetry.sample().proc_cpu_ns
+            for i in 0..270 {
+                on_ns = 0
+                draw_ns = 0
+                let msg = if c.zooms { app.Msg.Zoom(c.zoom+(if i%60 < 30 { (i%30).to_i32() } else { 30-(i%30).to_i32() })*c.zoom/30,0.0,0.0) }
+                    else if c.moves { app.Msg.Drag(ui.DragEvent { kind:.Move,x:720.0+(i%120).to_f32(),y:450.0+(i%50).to_f32(),..hold }) }
+                    else if c.drag { app.Msg.Nudge(if i%2 == 0 { 1 } else { -1 },0) } else { app.Msg.Pan(if i%120 < 60 { 2.0 } else { -2.0 },0.0) }
+                let _ = r.send(mut m, ui.app.MAIN, move msg, { mut m, move x, mut c => on(mut m, move x, mut c) })
+                send_ns = std.perf.now_ns()-last
+                let open = r.next(mut m,
+                    { m, mut sh => sh.window_with(ui.app.MAIN, "frame bench", ui.app.WindowSpec {
+                        kind: .Standard { initial_size: ui.Size { w: 1440.0, h: 900.0 }, min: .Some(ui.Size { w: 900.0, h: 600.0 }) }, theme: .Light }) },
+                    { _, m, mut v => { let t = std.perf.now_ns(); runtime.draw(m, mut v); draw_ns += std.perf.now_ns()-t } },
+                    { mut m, move x, mut c => { let t = std.perf.now_ns(); on(mut m, move x, mut c); on_ns += std.perf.now_ns()-t } })
+                if !open { return 1 }
+                let now = std.perf.now_ns()
+                let used = std.sys.HostTelemetry.sample().proc_cpu_ns
+                if i >= 30 { ns.push(now-last); work.push(used-cpu) }
+                if i >= 30 && now-last > STALL_NS {
+                    std.sys.Stdio.eprintln("{\"stall\":$i,\"at\":$now,\"total\":${now-last},\"send\":$send_ns,\"on\":$on_ns,\"draw\":$draw_ns,\"cpu\":${used-cpu}}")
+                }
+                cpu = used
+                last = now
+            }
+            // The declaration alone, without the window.
+            let v = ui.View.new<app.Msg>(32768,1440.0,900.0)
+            let draws:Vec<u64> = []
+            for i in 0..60 {
+                v.begin()
+                let t = std.perf.now_ns()
+                runtime.draw(m,mut v)
+                if i >= 10 { draws.push(std.perf.now_ns()-t) }
+            }
+            let a = std.json.encode<Vec<u64>>(ns)
+            let b = std.json.encode<Vec<u64>>(draws)
+            let w = std.json.encode<Vec<u64>>(work)
+            let mode = if c.drag { "drag" } else if c.look { "look" } else if c.path { "path" } else if c.work { "work" } else if c.zooms { "zoom" } else if c.moves { "move" } else { "pan" }
+            std.sys.Stdio.eprintln("{\"boards\":${c.boards},\"layers\":${c.layers},\"zoom\":${c.zoom},\"mode\":\"$mode\",\"from\":$from,\"to\":$last,\"nodes\":${v.node_count()},\"frame\":$a,\"cpu\":$w,\"draw\":$b}")
+        }
+        0
+    }
+}

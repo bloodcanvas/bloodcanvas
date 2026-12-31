@@ -1,0 +1,182 @@
+namespace app.tests
+
+fn needing(state:str,say:str,step:str,command:str) -> str {
+    "{\"api\":1,\"workspace\":\"w\",\"agent\":\"\",\"seq\":0,\"busy\":false,\"need\":{\"state\":\"$state\",\"say\":\"$say\",\"step\":\"$step\",\"command\":\"$command\"}}"
+}
+
+fn started(args:Vec<str>) -> Desk {
+    let d = Desk { s:app.State.new(),calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut d.s,fast.Start { args:args.clone() },mut fx)
+    hear(mut d,move fx)
+    d
+}
+
+test "what an assistant needs is said, the words stay, and it goes away by itself" {
+    for state in ["missing","out","offline","old","broken"] {
+        let d = started(["--canvas-server"])
+        act(mut d,.Say("做一个报名页"))
+        let _ = reply(mut d,"/v1/state",needing(state,"反重力还没有登录。","在终端运行下面这行。","agy login"))
+        assert app.need_now(d.s).say == "反重力还没有登录。" && app.need_now(d.s).command == "agy login"
+        let _ = reply(mut d,"/v1/sync",DONE)
+        act(mut d,.SendChat)
+        assert waiting(d,"/v1/chat") == 0 && d.s.link.it.text == "做一个报名页" && d.s.note.it == "反重力还没有登录。"
+        // Asked again soon, not only every ten seconds.
+        beat(mut d)
+        beat(mut d)
+        let _ = reply(mut d,"/v1/state",HELLO)
+        assert app.need_now(d.s).say.is_empty()
+        act(mut d,.SendChat)
+        assert waiting(d,"/v1/chat")+waiting(d,"/v1/sync") == 1
+    }
+}
+
+test "a first request that is refused leads back to the start page, with its words" {
+    for blank in [false,true] {
+        let d = blank_desk()
+        if blank { act(mut d,.Ui(.Start(false))) }
+        assert app.asking(d.s) == !blank
+        act(mut d,.Say("做一个报名页"))
+        act(mut d,.SendChat)
+        assert !app.asking(d.s)
+        if waiting(d,"/v1/sync") > 0 { let _ = reply(mut d,"/v1/sync",DONE) }
+        let _ = reply(mut d,"/v1/chat","{\"ok\":false,\"error\":\"反重力还没有登录。\"}")
+        // Somebody who chose an empty canvas stays there.
+        assert app.asking(d.s) == !blank && d.s.link.it.text == "做一个报名页" && d.s.note.it == "反重力还没有登录。"
+        // What to do about it is asked for at once, not at the next turn some seconds later.
+        let _ = reply(mut d,"/v1/state",needing("out","反重力还没有登录。","在终端运行下面这行。","agy login"))
+        assert app.need_now(d.s).command == "agy login"
+    }
+}
+
+test "a quota that is used up is said, and asking is still possible" {
+    let d = started([])
+    let _ = reply(mut d,"/v1/state",needing("limited","反重力的额度用完了，约 3 小时后恢复。","恢复后直接发送。",""))
+    let _ = reply(mut d,"/v1/sync",DONE)
+    act(mut d,.Say("做一个报名页"))
+    act(mut d,.SendChat)
+    assert !app.need_now(d.s).say.is_empty() && waiting(d,"/v1/chat")+waiting(d,"/v1/sync") == 1
+}
+
+test "without a server the app says that it starts, then what to do" {
+    let d = started(["--canvas-server"])
+    act(mut d,.Say("做一个报名页"))
+    assert app.need_now(d.s).state == "starting"
+    for _ in 0..4 { lose(mut d,"/v1/state"); beat(mut d) }
+    let n = app.need_now(d.s)
+    assert n.say == "画图用的本机服务没有启动。" && n.step.contains("自动重试") && n.command.is_empty()
+    act(mut d,.SendChat)
+    assert d.s.link.it.text == "做一个报名页" && d.s.note.it == n.say
+    // Someone who starts the server by hand reads how.
+    let d = started([])
+    for _ in 0..4 { lose(mut d,"/v1/state"); beat(mut d) }
+    assert app.need_now(d.s).command.contains("tools/mcp/server.py")
+    let _ = reply(mut d,"/v1/state",HELLO)
+    assert app.need_now(d.s).say.is_empty()
+}
+
+test "what the Mac app says about its server has a step too" {
+    for (trouble,word,command) in [("需要 Python 3.9：在终端运行 xcode-select --install","Python","xcode-select --install"),("数据目录不可写，助手无法启动","不能写入",""),("应用文件不完整，请重新下载并安装，画过的内容不会丢","不完整",""),("助手启动后退出，原因见数据目录的 server.log","没有启动","")] {
+        let d = started(["--canvas-server"])
+        let _ = reply(mut d,"/v1/state","{\"api\":1,\"trouble\":\"$trouble\"}")
+        let n = app.need_now(d.s)
+        assert n.say.contains(word) && n.command == command && !n.step.is_empty() && !n.say.contains("server.log")
+    }
+}
+
+test "with nothing installed the maker's page can be opened, and it is told when it can't" {
+    let d = started(["--canvas-server"])
+    let _ = reply(mut d,"/v1/state",needing("missing","这台 Mac 上没有找到反重力或 Codex，画图要用其中一个。","在终端运行下面这行，装好后这里会自动接上。","curl -fsSL https://antigravity.google/cli/install.sh | bash"))
+    let p = pane_of(d.s,1280.0,820.0)
+    let guides = app.compose_box("start").child("need").child("guides")
+    for key in ["agy","codex"] { assert place_of(p,guides.child(key)).w > 40.0 }
+    act(mut d,.Ui(.InstallGuide("claude")))
+    assert waiting(d,"/v1/guide") == 0
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.InstallGuide("codex")))
+    assert reply(mut d,"/v1/guide","{\"ok\":false,\"error\":\"打不开浏览器\"}").body.contains("codex")
+    assert d.s.note.it == "打不开浏览器" && d.s.link.it.text == "做一个订场 App"
+}
+
+test "words that were not sent are there after a restart" {
+    let d = started([])
+    act(mut d,.Say("做一个报名页"))
+    let later = fast.load<app.State>(std.bytes.of_str(std.json.encode<app.State>(d.s))) ?? app.State.new()
+    app.begin(mut later,fast.Start { restored:true },mut fast.Fx.new<app.Msg>())
+    assert later.link.it.text == "做一个报名页"
+    // An invitation to a team is a secret.
+    act(mut d,.Say(" https://team.example/j/abcdef"))
+    assert d.s.words.is_empty() && !std.json.encode<app.State>(d.s).contains("abcdef")
+    // Those in line as well, and nothing that went out.
+    let d = desk()
+    let _ = connect(mut d)
+    for t in ["第一句","第二句","第三句"] { act(mut d,.Say(t.clone())); act(mut d,.SendChat) }
+    assert d.s.words == "第二句\n第三句"
+}
+
+test "the card fits its place, and the command can be copied" {
+    let long = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    for size in [(1440.0f32,900.0f32),(500.0,700.0),(375.0,700.0)] {
+        let (w,h) = size
+        let place = if w < app.WIDE { "first" } else { "start" }
+        let d = started(["--canvas-server"])
+        let _ = reply(mut d,"/v1/state",needing("missing","这台 Mac 上没有找到反重力或 Codex，画图要用其中一个。","在终端运行下面这行，装好后这里会自动接上。",long.clone()))
+        let p = pane_of(d.s,w,h)
+        let need = app.compose_box(place).child("need")
+        let all = p.w.rect_of(need) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        let command = p.w.rect_of(need.child("command")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        let copy = p.w.rect_of(need.child("command").child("copy")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        assert copy.w > 0.0 && copy.x+copy.w <= all.x+all.w && all.x >= 0.0 && all.x+all.w <= w
+        // As tall as it was reckoned, so nothing below it is covered.
+        let last = p.w.rect_of(need.child("guides")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        assert last.h > 0.0 && last.y >= command.y+command.h && (last.y+last.h-all.y-all.h).abs() < 1.0
+        act(mut d,.Ui(.CopyWords(long.clone())))
+        assert d.s.note.it == "已复制"
+    }
+}
+
+test "a run says what it waits for, and three directions with the same fault say it once" {
+    let d = desk()
+    let _ = connect(mut d)
+    let run = app.Run { run:"r-1",batch:"b-1",state:"working",hold:"没有网络，连上后自动继续" }
+    deliver(mut d,1,item(1,"run",std.json.encode<app.Run>(run)))
+    let (title,live,_) = app.batch_title(d.s,"b-1")
+    assert title == "没有网络，连上后自动继续" && live
+    for i in 1..4u64 { deliver(mut d,i+1,item(i+1,"run",std.json.encode<app.Run>(app.Run { run:"r-$i",batch:"b-1",of:3,direction:i,state:"failed",screens:[app.RunScreen { key:"a",name:"首页" }],error:"反重力的额度用完了。恢复后点「重试」。" }))) }
+    let shown:u64 = 0
+    for r in d.s.link.it.runs { if app.run_shown(d.s,r) { shown += 1 } }
+    let (title,live,bad) = app.batch_title(d.s,"b-1")
+    assert shown == 1 && title == "没有画成" && !live && bad
+}
+
+test "beside a request that met the limit it is not said a second time" {
+    let d = desk()
+    let _ = connect(mut d)
+    let limited = needing("limited","反重力的额度用完了。","恢复后直接发送。","")
+    for _ in 0..10 { beat(mut d) }
+    let _ = reply(mut d,"/v1/state",limited)
+    assert app.need_beside(d.s,300.0) > 0.0
+    deliver(mut d,1,item(1,"run",std.json.encode<app.Run>(app.Run { run:"r-1",state:"failed",error:"反重力的额度用完了。恢复后点「重试」。" })))
+    assert app.need_beside(d.s,300.0) == 0.0
+    // With a quicker way on there is something to add.
+    d.s.link.it.need.command = "codex login"
+    assert app.need_beside(d.s,300.0) > 0.0
+}
+
+test "no line ends with an opening bracket" {
+    for w in 60..200 { for line in app.wrap_lines("额度用完了，约 3 小时后恢复。恢复后点「重试」。",12.0,w.to_f32()) { assert !line.ends_with("「") } }
+}
+
+test "in an open project a lost server is said once, not in two ways" {
+    let d = started(["--canvas-server"])
+    d.s.others.push(app.Frame { id:9,x:2000,y:0,board:app.Board { paper:0,layers:[app.shape("rect",10,10,40,40,1)] } })
+    for _ in 0..5 {
+        let p = pane_of(d.s,1280.0,820.0)
+        let write = app.compose_box("side").child("write")
+        assert !app.asking(d.s) && !app.need_now(d.s).say.is_empty()
+        assert place_of(p,app.compose_box("side").child("need")).h > 20.0
+        assert place_of(p,write.child("under")).h > 0.0 && place_of(p,write.child("under").child("status")).w == 0.0
+        lose(mut d,"/v1/state")
+        beat(mut d)
+    }
+}

@@ -1,0 +1,27 @@
+namespace app
+
+// The limits that more than one file checks. A limit that only one file needs stays in that file.
+
+/// Layers on one board. A `Selection` has one bit for each.
+const MOST_LAYERS:u64 = 256
+/// The index that stands for "no layer". It is above every real one, so `i < layers.len()` rules it out too.
+const NO_LAYER:u64 = MOST_LAYERS
+/// Width and height of a board, and the longest radius, gap or padding, in px.
+const MOST_SIDE:i32 = 4096
+/// Bytes of the words on one layer, and of a board's name.
+const MOST_WORDS:u64 = 256
+/// Bytes of one remark about a page or a layer.
+const MOST_REMARK:u64 = 1000
+/// Bytes of the wish a design is made from.
+const MOST_BRIEF:u64 = 2048
+
+// What is read from outside, in bytes. Longer text is turned down before it is parsed.
+
+/// A short answer of a model or of the bridge.
+const MOST_REPLY:u64 = 65536
+/// A proposal, a scope, a list of comments or a chat answer.
+const MOST_MESSAGE:u64 = 1048576
+/// One board or picture that was pasted, or a page an assistant made.
+const MOST_BODY:u64 = 8388608
+/// A whole project with its pictures.
+const MOST_PROJECT:u64 = 16777216

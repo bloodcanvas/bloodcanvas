@@ -1,0 +1,159 @@
+namespace app.tests
+
+fn pick_all(mut r:Rig,ids:Vec<u64>) { for k in 0..ids.len() { let l = r.p.s.doc.layers[ids[k]].clone(); click(mut r,on_screen(r,(l.x+l.w/2).to_f32(),(l.y+l.h/2).to_f32()),if k == 0 { 0 } else { SHIFT }) } }
+
+test "several selected layers are stretched together from any corner" {
+    let r = rig([boxed(100,100,40,40),boxed(200,160,60,40)])
+    pick_all(mut r,[0,1])
+    assert app.count(r.p.s) == 2
+    r.p.s.snap = false
+    pull(mut r,on_screen(r,260.0,200.0),on_screen(r,420.0,300.0),0)
+    assert is_at(r,0,100,100,80,80) && is_at(r,1,300,220,120,80) && r.p.s.past.it.len() == 1
+}
+
+test "arrow keys in a row are one step to undo, and another selection starts a new one" {
+    let r = rig([boxed(100,100,40,40),boxed(200,100,40,40)])
+    pick_all(mut r,[0])
+    for _ in 0..5 { host(mut r,ui.engine.EV_KEY,0,ui.engine.HOST_KEY_RIGHT,0) }
+    host(mut r,ui.engine.EV_KEY,SHIFT,ui.engine.HOST_KEY_DOWN,0)
+    assert is_at(r,0,105,110,40,40) && r.p.s.past.it.len() == 1
+    pick_all(mut r,[1])
+    host(mut r,ui.engine.EV_KEY,0,ui.engine.HOST_KEY_LEFT,0)
+    assert is_at(r,1,199,100,40,40) && r.p.s.past.it.len() == 2
+    letter(mut r,122,CMD)
+    letter(mut r,122,CMD)
+    assert is_at(r,0,100,100,40,40) && is_at(r,1,200,100,40,40)
+}
+
+test "option and a letter line up what is selected, control option evens the gaps" {
+    let r = rig([boxed(100,100,40,40),boxed(160,130,60,20),boxed(300,90,40,60)])
+    pick_all(mut r,[0,1,2])
+    key(mut r,119,OPT)
+    assert is_at(r,0,100,90,40,40) && is_at(r,1,160,90,60,20) && is_at(r,2,300,90,40,60)
+    key(mut r,104,OPT+CTRL)
+    assert is_at(r,1,190,90,60,20)
+    key(mut r,97,OPT)
+    assert is_at(r,0,100,90,40,40) && is_at(r,1,100,90,60,20) && is_at(r,2,100,90,40,60)
+    for _ in 0..3 { letter(mut r,122,CMD) }
+    assert is_at(r,2,300,90,40,60) && is_at(r,1,160,130,60,20)
+}
+
+test "tidying up makes a row or a grid with the same gaps" {
+    let r = rig([boxed(100,100,40,40),boxed(150,106,40,40),boxed(210,96,40,40)])
+    pick_all(mut r,[0,1,2])
+    key(mut r,116,OPT+CTRL)
+    assert is_at(r,0,100,96,40,40) && is_at(r,1,160,96,40,40) && is_at(r,2,220,96,40,40)
+    let g = rig([boxed(100,100,40,40),boxed(163,104,40,40),boxed(98,170,40,40),boxed(160,165,40,40)])
+    pick_all(mut g,[0,1,2,3])
+    key(mut g,116,OPT+CTRL)
+    assert is_at(g,0,98,100,40,40) && is_at(g,1,161,100,40,40) && is_at(g,2,98,161,40,40) && is_at(g,3,161,161,40,40)
+    assert g.p.s.past.it.len() == 1
+}
+
+test "a number sets the opacity, and the command key with plus or minus zooms" {
+    let r = rig([boxed(100,100,40,40)])
+    letter(mut r,53,0)
+    assert r.p.s.doc.layers[0].opacity == 100
+    pick_all(mut r,[0])
+    letter(mut r,53,0)
+    assert r.p.s.doc.layers[0].opacity == 50
+    letter(mut r,48,0)
+    assert r.p.s.doc.layers[0].opacity == 100
+    key(mut r,61,CMD)
+    assert r.p.s.zoom == 125
+    key(mut r,45,CMD)
+    key(mut r,45,CMD)
+    assert r.p.s.zoom == 90
+}
+
+test "a layer goes one step up or down past what it crosses" {
+    let r = rig([boxed(100,100,80,80),boxed(300,300,40,40),boxed(120,120,80,80)])
+    click(mut r,on_screen(r,105.0,105.0),0)
+    key(mut r,93,CMD)
+    assert r.p.s.pick == 2 && is_at(r,2,100,100,80,80) && is_at(r,0,300,300,40,40)
+    key(mut r,91,CMD)
+    assert r.p.s.pick == 1 && is_at(r,1,100,100,80,80) && is_at(r,2,120,120,80,80)
+    key(mut r,93,CMD)
+    assert r.p.s.doc.layers.len() == 3 && r.p.s.pick == 2
+}
+
+test "a dragged layer stops where the gaps beside it are even, and both are written there" {
+    let r = rig([boxed(40,100,40,40),boxed(110,110,40,40),boxed(300,300,40,40)])
+    // 30 apart: the third one stops 30 after the second.
+    pull(mut r,on_screen(r,320.0,320.0),on_screen(r,203.0,123.0),0)
+    assert r.p.s.doc.layers[2].x == 180
+    let from = on_screen(r,200.0,120.0)
+    down(mut r,from,0)
+    move_to(mut r,(from.0+30.0,from.1),0)
+    move_to(mut r,(from.0+2.0,from.1+1.0),0)
+    let n:u64 = 0
+    for g in app.guides(r.p.s) { if g.label == 30 { n += 1 } }
+    assert n >= 2
+    up(mut r,(from.0+2.0,from.1+1.0),0)
+}
+
+fn board_at(id:u64,x:i32) -> app.Frame { app.Frame { id,x,y:0,board:app.Board { paper:1,w:100,h:100,layers:[] } } }
+
+fn title_at(r:Rig,x:i32) -> (f32,f32) { let p = on_screen(r,(x+20).to_f32(),0.0); (p.0,p.1-10.0) }
+
+test "boards picked together move together, by hand and with the arrows, and one undo brings them back" {
+    let r = rig([])
+    r.p.s.doc.w = 100
+    r.p.s.doc.h = 100
+    r.p.s.others = [board_at(7,150),board_at(8,300)]
+    r.p.s.next_id = 9
+    r.p.w.invalidate()
+    present(mut r.p)
+    click(mut r,title_at(r,0),0)
+    click(mut r,title_at(r,150),SHIFT)
+    assert app.picked_pages(r.p.s).len() == 2
+    let one = r.p.s.active
+    // By hand: both by 50, the third stays.
+    pull(mut r,title_at(r,150-r.p.s.bx),title_at(r,200-r.p.s.bx),0)
+    assert board_x(r,1) == 50 && board_x(r,7) == 200 && board_x(r,8) == 300 && r.p.s.past.it.len() == 1
+    assert app.picked_pages(r.p.s).len() == 2
+    for _ in 0..3 { host(mut r,ui.engine.EV_KEY,SHIFT,ui.engine.HOST_KEY_RIGHT,0) }
+    assert board_x(r,1) == 80 && board_x(r,7) == 230 && r.p.s.past.it.len() == 2
+    letter(mut r,122,CMD)
+    assert board_x(r,1) == 50 && board_x(r,7) == 200
+    letter(mut r,122,CMD)
+    assert board_x(r,1) == 0 && board_x(r,7) == 150 && one == 7
+}
+
+fn board_x(r:Rig,id:u64) -> i32 {
+    if r.p.s.active == id { return r.p.s.bx }
+    for f in r.p.s.others { if f.id == id { return f.x } }
+    0-1
+}
+
+test "the marks beside pages being drawn are large enough to press" {
+    let p = sample_pane()
+    let d = blank_desk()
+    let one = made_by(run_body("r-1",1,2,"working","一",two_screens("drawing","waiting")),"agy","Gemini 4 Neon")
+    let two = made_by(run_body("r-2",2,2,"working","二",two_screens("failed","drawing")),"codex","GPT")
+    deliver(mut d,2,"${item(1,"run",one)},${item(2,"run",two)}")
+    p.s = d.s.clone()
+    tell(mut p,.Ui(.Visit("agy",1100.0,900.0)))
+    // Left are two of the conversation, which has its own owner.
+    assert small_ones(p).replace("重画 首页 34.0x22.0 ","").replace("选择风格，现在是 自动 53.0x24.0 ","") == ""
+}
+
+test "a button that is higher than its row can be pressed at its edge" {
+    let v = ui.Scene.open<app.Msg>(64,200.0,200.0)
+    let s = app.State.new()
+    let shell = ui.FakeShell {}
+    let _ = v.step_with(s,mut shell,ui.OutlineText {},low_row)
+    let r = v.rect_of(ui.key("low").child("row").child("press")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+    assert r.h == 28.0 && r.y == 38.0
+    for y in [r.y+1.0,r.y+27.0] {
+        s.detail = false
+        for ev in [ui.Input.Move { x:r.x+9.0,y },ui.Input.Down { x:r.x+9.0,y },ui.Input.Up { x:r.x+9.0,y }] { v.input_with(mut s,ev,low_row,pane_on) }
+        assert s.detail
+    }
+}
+
+fn low_row(s:app.State,mut v:ui.View<app.Msg>) {
+    v.col("low",ui.Box { pad:ui.Insets.all(40.0) }) { mut v =>
+        v.row("row",ui.Box { h:.Fixed(24.0),align:.Center }) { mut v => app.push_button(mut v,"press","停止",0,48.0,app.Msg.Ui(.Detail)) }
+    }
+}

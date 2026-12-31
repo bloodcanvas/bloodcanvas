@@ -1,0 +1,240 @@
+namespace app
+
+@derive(std.Json)
+pub struct Layer {
+    pub kind: str
+    pub x: i32
+    pub y: i32
+    pub w: i32
+    pub h: i32
+    pub ink: u64
+    pub text: str = ""
+    pub id:u64 = 0
+    pub action:str = ""
+    pub target:u64 = 0
+    pub radius:i32 = 0
+    pub hidden:bool = false
+    pub locked:bool = false
+    pub image:str = ""
+    pub preview:Vec<u32> = []
+    pub parent:u64 = 0
+    pub flow:str = ""
+    pub width_mode:str = "fixed"
+    pub fixed_w:i32 = 0
+    pub fixed_offset:i32 = 0
+    pub gap:i32 = 8
+    pub padding:i32 = 12
+    pub opacity:i32 = 100
+    pub stroke:i32 = 0
+    pub stroke_ink:u64 = 0
+    pub weight:i32 = 700
+    pub align:str = "left"
+    pub lines:i32 = 120
+    pub fit:str = "fit"
+    /// Of a `line` or a `path`: see line.blood and path.blood.
+    pub points:Vec<i32> = []
+    pub dash:bool = false
+    pub head:str = ""
+    pub tail:str = ""
+    /// Of an `icon` or a `button`: a name in glyph.blood.
+    pub icon:str = ""
+    /// Of a `rect`, `circle` or `button`: 0 to 3, and the colour at the bottom of a two-colour fill.
+    pub shadow:i32 = 0
+    pub ink2:Option<u64> = .None
+    /// Of a `path`: see path.blood.
+    pub smooth:bool = false
+    pub area:bool = false
+}
+
+@derive(std.Json)
+pub struct Board {
+    pub paper: u64
+    pub layers: Vec<Layer>
+    pub w:i32 = 480
+    pub h:i32 = 600
+    pub name:str = ""
+    pub next_id:u64 = 1
+    /// The Mermaid text this board was drawn from, if any.
+    pub source:str = ""
+}
+
+pub fn rgb(i: u64) -> u32 {
+    if i >= CUSTOM { return (i-CUSTOM).to_u32() }
+    let colors:[u32;16] = [0x171822,0xfffcf2,0x354bff,0xd4ff42,0xff5935,0xffb5ca,0x00775f,0x88dfff,0xffffff,0xf3f5f9,0xdfe4ec,0x5b677e,0x273344,0xaab8ca,0xe7ecff,0xb4fa53]
+    colors[i % 16]
+}
+
+fn hex(i: u64) -> str {
+    if i >= CUSTOM {
+        let digits = "0123456789abcdef"
+        let out = ""
+        for k in 0..6 {
+            let d = ((i-CUSTOM) >> ((5-k)*4))%16
+            out.push(digits[d..d+1])
+        }
+        return out
+    }
+    let colors = ["171822","fffcf2","354bff","d4ff42","ff5935","ffb5ca","00775f","88dfff","ffffff","f3f5f9","dfe4ec","5b677e","273344","aab8ca","e7ecff","b4fa53"]
+    colors[i % 16].clone()
+}
+
+pub fn shape(kind: str, x: i32, y: i32, w: i32, h: i32, ink: u64) -> Layer {
+    Layer { kind: kind.clone(), x,y,w,h,ink }
+}
+
+fn type_line(t: str, x: i32, y: i32, size: i32, ink: u64) -> Layer {
+    Layer { kind: "text", x,y,w: 480-x,h:size,ink,text:t.clone() }
+}
+
+pub fn compose(title: str, mode: u64) -> Board {
+    let bg: u64 = if mode == 0 { 2 } else { 1 }
+    let fg: u64 = if mode == 0 { 1 } else { 0 }
+    let a: Vec<Layer> = []
+    a.push(type_line("FORM    /    STUDIES                                           N°  01",26,22,13,fg))
+    a.push(shape("rect",26,52,428,2,fg))
+    let size: i32 = 90
+    while size > 8 && fast.width(title,size.to_f32()) > 432.0 { size -= 1 }
+    let headline = type_line(title,22,64,size,fg)
+    headline.w = fast.width(title,size.to_f32()).to_i32()+8
+    a.push(move headline)
+    if mode == 0 {
+        for i in 0..9 {
+            let k = i.to_i32()
+            a.push(shape("circle",30+24*k,182+10*k,240,240,if i%2 == 0 { 3 } else { 2 }))
+        }
+        a.push(shape("circle",308,348,68,68,0))
+    } else {
+        for i in 0..8 {
+            let k = i.to_i32()
+            a.push(shape("rect",26+54*k,176+5*k*k,48,326-5*k*k,if i%3 == 0 { 0 } else { 4 }))
+        }
+    }
+    a.push(shape("rect",26,536,428,2,fg))
+    a.push(type_line("VISUAL RESEARCH      +      2026",26,554,14,fg))
+    Board { paper:bg, layers:move a }
+}
+
+// The board owns its id sequence. Preserve the first occurrence of every imported id.
+pub fn identify(mut d:Board) {
+    if d.layers.len() > MOST_LAYERS { return }
+    // Leave room for a full board of new ids below the JSON safe integer limit.
+    let max_id:u64 = 9007199254740735
+    if d.next_id == 0 || d.next_id > max_id { d.next_id = 1 }
+    for l in d.layers { if l.id >= d.next_id && l.id <= max_id { d.next_id = l.id+1 } }
+    let used:[u64;512] = [0;512]
+    for i in 0..d.layers.len() {
+        let id = d.layers[i].id
+        let slot = id%512
+        while used[slot] != 0 && used[slot] != id { slot = (slot+1)%512 }
+        if id == 0 || id > max_id || used[slot] == id {
+            d.layers[i].id = d.next_id
+            d.next_id += 1
+        } else { used[slot] = id }
+    }
+}
+
+fn parent_index(d:Board,i:u64) -> u64 {
+    let parent = d.layers[i].parent
+    if parent == 0 { return NO_LAYER }
+    for j in 0..d.layers.len() {
+        if d.layers[j].id == parent && d.layers[j].kind == "group" { return j }
+    }
+    NO_LAYER
+}
+
+// Include the layer itself. Malformed cycles never make a hidden layer visible.
+pub fn layer_alpha(d:Board,i:u64) -> f32 {
+    let j = i
+    let a = 1.0f32
+    for k in 0..d.layers.len() {
+        if d.layers[j].hidden || d.layers[j].opacity == 0 { return 0.0 }
+        a *= d.layers[j].opacity.to_f32()/100.0
+        j = parent_index(d,j)
+        if j == NO_LAYER { return a }
+    }
+    0.0
+}
+
+pub fn layer_visible(d:Board,i:u64) -> bool { layer_alpha(d,i) > 0.0 }
+
+pub fn layer_editable(d:Board,i:u64) -> bool {
+    let j = i
+    for k in 0..d.layers.len() {
+        if d.layers[j].hidden || d.layers[j].locked { return false }
+        j = parent_index(d,j)
+        if j == NO_LAYER { return true }
+    }
+    false
+}
+
+pub fn valid(d: Board) -> bool {
+    if !good_ink(d.paper) || d.layers.len() > MOST_LAYERS || d.w < 1 || d.h < 1 || d.w > MOST_SIDE || d.h > MOST_SIDE { return false }
+    if d.name.len() > MOST_WORDS || d.name.contains("\n") || d.name.contains("\r") { return false }
+    if d.source.len() > MAX_SOURCE { return false }
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        if !valid_line(l) || !valid_path(l) || !valid_look(l) { return false }
+        if l.kind != "rect" && l.kind != "circle" && l.kind != "text" && l.kind != "button" && l.kind != "ellipse" && l.kind != "image" && l.kind != "group" && l.kind != "line" && l.kind != "path" && l.kind != "icon" { return false }
+        if !good_ink(l.ink) || !good_ink(l.stroke_ink) || !good_type(l) || l.x < 0 || l.y < 0 || l.w < 1 || l.h < 1 || l.w > d.w || l.h > d.h { return false }
+        if l.x > d.w-l.w || l.y > d.h-l.h || l.text.len() > MOST_WORDS { return false }
+        if l.radius < 0 || l.radius > MOST_SIDE || l.stroke < 0 || l.stroke > MOST_SIDE || l.opacity < 0 || l.opacity > 100 { return false }
+        for j in 0..l.text.len() { if l.text.byte(j) < 32 { return false } }
+        if l.kind == "circle" && l.w != l.h { return false }
+        if l.kind == "text" && (l.h < 8 || l.h > 160) { return false }
+        if l.kind == "image" && !inline_png(l.image) { return false }
+        if l.width_mode != "fixed" && l.width_mode != "fill" { return false }
+        if l.fixed_w < 0 || l.fixed_w > MOST_SIDE || l.fixed_offset < -MOST_SIDE || l.fixed_offset > MOST_SIDE { return false }
+        if l.gap < 0 || l.gap > MOST_SIDE || l.padding < 0 || l.padding > MOST_SIDE { return false }
+        let j = i
+        for k in 0..d.layers.len() {
+            if d.layers[j].parent == 0 { break }
+            j = parent_index(d,j)
+            if j == NO_LAYER || j == i || k+1 == d.layers.len() { return false }
+        }
+    }
+    true
+}
+
+pub fn svg(d: Board) -> str {
+    let family = TYPE_STACK.replace("'","")
+    let out = "<svg xmlns='http://www.w3.org/2000/svg' width='${d.w}' height='${d.h}' viewBox='0 0 ${d.w} ${d.h}'><rect width='${d.w}' height='${d.h}' fill='#${hex(d.paper)}'/>"
+    out.push(look_defs(d))
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        let alpha = layer_alpha(d,i)
+        if l.kind == "group" || alpha <= 0.0 { continue }
+        let c = hex(l.ink)
+        let border = if l.stroke > 0 { " stroke='#${hex(l.stroke_ink)}' stroke-width='${l.stroke}'" } else { "" }
+        let words = if l.kind == "text" { clipped(l) } else if l.kind == "button" { clip_words(l,16,600,l.w-icon_room(l).to_i32()) } else { l.text.clone() }
+        let t = words.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+        if alpha < 1.0 { out.push("<g opacity='${alpha}'>") }
+        if l.kind == "text" {
+            let anchor = if l.align == "right" { " text-anchor='end'" } else if l.align == "center" { " text-anchor='middle'" } else { "" }
+            out.push("<text x='${l.x.to_f32()+l.w.to_f32()*type_side(l)}' y='${l.y.to_f32()+l.h.to_f32()*BASELINE}' fill='#${c}' font-family='${family}' font-weight='${l.weight}'${anchor} font-size='${l.h}' xml:space='preserve'>${t}</text>")
+        } else if l.kind == "line" { out.push(line_svg(l)) }
+        else if l.kind == "path" { out.push(path_svg(l)) }
+        else if l.kind == "icon" { out.push(icon_svg(l)) }
+        else if l.kind == "image" {
+            if inline_png(l.image) {
+                out.push("<image x='${l.x}' y='${l.y}' width='${l.w}' height='${l.h}' preserveAspectRatio='${if l.fit == "fill" { "xMidYMid slice" } else { "none" }}' href='${l.image}'/>")
+            }
+        } else if l.kind == "ellipse" || l.kind == "circle" {
+            let rx = std.num.max(0.0f32,(l.w-l.stroke).to_f32()*0.5)
+            let ry = std.num.max(0.0f32,(l.h-l.stroke).to_f32()*0.5)
+            out.push("<ellipse cx='${l.x.to_f32()+l.w.to_f32()*0.5}' cy='${l.y.to_f32()+l.h.to_f32()*0.5}' rx='${rx}' ry='${ry}' fill='${fill_svg(l)}'${border}/>")
+        } else {
+            // The border lies inside the box, as on the canvas. SVG draws it along the middle.
+            let half = l.stroke.to_f32()*0.5
+            let side = std.num.max(0.0f32,l.w.to_f32()-2.0*half)
+            let tall = std.num.max(0.0f32,l.h.to_f32()-2.0*half)
+            out.push("<rect x='${tidy(l.x.to_f32()+half)}' y='${tidy(l.y.to_f32()+half)}' width='${tidy(side)}' height='${tidy(tall)}' rx='${tidy(std.num.max(0.0f32,l.radius.to_f32()-half))}' fill='${fill_svg(l)}'${border}/>")
+            if l.kind == "button" {
+                if !l.icon.is_empty() { out.push(icon_svg(l)) }
+                out.push("<text x='${l.x.to_f32()+(l.w.to_f32()+icon_room(l))*0.5}' y='${l.y.to_f32()+l.h.to_f32()*0.5}' fill='#${hex(l.stroke_ink)}' text-anchor='middle' dominant-baseline='central' font-family='${family}' font-size='16' font-weight='600'>${t}</text>")
+            }
+        }
+        if alpha < 1.0 { out.push("</g>") }
+    }
+    out.push("</svg>")
+    out
+}

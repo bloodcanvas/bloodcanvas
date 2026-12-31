@@ -1,0 +1,129 @@
+namespace app
+
+/// One row of the layer tree. A board has no `id`.
+@derive(Copy)
+pub struct TreeRow { pub frame:u64,pub slot:u64,pub at:u64 = 256,pub id:u64 = 0,pub depth:u64 = 0,pub kids:bool = false,pub open:bool = false,pub inside:bool = false }
+
+/// A container or board that is open in the tree. A board has no `id`.
+@derive(Copy, std.Default)
+pub struct Branch { pub frame:u64,pub id:u64 }
+
+fn is_open(s:State,frame:u64,id:u64) -> bool {
+    for b in s.shell.it.open { if b.frame == frame && b.id == id { return true } }
+    false
+}
+
+fn set_open(mut s:State,frame:u64,id:u64,on:bool) {
+    if is_open(s,frame,id) == on { return }
+    if on { s.shell.it.open.push(Branch { frame,id }); return }
+    let rest:Vec<Branch> = []
+    for b in s.shell.it.open { if b.frame != frame || b.id != id { rest.push(b) } }
+    s.shell.it.open = move rest
+}
+
+fn tree_layers(s:State,d:Board,frame:u64,slot:u64,mut out:Vec<TreeRow>) {
+    let n = d.layers.len()
+    // The children of layer `i` are a chain from first[i]; the board's own layers start at first[256].
+    let first:[u64;257] = [256;257]
+    let next:[u64;256] = [256;256]
+    let groups:Vec<u64> = []
+    for i in 0..n { if d.layers[i].kind == "group" { groups.push(i) } }
+    for i in 0..n {
+        let p:u64 = 256
+        if d.layers[i].parent != 0 { for g in groups { if d.layers[g].id == d.layers[i].parent { p = g; break } } }
+        // Front layers first, as they are seen. Pushing in order does that.
+        next[i] = first[p]
+        first[p] = i
+    }
+    for g in groups {
+        if d.layers[g].flow.is_empty() { continue }
+        let back:u64 = 256
+        let at = first[g]
+        while at != 256 { let to = next[at]; next[at] = back; back = at; at = to }
+        first[g] = back
+    }
+    let m = if slot == 0 { bits(s) } else { Selection {} }
+    let stack:Vec<TreeRow> = []
+    let at = first[256]
+    let depth:u64 = 1
+    let inside = false
+    while true {
+        if at == 256 {
+            let up = stack.pop() catch { _ => return }
+            at = next[up.at]
+            depth = up.depth
+            inside = up.inside
+            continue
+        }
+        let l = d.layers[at]
+        let kids = l.kind == "group" && first[at] != 256
+        let row = TreeRow { frame,slot,at,id:l.id,depth,kids,open:kids && is_open(s,frame,l.id),inside }
+        out.push(row)
+        if out.len() > 100000 { return }
+        if row.open {
+            stack.push(row)
+            inside = inside || contains_layer(m,at)
+            at = first[at]
+            depth += 1
+        } else { at = next[at] }
+    }
+}
+
+/// Everything the tree shows now: boards in the order they were made, front layers first.
+pub fn tree_rows(s:State) -> Vec<TreeRow> {
+    let slots:Vec<TreeRow> = [TreeRow { frame:s.active,slot:0 }]
+    for i in 0..s.others.len() { slots.push(TreeRow { frame:s.others[i].id,slot:i+1 }) }
+    for k in 1..slots.len() {
+        let i = k
+        while i > 0 && slots[i-1].frame > slots[i].frame { let t = slots[i]; slots[i] = slots[i-1]; slots[i-1] = t; i -= 1 }
+    }
+    let out:Vec<TreeRow> = []
+    for from in slots {
+        let r = from
+        r.kids = if r.slot == 0 { !s.doc.layers.is_empty() } else { !s.others[r.slot-1].board.layers.is_empty() }
+        r.open = r.kids && is_open(s,r.frame,0)
+        out.push(r)
+        if !r.open { continue }
+        if r.slot == 0 { tree_layers(s,s.doc,r.frame,0,mut out) } else { tree_layers(s,s.others[r.slot-1].board,r.frame,r.slot,mut out) }
+    }
+    out
+}
+
+// Selecting on the canvas opens the way to the layer in the tree.
+fn reveal(mut s:State) {
+    if s.pick >= s.doc.layers.len() { return }
+    let frame = s.active
+    set_open(mut s,frame,0,true)
+    let i = s.pick
+    for depth in 0..s.doc.layers.len() {
+        i = parent_index(s.doc,i)
+        if i == 256 { break }
+        let id = s.doc.layers[i].id
+        set_open(mut s,frame,id,true)
+    }
+}
+
+fn pick_row(mut s:State,frame:u64,id:u64,add:bool) {
+    activate(mut s,frame)
+    if s.active != frame { return }
+    if id == 0 { choose(mut s,256); return }
+    let i = layer_at(s.doc,id)
+    if i == 256 { return }
+    s.sticky.it = 0
+    if add { toggle(mut s,i) } else { choose(mut s,i) }
+}
+
+// Everything between the last picked row and this one.
+fn pick_range(mut s:State,frame:u64,id:u64) {
+    if s.active != frame || s.pick >= s.doc.layers.len() || id == 0 { pick_row(mut s,frame,id,false); return }
+    let from = s.doc.layers[s.pick].id
+    let m = Selection {}
+    let on = false
+    for r in tree_rows(s) {
+        if r.frame != frame || r.id == 0 { continue }
+        let edge = r.id == from || r.id == id
+        if edge || on { include_layer(mut m,r.at) }
+        if edge && from != id { if on { break }; on = true }
+    }
+    set_bits(mut s,m)
+}

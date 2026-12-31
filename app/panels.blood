@@ -1,0 +1,234 @@
+namespace app
+
+fn paragraph(mut v:ui.View<Msg>,key:str,t:str,color:u32) {
+    let st = v.style(ui.Style { font:ui.Font.sized(12.0,ui.FACE_MEDIUM),color:.Some(ui.Color.from_rgb(color,1.0)) })
+    v.col(key,ui.Box { gap:3.0 }) { mut v =>
+        for line in wrap_lines(t,12.0,212.0) { v.text_box("line-${v.node_count()}",line,.Fill,.Fixed(17.0),st) }
+    }
+}
+
+fn layer_name(l:Layer,i:u64) -> str {
+    let t = match l.kind {
+        "text" => "文字"
+        "group" => "容器"
+        "circle" => "圆形"
+        "ellipse" => "椭圆"
+        "button" => "按钮"
+        "image" => "图片"
+        "icon" => "图标"
+        "line" => "线条"
+        "path" => "曲线"
+        _ => "矩形"
+    }
+    let prefix = if l.hidden { "隐  " } else if l.locked { "锁  " } else if l.parent != 0 { "    " } else { "" }
+    if !l.text.is_empty() && l.text.len() <= 30 { return "${prefix}${l.text}" }
+    "${prefix}${t}  ${i+1}"
+}
+
+fn proof(mut v:ui.View<Msg>,d:Board,w:f32,h:f32,flat:bool) {
+    let z = std.num.max(0.01f32,std.num.min(w/d.w.to_f32(),h/d.h.to_f32()))
+    art_flat(mut v,d,z,0,flat)
+}
+
+fn insert_panel(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    label(mut v,"新增画板",15.0,0x262733)
+    v.row("presets",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"phone","App 390",false,.Blank(390,844))
+        btn(mut v,"web","Web 1440",false,.Blank(1440,900))
+    }
+    label(mut v,"图层",14.0,0x5b677e)
+    v.row("draw",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"rect","矩形",false,.Add("rect"))
+        btn(mut v,"circle","圆形",false,.Add("circle"))
+        btn(mut v,"ellipse","椭圆",false,.Add("ellipse"))
+    }
+    v.row("pen",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"rect","拖绘矩形 R",s.tool.it == "rect",.Tool("rect"))
+        btn(mut v,"ellipse","拖绘椭圆 O",s.tool.it == "ellipse",.Tool("ellipse"))
+    }
+    v.row("input",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"type","文字",false,.Add("text"))
+        btn(mut v,"note","便签",false,.Sticky)
+    }
+    label(mut v,"控件",14.0,0x5b677e)
+    v.row("controls",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"btn","按钮",false,.Add("button"))
+        btn(mut v,"field","输入框",false,.Widget("field"))
+        btn(mut v,"card","卡片",false,.Widget("card"))
+    }
+    v.row("navigation",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"nav","导航",false,.Widget("nav"))
+        btn(mut v,"list","列表项",false,.Widget("list"))
+        btn(mut v,"footer","底栏",false,.Widget("footer"))
+    }
+    label(mut v,"图片",14.0,0x5b677e)
+    if s.file_host.it || e.platform is .Web {
+        btn(mut v,"file","选择图片文件",true,.OpenFile("image"))
+    }
+    if !(e.platform is .Web) {
+    paragraph(mut v,"helper","打开 tools/transfer.html，选择图片并复制，再点下方按钮。",0x5b677e)
+    btn(mut v,"image","粘贴图片",false,.Import("image"))
+    }
+}
+
+fn copy_package(mut v:ui.View<Msg>,key:str,text:str,public:bool) {
+    btn(mut v,key,text,public,if public { Msg.Publish } else { Msg.ProjectCopy })
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button:.Left,.. } => .Send(Msg.Identity(ev.time_ns,public))
+            _ => .Pass
+        }
+    }
+}
+
+fn files_panel(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let files = s.file_host.it || e.platform is .Web
+    label(mut v,"演示与交付",15.0,0x262733)
+    let plan = delivery_plan(s)
+    if !plan.error.is_empty() { paragraph(mut v,"error",plan.error,0xe04436) }
+    else {
+        paragraph(mut v,"share","仅导出起点可达的 ${plan.pages.len()} 页。私有便签与隐藏图层不参与。",0x5b677e)
+        if !all_dead(plan).is_empty() { paragraph(mut v,"dead",all_dead(plan),0xe04436) }
+        copy_package(mut v,"html",if files { "导出独立 HTML" } else { "复制独立 HTML" },true)
+        if !files { paragraph(mut v,"save","将内容保存为 .html 文件，或使用 tools/transfer.html 下载。",0x5b677e) }
+    }
+    v.row("board",ui.Box { gap:4.0 }) { mut v =>
+        btn(mut v,"svg",if s.file_host.it { "保存 SVG" } else { "复制 SVG" },false,.Export)
+        btn(mut v,"copy","画板 JSON",false,.Copy)
+    }
+    label(mut v,"项目   ·   v${s.revision}",14.0,0x262733)
+    copy_package(mut v,"project",if s.file_host.it { "保存可编辑项目" } else { "复制可编辑项目" },false)
+    if files {
+        v.row("open",ui.Box { gap:4.0 }) { mut v =>
+            btn(mut v,"open","打开项目",false,.OpenFile("project"))
+            btn(mut v,"board","导入画板",false,.OpenFile("board"))
+        }
+        btn(mut v,"read","导入批注文件",false,.OpenFile("reviews"))
+    }
+    if !(e.platform is .Web) {
+    v.row("import",ui.Box { gap:4.0 }) { mut v =>
+        btn(mut v,"load","粘贴项目",false,.Import("project"))
+        btn(mut v,"board","粘贴画板",false,.Paste)
+    }
+    }
+    label(mut v,"评审批注    /    ${s.comments.len()}",14.0,0x262733)
+    if !(e.platform is .Web) { btn(mut v,"import-reviews","粘贴批注包",false,.Import("reviews")) }
+    for i in 0..s.comments.len() {
+        let c = s.comments[i]
+        if !c.about.is_empty() { continue }
+        paragraph(mut v,"review-${i}",c.text,if c.done { 0x929bae } else { 0x262733 })
+        v.row_ix(i,ui.Box { gap:4.0 }) { mut v =>
+            btn(mut v,"locate","定位",false,.Locate(i))
+            btn(mut v,"resolve",if c.done { "重新打开" } else { "标为处理" },c.done,.Resolve(i))
+        }
+    }
+}
+
+fn ai_panel(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    label(mut v,"设计原型",16.0,0x262733)
+    fast.field(mut v,e,"brief","描述用户要完成的任务",s.brief) { move t => Msg.Brief(move t) }
+    paragraph(mut v,"model","用本机 Qwen 起草页面计划，确认后由两个本机模型生成视觉方向。",0x5b677e)
+    v.row("generate",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"mobile","规划 App",true,.Plan(false))
+        btn(mut v,"web","规划 Web",true,.Plan(true))
+    }
+    if !s.jobs.it.is_empty() {
+        for i in 0..s.jobs.it.len() {
+            let j = s.jobs.it[i]
+            v.col("job-${i}",ui.Box { gap:6.0 }) { mut v =>
+                label(mut v,j.source,13.0,0x262733)
+                paragraph(mut v,"status",j.status,0x5b677e)
+                if !j.pending && j.pages.is_empty() { btn(mut v,"retry","单独重试",false,.Retry(i)) }
+            }
+        }
+        if s.jobs.it.len() == 2 && !s.jobs.it[0].plan.is_empty() && s.jobs.it[0].pages.is_empty() && s.jobs.it[1].pages.is_empty() && !s.jobs.it[0].pending && !s.jobs.it[1].pending {
+            btn(mut v,"offline-plan","按此计划离线创建",true,.PlanLocal)
+        }
+        v.row("queue",ui.Box { gap:5.0 }) { mut v =>
+            btn(mut v,"view","比较方案",true,.Compare(true))
+            btn(mut v,"stop","取消任务",false,.StopModels)
+        }
+    }
+    if count(s) == 1 || !s.changes.it.is_empty() {
+        label(mut v,"选区改稿",14.0,0x262733)
+        paragraph(mut v,"scope","仅发送需求、类型、颜色编号和圆角给本机 Qwen。",0x5b677e)
+        btn(mut v,"refine","调整选区配色与圆角",false,.Refine)
+        if !s.changes.it.is_empty() {
+            let p = s.changes.it[0]
+            if p.ready {
+                paragraph(mut v,"diff","画板 ${p.frame} · 图层 ${p.before.id}　#${hex(p.before.ink)} → #${hex(p.ink)}　圆角 ${p.before.radius} → ${p.radius}",0x354bff)
+                btn(mut v,"accept","应用到原选区",true,.ApplyPatch)
+            } else { label(mut v,if p.pending { "等待模型…" } else { "请求失败，可重新生成" },12.0,0x5b677e) }
+            btn(mut v,"drop","取消改稿",false,.DropPatch)
+        }
+    }
+    label(mut v,"离线示例",14.0,0x262733)
+    v.row("samples",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"app","夜跑报名",false,.Sample(false))
+        btn(mut v,"web","订单管理",false,.Sample(true))
+    }
+    if e.platform is .Desktop || e.platform is .Web {
+        label(mut v,"选区提案  ·  Codex",14.0,0x262733)
+        paragraph(mut v,"handoff","仅复制可编辑属性。请助手只改 intent 和 after。分享前检查文案，模型服务取决于助手设置。",0x5b677e)
+        if count(s) > 0 {
+            btn(mut v,"scope-export","复制选区 JSON",false,.ExportScope)
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { button:.Left,.. } => .Send(Msg.ScopeAt(ev.time_ns))
+                    _ => .Pass
+                }
+            }
+        }
+        if s.file_host.it || e.platform is .Web { btn(mut v,"proposal","导入修改提案",false,.OpenFile("proposal")) }
+        if e.platform is .Desktop { btn(mut v,"paste-proposal","粘贴修改提案",false,.Import("proposal")) }
+        if !s.pending_edits.it.is_empty() { change_list(mut v,s,212.0) }
+    }
+    label(mut v,"海报构图",14.0,0x262733)
+    v.row("posters",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"orbit","轨道",false,.Compose(0))
+        btn(mut v,"pulse","节奏",false,.Compose(1))
+        btn(mut v,"qwen","Qwen",false,.Generate)
+    }
+    btn(mut v,"prompt","复制当前画板提示词",false,.Prompt)
+}
+
+fn comparison(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let w = v.width()-e.safe.left-e.safe.right
+    let h = v.height()-e.safe.top-e.safe.bottom
+    let bg = fill(mut v,0xe9ebf1)
+    v.col("comparison",ui.Box { h:.Fill,style:bg,pad:e.safe }) { mut v =>
+        whole_frame(mut v,s,e,0)
+        v.row("header",ui.Box { h:.Fixed(56.0),gap:15.0,pad:ui.Insets.all(10.0),align:.Center }) { mut v =>
+            label(mut v,"首屏比稿",18.0,0x262733)
+            if s.jobs.it.len() == 2 && !s.jobs.it[0].pages.is_empty() && !s.jobs.it[1].pages.is_empty() {
+                let a = s.jobs.it[0].pages[s.jobs.it[0].start]
+                let b = s.jobs.it[1].pages[s.jobs.it[1].start]
+                if a.paper == b.paper && a.layers.len() == b.layers.len() { label(mut v,"风格相近",12.0,0x5b677e) }
+            }
+            v.space()
+            btn(mut v,"close","返回编辑",false,.Compare(false))
+        }
+        v.scroll("choices",ui.Box { h:.Fill }) { mut v =>
+            if w > 700.0 {
+                v.row("pair",ui.Box { h:.Fixed(std.num.max(560.0f32,h-60.0)),gap:10.0 }) { mut v =>
+                    for i in 0..s.jobs.it.len() { proposal_card(mut v,s.jobs.it[i],i,w*0.5-40.0,std.num.max(560.0f32,h-60.0),e.platform is .Web) }
+                }
+            } else {
+                for i in 0..s.jobs.it.len() { proposal_card(mut v,s.jobs.it[i],i,w-40.0,620.0,e.platform is .Web) }
+            }
+        }
+    }
+}
+
+fn proposal_card(mut v:ui.View<Msg>,c:Candidate,i:u64,w:f32,h:f32,flat:bool) {
+    let white = fill(mut v,0xffffff)
+    v.col("option-${i}",ui.Box { h:.Fixed(h),gap:10.0,align:.Center,pad:ui.Insets.all(12.0),style:white }) { mut v =>
+        label(mut v,c.source,15.0,0x262733)
+        paragraph(mut v,"status",c.status,0x5b677e)
+        if c.pages.len() > c.start {
+            proof(mut v,c.pages[c.start],w,h-300.0,flat)
+            paragraph(mut v,"intent",c.intent,0x5b677e)
+            btn(mut v,"apply","加入 ${c.pages.len()} 屏并设为起点",true,.Adopt(i))
+        } else if !c.pending { btn(mut v,"retry","重试",false,.Retry(i)) }
+    }
+}

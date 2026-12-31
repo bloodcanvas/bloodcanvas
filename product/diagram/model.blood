@@ -1,0 +1,74 @@
+namespace diagram
+
+/// What a text says, before any place or size.
+pub enum Diagram { Graph(Graph), Talk(Talk) }
+
+@derive(Copy, Eq, Show) pub enum Dir { Down, Up, Right, Left }
+
+/// A flowchart, or the entities and relationships of a database.
+pub struct Graph {
+    pub dir: Dir = .Down
+    pub entities: bool = false
+    pub dots: Vec<Dot> = []
+    /// Subgraphs. A parent comes before what it holds.
+    pub groups: Vec<Group> = []
+    pub edges: Vec<Edge> = []
+}
+
+@derive(Copy, Eq, Show) pub enum Form { Box, Round, Pill, Circle, Diamond, Hexagon, Slant, Cylinder, Module }
+
+pub struct Dot {
+    pub key: str
+    pub label: str
+    pub form: Form = .Box
+    pub group: Option<u64> = .None
+    pub rows: Vec<Row> = []
+}
+
+/// An attribute of an entity.
+@derive(Eq) pub struct Row { pub kind: str, pub name: str, pub note: str }
+
+pub struct Group { pub key: str, pub label: str, pub parent: Option<u64> }
+
+@derive(Copy, Eq, Show) pub enum Ref { Dot(u64), Group(u64) }
+
+pub struct Edge {
+    pub from: Ref
+    pub to: Ref
+    pub label: str = ""
+    pub tail: engine.Head = .Nothing
+    pub head: engine.Head = .Nothing
+    pub dashed: bool = false
+    pub thick: bool = false
+    /// Only keeps its ends apart (`~~~`).
+    pub hidden: bool = false
+    /// How many ranks apart the ends are at least.
+    pub span: u64 = 1
+}
+
+/// A sequence of messages.
+pub struct Talk { pub title: str = "", pub people: Vec<Person> = [], pub events: Vec<Event> = [] }
+
+pub struct Person { pub key: str, pub label: str, pub actor: bool = false }
+
+pub enum Event {
+    Say { from: u64, to: u64, text: str, dashed: bool, tail: engine.Head, head: engine.Head }
+    Note { side: engine.Side, first: u64, last: u64, text: str }
+    /// A block such as `alt`, the next part of one such as `else`, and its end.
+    Open { word: str, text: str }
+    Part { word: str, text: str }
+    Close
+}
+
+@derive(Copy, Eq, Show) pub enum Level { Error, Warning }
+
+/// Something in the text that can't be drawn. An error refuses the text; with a warning the rest is still drawn.
+@derive(Eq, Show) pub struct Problem { pub line: u64, pub level: Level, pub text: str }
+
+pub const MAX_TEXT: u64 = 262144
+pub const MAX_NODES: u64 = 2000
+pub const MAX_EDGES: u64 = 4000
+pub const MAX_LABEL: u64 = 2000
+pub const MAX_DEPTH: u64 = 16
+/// The most problems told at once.
+pub const MAX_PROBLEMS: u64 = 50

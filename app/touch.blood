@@ -1,0 +1,269 @@
+namespace app
+
+/// What the canvas remembers between pointer and key events. None of it is saved.
+@derive(std.Default)
+pub struct Touch {
+    /// Id of the layer whose words are edited in place, 0 for none.
+    typing:u64
+    /// Length of the undo list after the first typed letter: later letters join that step.
+    depth:u64
+    /// What the distances are measured to: 0 nothing, 1 the container, otherwise a layer index plus 2.
+    near:u64
+    /// The pointer over the canvas, see pointer_shape.blood.
+    pub shape:str = ""
+    /// The part of a zoom step below one percent.
+    wheel:f32
+    /// Ids and board of the last copy and its originals, so the next copy repeats the offset.
+    from:Vec<u64>
+    copies:Vec<u64>
+    board:u64
+    /// The revision the last step of an arrow key made. The next one joins it when nothing came between.
+    nudged:u64
+    nudged_pick:Vec<u64>
+    /// An empty text that waits for its first letter, and the id of the layer that such a text became. See text_tool.blood.
+    blank:Vec<Layer>
+    born:u64
+}
+
+/// The modifiers and options of one pointer event.
+@derive(Copy)
+struct Keys {
+    /// Shift: add to the selection, stay on one axis, keep the ratio.
+    add:bool = false
+    pan:bool = false
+    /// No snapping.
+    free:bool = false
+    copy:bool = false
+    centre:bool = false
+    deep:bool = false
+    /// Wait until the pointer has moved three points.
+    lazy:bool = false
+}
+
+// The layer on the way from `leaf` to the top that is a direct child of `scope` (256: the board).
+fn child_in(d:Board,leaf:u64,scope:u64) -> u64 {
+    let j = leaf
+    for depth in 0..d.layers.len() {
+        let p = parent_index(d,j)
+        if p == scope { return j }
+        if p == 256 { return 256 }
+        j = p
+    }
+    256
+}
+
+fn selected_above(s:State,leaf:u64) -> u64 {
+    let m = bits(s)
+    let j = leaf
+    for depth in 0..s.doc.layers.len() {
+        if j == 256 || contains_layer(m,j) { return j }
+        j = parent_index(s.doc,j)
+    }
+    256
+}
+
+// What a click on `leaf` means: a selected layer, else a neighbour of the selection, else the outermost group.
+fn pick_target(s:State,leaf:u64) -> u64 {
+    if leaf >= s.doc.layers.len() { return 256 }
+    let above = selected_above(s,leaf)
+    if above != 256 { return above }
+    if s.pick < s.doc.layers.len() {
+        let scope = parent_index(s.doc,s.pick)
+        for depth in 0..s.doc.layers.len() {
+            let i = child_in(s.doc,leaf,scope)
+            if i != 256 { return i }
+            if scope == 256 { break }
+            scope = parent_index(s.doc,scope)
+        }
+    }
+    child_in(s.doc,leaf,256)
+}
+
+/// Index of the layer whose words are edited on the canvas, or 256.
+pub fn typing_layer(s:State) -> u64 {
+    let i = s.pick
+    if s.touch.it.typing == 0 || i >= s.doc.layers.len() || s.doc.layers[i].id != s.touch.it.typing || count(s) != 1 { return 256 }
+    i
+}
+
+fn board_point(s:State,e:ui.InputEvent) -> ui.canvas.Pt {
+    let z = s.zoom.to_f32()/100.0
+    ui.canvas.Pt.new(s.cx+(e.x-e.rect.w*0.5)/z-s.bx.to_f32(),s.cy+(e.y-e.rect.h*0.5)/z-s.by.to_f32())
+}
+
+fn near_target(s:State,e:ui.InputEvent) -> u64 {
+    if !e.mods.opt || !(e.kind is .Move) || !s.gesture.it.is_empty() || count(s) == 0 || typing_layer(s) != 256 { return 0 }
+    let p = board_point(s,e)
+    let leaf = hit(s.doc,p.x,p.y)
+    if leaf == 256 { return if p.x >= 0.0 && p.y >= 0.0 && p.x < s.doc.w.to_f32() && p.y < s.doc.h.to_f32() { 1 } else { 0 } }
+    let i = if e.mods.cmd { leaf } else { pick_target(s,leaf) }
+    if selected(s,i) { 1 } else { i+2 }
+}
+
+// Words under the pointer are opened at once, however deep they lie. Anywhere else it goes one level into the group.
+// True when that starts editing words.
+fn enter(mut s:State,e:ui.InputEvent) -> bool {
+    let p = board_point(s,e)
+    let leaf = hit(s.doc,p.x,p.y)
+    if leaf == 256 { return false }
+    let above = selected_above(s,leaf)
+    let wordy = s.doc.layers[leaf].kind == "text" || s.doc.layers[leaf].kind == "button"
+    let i = if above == leaf || wordy { leaf } else if above == 256 { pick_target(s,leaf) } else { child_in(s.doc,leaf,above) }
+    if i == 256 { return false }
+    choose(mut s,i)
+    if s.doc.layers[i].kind != "text" && s.doc.layers[i].kind != "button" { return false }
+    s.touch.it.typing = s.doc.layers[i].id
+    s.touch.it.depth = 0
+    true
+}
+
+fn on_canvas(mut s:State,e:ui.InputEvent,at:ui.Id,mut fx:fast.Fx<Msg>) {
+    touch_canvas(mut s,e,at,mut fx)
+    // A key says nothing about where the hand is.
+    if !(e.kind is .Mods) || !s.gesture.it.is_empty() { wear(mut s,shape_at(s,e),mut fx) }
+}
+
+fn touch_canvas(mut s:State,e:ui.InputEvent,at:ui.Id,mut fx:fast.Fx<Msg>) {
+    if e.kind is .Wheel { dy,.. } {
+        if !s.gesture.it.is_empty() { return }
+        let want = s.zoom.to_f32()*(1.0-dy/240.0)+s.touch.it.wheel
+        let z = bound(nearest(want),1,800)
+        s.touch.it.wheel = std.num.clamp(want-z.to_f32(),-1.0,1.0)
+        if z != s.zoom { zoom(mut s,z,e.x-e.rect.w*0.5,e.y-e.rect.h*0.5) }
+        return
+    }
+    let kind:ui.DragKind = match e.kind {
+        .Down { .. } => .Start
+        // Shift or Option changes what a drag does, also while the hand is still.
+        .Move | .Mods => .Move
+        .Up { .. } => .End
+        _ => .Cancel
+    }
+    if s.gesture.it.is_empty() && !(e.kind is .Down { .. }) { s.touch.it.near = near_target(s,e); return }
+    s.touch.it.near = 0
+    let k = Keys { add:e.mods.shift,free:e.mods.ctrl,copy:e.mods.opt,centre:e.mods.opt,deep:e.mods.cmd,lazy:true }
+    let empty = s.touch.it.blank.is_empty()
+    if e.kind is .Down { button,clicks } {
+        s.touch.it.typing = 0
+        k.pan = !(button is .Left)
+        if clicks == 2 && !k.pan && !k.add && !k.deep && !s.space.it && (s.tool.it == "" || s.tool.it == "multi") && enter(mut s,e) {
+            fx.ui.focus(at.child("place").child("line").child("field"))
+            return
+        }
+    }
+    let (x,y) = if e.kind is .Mods { (s.gesture.it[0].at_x,s.gesture.it[0].at_y) } else { (e.x,e.y) }
+    drag(mut s,ui.DragEvent { kind,x,y,start_x:e.x,start_y:e.y,dx:0.0,dy:0.0,rect:ui.Rect.new(0.0,0.0,e.rect.w,e.rect.h) },k)
+    if empty && !s.touch.it.blank.is_empty() { fx.ui.focus(at.child("place").child("line").child("field")) }
+}
+
+fn stop_typing(mut s:State,at:ui.Id,mut fx:fast.Fx<Msg>) {
+    s.touch.it.typing = 0
+    fx.ui.focus(at)
+}
+
+/// As much of the words as a layer holds. What is left out is said.
+fn fitting(mut s:State,t:str) -> str {
+    if t.len() <= MOST_WORDS { return t.clone() }
+    let end = MOST_WORDS
+    while end > 0 && t.byte(end) >= 128 && t.byte(end) < 192 { end -= 1 }
+    s.note.it = "一个图层最多 256 字节，约 85 个汉字，多出的没有写入"
+    t[0..end].clone()
+}
+
+// Every letter of one visit is one undo step. A line of text grows with its words.
+fn type_words(mut s:State,typed:str) {
+    if !s.touch.it.blank.is_empty() { begin_text(mut s,typed); return }
+    let i = typing_layer(s)
+    if i == 256 { return }
+    let t = fitting(mut s,typed)
+    if s.doc.layers[i].text == t { return }
+    for j in 0..t.len() { if t.byte(j) < 32 { return } }
+    let before = s.doc.clone()
+    s.doc.layers[i].text = t.clone()
+    let l = s.doc.layers[i]
+    if l.kind == "text" && l.width_mode == "fixed" && type_need(t,l.h.to_f32(),l.weight) > l.w {
+        fit_words(mut s.doc,i)
+        let p = parent_index(s.doc,i)
+        if p != 256 && s.doc.layers[p].flow != "" && !reflow(mut s.doc,p) {
+            s.doc = before.clone()
+            s.doc.layers[i].text = t.clone()
+        }
+    }
+    if s.touch.it.depth != 0 && s.touch.it.depth == s.past.it.len() { s.revision += 1; return }
+    remember(mut s,move before)
+    s.touch.it.depth = s.past.it.len()
+}
+
+fn ids_of(d:Board,m:Selection) -> Vec<u64> {
+    let ids:Vec<u64> = []
+    for i in 0..d.layers.len() { if contains_layer(m,i) { ids.push(d.layers[i].id) } }
+    ids
+}
+
+fn with_ids(d:Board,ids:Vec<u64>) -> Selection {
+    let m = Selection {}
+    for id in ids {
+        let found = false
+        for i in 0..d.layers.len() { if d.layers[i].id == id { include_layer(mut m,i); found = true; break } }
+        if !found { return Selection {} }
+    }
+    m
+}
+
+// Copies the selection, selects the copies and remembers both. The caller records the undo step.
+fn copy_selection(mut s:State,dx:i32,dy:i32) -> bool {
+    if layout_roots(s).is_empty() { return false }
+    let n = s.doc.layers.len()
+    let roots = bits(s)
+    let m = descendants(s.doc,roots)
+    let size:u64 = 0
+    for i in 0..n { if contains_layer(m,i) { size += 1 } }
+    if n+size > 256 { s.note.it = "最多 256 层"; return false }
+    let a = bounds(s.doc,m)
+    let x = bound(dx,-a.x,s.doc.w-a.r)
+    let y = bound(dy,-a.y,s.doc.h-a.b)
+    s.doc.next_id = std.num.max(s.reserve,s.doc.next_id)
+    identify(mut s.doc)
+    let from = ids_of(s.doc,roots)
+    let next = Selection {}
+    let copied:[u64;256] = [256;256]
+    for j in 0..n {
+        if !contains_layer(m,j) { continue }
+        let l = s.doc.layers[j].clone()
+        l.id = 0
+        l.x += x
+        l.y += y
+        copied[j] = s.doc.layers.len()
+        if contains_layer(roots,j) { include_layer(mut next,copied[j]) }
+        s.doc.layers.push(move l)
+    }
+    identify(mut s.doc)
+    for j in 0..n {
+        if copied[j] == 256 { continue }
+        let parent = parent_index(s.doc,j)
+        if parent < n && copied[parent] != 256 { s.doc.layers[copied[j]].parent = s.doc.layers[copied[parent]].id }
+    }
+    set_bits(mut s,next)
+    s.touch.it.from = move from
+    s.touch.it.copies = ids_of(s.doc,next)
+    s.touch.it.board = s.active
+    true
+}
+
+// A copy of the last copy goes as far as that one went, wherever it was moved since.
+fn duplicate(mut s:State) {
+    let dx:i32 = 0
+    let dy:i32 = 12
+    let now = bits(s)
+    if s.touch.it.board == s.active && !s.touch.it.copies.is_empty() && with_ids(s.doc,s.touch.it.copies).words == now.words {
+        let old = with_ids(s.doc,s.touch.it.from)
+        if ids_of(s.doc,old).len() != 0 {
+            let a = bounds(s.doc,old)
+            let b = bounds(s.doc,now)
+            dx = b.x-a.x
+            dy = b.y-a.y
+        }
+    }
+    let before = s.doc.clone()
+    if copy_selection(mut s,dx,dy) { remember(mut s,move before) }
+}

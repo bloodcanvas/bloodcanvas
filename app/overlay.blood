@@ -1,0 +1,210 @@
+namespace app
+
+/// A red line in board points. `label` is the distance written beside it, 0 for none.
+@derive(Copy)
+pub struct Guide { pub x:f32,pub y:f32,pub u:f32,pub v:f32,pub label:i32 = 0,pub dash:bool = false }
+
+// Snapping looks at the neighbours in the same container, then that container, then the board.
+fn snap_target(s:State,m:Selection,i:u64) -> Option<Bounds> {
+    let n = s.doc.layers.len()
+    if i > n { return .Some(Bounds { x:0,y:0,r:s.doc.w,b:s.doc.h }) }
+    let j = i
+    if i == n {
+        j = parent_index(s.doc,s.pick)
+        if j == 256 { return .None }
+    } else if contains_layer(m,i) || s.doc.layers[i].parent != s.doc.layers[s.pick].parent || !layer_visible(s.doc,i) { return .None }
+    let l = s.doc.layers[j]
+    .Some(Bounds { x:l.x,y:l.y,r:l.x+l.w,b:l.y+l.h })
+}
+
+// The guide through everything on `line`, and the gap to the nearest neighbour on it.
+fn aligned(s:State,mut g:Gesture,a:Bounds,line:i32,upright:bool) {
+    let low = if upright { a.y } else { a.x }
+    let high = if upright { a.b } else { a.r }
+    let from = low
+    let to = high
+    let gap:i32 = 0
+    let at:i32 = 0
+    let found = false
+    for i in 0..s.doc.layers.len() {
+        let t = snap_target(s,g.moving,i) ?? continue
+        let u = if upright { t.x } else { t.y }
+        let v = if upright { t.r } else { t.b }
+        let p = if upright { t.y } else { t.x }
+        let q = if upright { t.b } else { t.r }
+        if line != u && line != (u+v)/2 && line != v { continue }
+        found = true
+        from = std.num.min(from,p)
+        to = std.num.max(to,q)
+        let d = if p >= high { p-high } else if q <= low { low-q } else { 0 }
+        if d > 0 && (gap == 0 || d < gap) { gap = d; at = if p >= high { high } else { q } }
+    }
+    if !found { from = 0; to = if upright { s.doc.h } else { s.doc.w } }
+    g.lines.push(guide_line(line,from,to,upright,0))
+    if gap > 0 { g.lines.push(guide_line(line,at,at+gap,upright,gap)) }
+}
+
+fn guide_line(line:i32,from:i32,to:i32,upright:bool,label:i32) -> Guide {
+    let l = line.to_f32()
+    let a = from.to_f32()
+    let b = to.to_f32()
+    if upright { Guide { x:l,y:a,u:l,v:b,label } } else { Guide { x:a,y:l,u:b,v:l,label } }
+}
+
+/// The alignment lines of the running move or resize.
+pub fn guides(s:State) -> Vec<Guide> { if s.gesture.it.is_empty() { [] } else { s.gesture.it[0].lines.clone() } }
+
+fn span(mut a:Vec<Guide>,x:f32,y:f32,u:f32,v:f32) {
+    let d = (u-x).abs()+(v-y).abs()
+    if d >= 0.5 { a.push(Guide { x,y,u,v,label:nearest(d) }) }
+}
+
+/// Distances from the selection to what the pointer is on while Option is held.
+pub fn measures(s:State) -> Vec<Guide> {
+    let o:Vec<Guide> = []
+    let near = s.touch.it.near
+    if near == 0 || count(s) == 0 || !s.gesture.it.is_empty() || near-1 > s.doc.layers.len() { return o }
+    let a = bounds(s.doc,bits(s))
+    let b = Bounds { x:0,y:0,r:s.doc.w,b:s.doc.h }
+    let j = if near == 1 { parent_index(s.doc,s.pick) } else { near-2 }
+    if j != 256 { let l = s.doc.layers[j]; b = Bounds { x:l.x,y:l.y,r:l.x+l.w,b:l.y+l.h } }
+    let ax = a.x.to_f32()
+    let ay = a.y.to_f32()
+    let ar = a.r.to_f32()
+    let ab = a.b.to_f32()
+    let bx = b.x.to_f32()
+    let by = b.y.to_f32()
+    let br = b.r.to_f32()
+    let bb = b.b.to_f32()
+    let cx = (ax+ar)*0.5
+    let cy = (ay+ab)*0.5
+    let apart_x = bx >= ar || br <= ax
+    let apart_y = by >= ab || bb <= ay
+    if !apart_x && !apart_y {
+        span(mut o,bx,cy,ax,cy)
+        span(mut o,ar,cy,br,cy)
+        span(mut o,cx,by,cx,ay)
+        span(mut o,cx,ab,cx,bb)
+        return o
+    }
+    if apart_x {
+        let e = if bx >= ar { bx } else { br }
+        span(mut o,if bx >= ar { ar } else { ax },cy,e,cy)
+        if cy < by || cy > bb { o.push(Guide { x:e,y:cy,u:e,v:if cy < by { by } else { bb },dash:true }) }
+    }
+    if apart_y {
+        let e = if by >= ab { by } else { bb }
+        span(mut o,cx,if by >= ab { ab } else { ay },cx,e)
+        if cx < bx || cx > br { o.push(Guide { x:cx,y:e,u:if cx < bx { bx } else { br },v:e,dash:true }) }
+    }
+    o
+}
+
+/// The size of the selection as written under it. A move does not change it, and its lines need the room.
+pub fn badge(s:State) -> str {
+    if count(s) == 0 { return "" }
+    if !s.gesture.it.is_empty() && s.gesture.it[0].kind == "move" && s.gesture.it[0].live { return "" }
+    let a = bounds(s.doc,bits(s))
+    "${a.r-a.x} × ${a.b-a.y}"
+}
+
+fn mark(mut v:ui.View<Msg>,x:f32,y:f32,w:f32,h:f32,fill:ui.Color,radius:f32) {
+    let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(x,y,w,h),fill,radius })
+}
+
+fn tag(mut v:ui.View<Msg>,text:str,x:f32,y:f32,fill:ui.Color) {
+    let w = fast.width(text,11.0)+10.0
+    mark(mut v,x-w*0.5,y,w,18.0,fill,4.0)
+    let font = ui.Font.aligned(11.0,ui.FACE_MEDIUM,.Center)
+    let _ = v.paint_text(text,ui.PaintText { at:ui.Rect.new(x-w*0.5,y+2.0,w,14.0),color:ui.Color.from_rgb(0xffffff,1.0),font })
+}
+
+fn draw_guide(mut v:ui.View<Msg>,g:Guide,ox:f32,oy:f32,z:f32) {
+    let red = ui.Color.from_rgb(0xf24822,1.0)
+    let x = ox+std.num.min(g.x,g.u)*z
+    let y = oy+std.num.min(g.y,g.v)*z
+    let w = (g.u-g.x).abs()*z
+    let h = (g.v-g.y).abs()*z
+    let long = std.num.max(w,h)
+    if g.dash {
+        for i in 0..std.num.min(200,(long/6.0).to_u64()+1) {
+            let at = i.to_f32()*6.0
+            let n = std.num.min(3.0f32,long-at)
+            if n <= 0.0 { break }
+            if w > h { mark(mut v,x+at,y-0.5,n,1.0,red,0.0) } else { mark(mut v,x-0.5,y+at,1.0,n,red,0.0) }
+        }
+    } else if w > h { mark(mut v,x,y-0.5,w,1.0,red,0.0) } else { mark(mut v,x-0.5,y,1.0,h,red,0.0) }
+    if g.label > 0 {
+        if w > h { tag(mut v,"${g.label}",x+w*0.5,y+5.0,red) } else { tag(mut v,"${g.label}",x+20.0,y+h*0.5-9.0,red) }
+    }
+}
+
+// Handles, size, guides and distances are marks on one node above every board, so no board edge cuts them.
+fn draw_overlay(mut v:ui.View<Msg>,s:State,ox:f32,oy:f32,z:f32) {
+    let label = badge(s)
+    let moving = !s.gesture.it.is_empty()
+    if count(s) == 0 || typing_layer(s) != 256 { return }
+    let a = bounds(s.doc,bits(s))
+    v.stack("overlay",ui.Box { h:.Fill }) { mut v =>
+        let blue = ui.Color.from_rgb(0x0d99ff,1.0)
+        let x = ox+a.x.to_f32()*z
+        let y = oy+a.y.to_f32()*z
+        let w = (a.r-a.x).to_f32()*z
+        let h = (a.b-a.y).to_f32()*z
+        for g in guides(s) { draw_guide(mut v,g,ox,oy,z) }
+        let far = measures(s)
+        if !far.is_empty() && s.touch.it.near > 1 {
+            let l = s.doc.layers[s.touch.it.near-2]
+            let at = ui.Rect.new(ox+l.x.to_f32()*z,oy+l.y.to_f32()*z,l.w.to_f32()*z,l.h.to_f32()*z)
+            let _ = v.paint_rect(ui.PaintRect { at,fill:ui.Color.clear(),border_w:1.0,border_color:ui.Color.from_rgb(0xf24822,1.0) })
+        }
+        for g in far { draw_guide(mut v,g,ox,oy,z) }
+        if !moving || s.gesture.it[0].kind == "resize" {
+            if !layout_roots(s).is_empty() {
+                for (px,py) in [(x,y),(x+w,y),(x,y+h),(x+w,y+h)] {
+                    let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(px-4.0,py-4.0,8.0,8.0),fill:ui.Color.from_rgb(0xffffff,1.0),border_w:1.0,border_color:blue })
+                }
+            }
+        }
+        if !label.is_empty() { tag(mut v,label,x+w*0.5,y+h+7.0,blue) }
+    }
+}
+
+// The same words for a workbench that covers its canvas. Keyboard focus goes back to `back`.
+fn words_layer(mut v:ui.View<Msg>,s:State,w:f32,h:f32,back:ui.Id) {
+    if !words_open(s) { return }
+    let z = s.zoom.to_f32()/100.0
+    let clip = v.style(ui.Style { clip_children:true })
+    v.stack("words",ui.Box { w:.Fixed(w),h:.Fixed(h),style:clip }) { mut v =>
+        draw_words(mut v,s,w*0.5+(s.bx.to_f32()-s.cx)*z,h*0.5+(s.by.to_f32()-s.cy)*z,z,back)
+    }
+}
+
+// The words under edit sit where the layer draws them, at the same size.
+fn draw_words(mut v:ui.View<Msg>,s:State,ox:f32,oy:f32,z:f32,at:ui.Id) {
+    if !words_open(s) { return }
+    let blank = !s.touch.it.blank.is_empty()
+    let l = if blank { s.touch.it.blank[0].clone() } else { s.doc.layers[typing_layer(s)].clone() }
+    if blank { l.w = BLANK_WIDE }
+    let button = l.kind == "button"
+    let size = if button { 16.0*z } else { l.h.to_f32()*z }
+    let h = if button { l.h.to_f32()*z } else { size*1.2 }
+    let font = if button { ui.Font.aligned(size,ui.FACE_SEMIBOLD,.Center) } else { type_font(l,size) }
+    let ink = ui.Color.from_rgb(rgb(if button { l.stroke_ink } else { l.ink }),1.0)
+    let blue = ui.Color.from_rgb(0x0d99ff,1.0)
+    let st = v.style(ui.Style { bg:.Some(ui.Color.clear()),pad:ui.Insets.all(0.0),color:.Some(ink),caret_ink:.Some(blue),font })
+    // The box may lag behind the real width of the words, which only the window knows.
+    let spare = if button || l.text.is_empty() { 0.0f32 } else { std.num.max(0.0f32,v.measure_text(l.text,font)+4.0-l.w.to_f32()*z) }
+    v.stack("place",ui.Box { h:.Fill,pad:offset(ox+l.x.to_f32()*z-spare*type_side(l),oy+l.y.to_f32()*z) }) { mut v =>
+        v.stack("line",ui.Box { w:.Fixed(l.w.to_f32()*z+spare),h:.Fixed(h) }) { mut v =>
+            if button {
+                let edge = ui.Color.from_rgb(rgb(l.stroke_ink),1.0)
+                let _ = v.paint_rect(ui.PaintRect { at:ui.Rect.new(0.0,0.0,l.w.to_f32()*z,h),fill:ui.Color.from_rgb(rgb(l.ink),1.0),radius:l.radius.to_f32()*z,border_w:l.stroke.to_f32()*z,border_color:edge })
+            }
+            v.field("field",if blank { "" } else { "编辑文字" },l.text,ui.FieldSpec { h:.Fixed(h),style:st }) { move t => Msg.Write(move t) }
+            has_keys(mut v)
+            v.on_key(.Escape,ui.Mods {},Msg.WriteEnd(at))
+            v.on_key(.Enter,ui.Mods {},Msg.WriteEnd(at))
+        }
+    }
+}

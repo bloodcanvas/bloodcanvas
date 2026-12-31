@@ -1,0 +1,71 @@
+namespace app.tests
+
+fn many_boards(n:u64) -> app.State {
+    let s = app.State.new()
+    for _ in 1..n { send(mut s,.NewBoard(true)) }
+    s.past.it.clear()
+    s
+}
+
+test "older steps of the history share what did not change" {
+    let s = many_boards(12)
+    let layers = s.doc.layers.len()
+    for i in 0..40 {
+        send(mut s,.Focus(1+i%2))
+        send(mut s,.StartHere)
+    }
+    // 40 states of 12 boards, and none of them changed a layer.
+    assert s.past.it.len() == 40 && s.attic.it.layers.len() == 12*layers && s.attic.it.boards.len() == 12
+    send(mut s,.Select(0))
+    for i in 0..20 { send(mut s,.Paint(i%8)) }
+    assert s.past.it.len() == 48 && s.attic.it.layers.len() <= 12*layers+40
+}
+
+test "what the history forgets leaves the attic" {
+    let s = many_boards(3)
+    send(mut s,.Select(0))
+    for i in 0..400 { send(mut s,.Paint(i%8)) }
+    assert s.past.it.len() == 48 && s.attic.it.layers.len() < 3*s.doc.layers.len()+48+20
+    s.past.it.clear()
+    s.future.it.clear()
+    send(mut s,.Select(1))
+    assert s.attic.it.layers.is_empty() && s.attic.it.boards.is_empty()
+}
+
+test "undo and redo pass through the states the edits made, byte for byte" (seed:u64) {
+    let r = std.rand.seeded(seed)
+    let s = app.State.new()
+    let states:Vec<str> = []
+    for _ in 0..47 {
+        let was = done(s)
+        let steps = s.past.it.len()
+        match r.below(12) {
+            0 | 1 => send(mut s,.Add("button")), 2 => send(mut s,.Delete), 3 => send(mut s,.Raise), 4 => send(mut s,.Nudge(3,1))
+            5 => send(mut s,.NewBoard(r.below(2) == 0)), 6 => send(mut s,.RemoveBoard), 7 => send(mut s,.StartHere)
+            8 => send(mut s,.Duplicate), 9 => send(mut s,.Rename("r${r.below(99)}"))
+            10 => if !s.others.is_empty() { let id = s.others[r.below(s.others.len())].id; send(mut s,.Focus(id)) }
+            _ => send(mut s,.Select(r.below(20)))
+        }
+        assert s.past.it.len() <= steps+1
+        if s.past.it.len() > steps { states.push(was) }
+    }
+    states.push(done(s))
+    let n = s.past.it.len()
+    assert states.len() == n+1
+    for _ in 0..2 {
+        for i in 0..n { send(mut s,.Undo); assert done(s) == states[n-1-i] }
+        assert s.past.it.is_empty()
+        for i in 0..n { send(mut s,.Redo); assert done(s) == states[i+1] }
+        assert s.future.it.is_empty()
+    }
+}
+
+test "every field of a board but its layers is compared before two states share it" {
+    let a = app.Board { paper:1,layers:[] }
+    let others = [app.Board { paper:2,..a.clone() },app.Board { w:9,..a.clone() },app.Board { h:9,..a.clone() },
+        app.Board { name:"n",..a.clone() },app.Board { next_id:9,..a.clone() },app.Board { source:"s",..a.clone() }]
+    for d in others { assert !app.same_head(a,d) }
+    assert app.same_head(a,a.clone())
+    // A new field of the board belongs in `same_head`, and in the list above.
+    assert std.json.encode<app.Board>(a).split("\":").len()-1 == others.len()+1
+}

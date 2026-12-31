@@ -1,0 +1,114 @@
+{
+  "id": "checkbox", "title": "复选框", "when": "从几项里选任意多项，或确认一条说明；整行都可以点。", "avoid": "立即生效的开与关请用开关。", "width": 390,
+  "states": [
+    {
+      "name": "未选",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 48,
+        "children": [
+          {
+            "type": "frame", "width": 24, "height": 24, "radius": 6, "fill": "#FFFFFF", "stroke": "#5D636B", "stroke_width": 2,
+            "align": "center", "justify": "center"
+          },
+          {"type": "column", "gap": 8, "width": "fill", "children": [{"type": "text", "text": "需要发票"}]}
+        ]
+      }
+    },
+    {
+      "name": "已选",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 48,
+        "children": [
+          {
+            "type": "frame", "width": 24, "height": 24, "radius": 6, "fill": "#17614F", "align": "center", "justify": "center",
+            "children": [{"type": "icon", "icon": "check", "size": 16, "color": "#FFFFFF"}]
+          },
+          {"type": "column", "gap": 8, "width": "fill", "children": [{"type": "text", "text": "需要发票"}]}
+        ]
+      }
+    },
+    {
+      "name": "部分选中",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 48,
+        "children": [
+          {
+            "type": "column", "width": 24, "height": 24, "radius": 6, "fill": "#17614F", "align": "center", "justify": "center",
+            "gap": 0, "children": [{"type": "line", "fill": "#FFFFFF", "width": 12, "height": 2}]
+          },
+          {"type": "column", "gap": 8, "width": "fill", "children": [{"type": "text", "text": "全选本页 8 条"}]}
+        ]
+      }
+    },
+    {
+      "name": "带说明",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 56,
+        "children": [
+          {
+            "type": "frame", "width": 24, "height": 24, "radius": 6, "fill": "#17614F", "align": "center", "justify": "center",
+            "children": [{"type": "icon", "icon": "check", "size": 16, "color": "#FFFFFF"}]
+          },
+          {
+            "type": "column", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "text", "text": "送货前打电话", "weight": 500},
+              {"type": "text", "text": "到达前 30 分钟联系收件人", "size": 13, "color": "muted"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "有误",
+      "node": {
+        "type": "column", "gap": 4, "width": "fill",
+        "children": [
+          {
+            "type": "row", "gap": 12, "width": "fill", "height": 48,
+            "children": [
+              {
+                "type": "frame", "width": 24, "height": 24, "radius": 6, "fill": "#FFFFFF", "stroke": "#C43D2B", "stroke_width": 2,
+                "align": "center", "justify": "center"
+              },
+              {"type": "column", "gap": 8, "width": "fill", "children": [{"type": "text", "text": "我已阅读退换说明"}]}
+            ]
+          },
+          {
+            "type": "row", "gap": 8, "width": "fill",
+            "children": [
+              {"type": "icon", "icon": "circle-alert", "size": 20, "color": "#C43D2B"},
+              {"type": "text", "text": "请先阅读并勾选", "size": 14, "color": "#1B1D22", "width": "fill"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "停用",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 48, "opacity": 40,
+        "children": [
+          {
+            "type": "frame", "width": 24, "height": 24, "radius": 6, "fill": "#17614F", "align": "center", "justify": "center",
+            "children": [{"type": "icon", "icon": "check", "size": 16, "color": "#FFFFFF"}]
+          },
+          {"type": "column", "gap": 8, "width": "fill", "children": [{"type": "text", "text": "包含运费险"}]}
+        ]
+      }
+    },
+    {
+      "name": "已选", "theme": "dark",
+      "node": {
+        "type": "row", "gap": 12, "width": "fill", "height": 48,
+        "children": [
+          {
+            "type": "frame", "width": 24, "height": 24, "radius": 6, "fill": "#7FD0B6", "align": "center", "justify": "center",
+            "children": [{"type": "icon", "icon": "check", "size": 16, "color": "#14171A"}]
+          },
+          {"type": "column", "gap": 8, "width": "fill", "children": [{"type": "text", "text": "需要发票"}]}
+        ]
+      }
+    }
+  ]
+}

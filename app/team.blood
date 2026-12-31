@@ -1,0 +1,598 @@
+namespace app
+
+// Several people on one project. A team server puts all changes in one order, and every editor applies them in that
+// order to `base`. What is shown is `base` with the changes of this editor that the server hasn't confirmed yet on top.
+// So work goes on without a connection, and everyone ends with the same artwork. See docs/v1-collab.md.
+
+/// A change on its way to the others, and back.
+@derive(std.Json)
+pub struct Shared {
+    pub id:str
+    pub seq:u64 = 0
+    pub base:u64 = 0
+    pub at:u64 = 0
+    /// Only taken when nobody shared anything yet.
+    pub first:bool = false
+    pub by:Who
+    pub label:str = ""
+    pub ops:Vec<Op>
+    /// Places in `ops` that count for nothing: an assistant would have undone what a person did in the meantime.
+    pub held:Vec<u64> = []
+    /// Takes back one's own work, or does it again. It never wins over what others did meanwhile.
+    pub undo:bool = false
+}
+
+/// What is kept of the team project. The invitation is not: the bridge has it.
+@derive(std.Json)
+pub struct Team {
+    pub on:bool = false
+    pub room:str = ""
+    pub title:str = ""
+    /// The number of this copy of the editor. The ids it makes begin with it.
+    pub seat:u64 = 0
+    pub ids:u64 = 0
+    pub seq:u64 = 0
+    /// What the server had when this editor joined. Before it is here, nothing is shown.
+    pub until:u64 = 0
+    pub mark:u64 = 0
+    pub base:Vec<Project> = []
+    pub out:Vec<Shared> = []
+    // Changes to undo and to do again, by their place in the log. Kept, as the artwork before them is not.
+    pub undo:Vec<u64> = []
+    pub redo:Vec<u64> = []
+}
+
+@derive(std.Default)
+pub struct TeamView {
+    pub code:str
+    pub online:Vec<str>
+    // The invitation until the project is shared, for when somebody else was faster. Never saved.
+    again:str
+    pub here:Vec<Here>
+    // Which of the moves of others are known, what was said of this window, and for how many seconds nothing was.
+    turn_seen:u64
+    here_call:str
+    place:str
+    silent:u64
+    pub trouble:str
+    // The artwork when its changes were last taken down. Empty: work it out again.
+    shown:Vec<Project>
+    rev:u64
+    quiet:str
+    // Which of `out` arrived. They are dropped when they come back with their place in the order,
+    // which may be before the answer to sending them.
+    sent:Vec<str>
+    sending:Vec<str>
+    poll_call:str
+    send_call:str
+    join_call:str
+    pause:u64
+    // 1 while an undo is noted, 2 while something is done again.
+    turn:u64
+}
+
+@derive(std.Json)
+struct TeamJoin { code:str }
+
+@derive(std.Json)
+struct TeamJoined { ok:bool = false,error:str = "",room:str = "",title:str = "",name:str = "",seat:u64 = 0,seq:u64 = 0 }
+
+@derive(std.Json)
+struct TeamSend { room:str,seat:u64,changes:Vec<Shared> }
+
+@derive(std.Json)
+struct TeamNews { ok:bool = false,error:str = "",room:str = "",title:str = "",last:u64 = 0,turn:u64 = 0,here:Vec<Here> = [],online:Vec<str> = [],changes:Vec<Shared> = [] }
+
+const SEAT:u64 = 8589934592
+const MOST_SHARED:u64 = 3000000
+const PAUSE:u64 = 5
+
+// ---- merging ----
+
+fn put_number(ids:Vec<(u64,u64,u64)>,frame:u64,id:u64) -> u64 {
+    for (f,was,now) in ids { if f == frame && was == id { return now } }
+    id
+}
+
+fn new_number(ids:Vec<(u64,u64,u64)>,frame:u64,t:str) -> str {
+    let n = std.num.parse_u64(t) catch { _ => return t.clone() }
+    "${put_number(ids,frame,n)}"
+}
+
+fn sound(p:Project) -> bool { p.frames.is_empty() || valid_project(p) }
+
+/// Applies one change of the common order. Answers what it did, with the values it found.
+/// A change that would leave the project broken does nothing, on every machine alike.
+pub fn merge_change(mut p:Project,c:Shared) -> Vec<Op> {
+    if p.project.is_empty() { p.project = "team" }
+    let old = p.clone()
+    let out:Vec<Op> = []
+    for i in 0..c.ops.len() {
+        if place_of(c.held,i) < c.held.len() { continue }
+        let o = c.ops[i].clone()
+        if o.op == "note" { let _ = put_remark(mut p.comments,o,c.by.name,c.at); continue }
+        if o.op == "set" { o.from = value_now(p,o) ?? o.from }
+        if o.op == "set" && o.from == o.to { continue }
+        if !apply_op(mut p,o) { continue }
+        out.push(move o)
+    }
+    if !p.frames.is_empty() { tidy_project(mut p) }
+    if !sound(p) { p = move old; return [] }
+    out
+}
+
+fn value_now(p:Project,o:Op) -> Option<str> {
+    if o.frame == 0 { return .Some("${p.start}") }
+    let i = frame_at(p.frames,o.frame)
+    if i == p.frames.len() { return .None }
+    if o.layer == 0 { return .Some(board_text(p.frames[i],o.field)) }
+    let k = layer_at(p.frames[i].board,o.layer)
+    if k < p.frames[i].board.layers.len() { .Some(layer_text(p.frames[i].board.layers[k],o.field)) } else { .None }
+}
+
+fn shown_project(s:State) -> Project {
+    let p = if s.team.base.is_empty() { stub() } else { s.team.base[0].clone() }
+    for c in s.team.out { let _ = merge_change(mut p,c) }
+    p
+}
+
+// ---- ids nobody else makes ----
+
+/// New boards and layers get numbers that belong to this seat. Called before anything else saw the ones they had.
+fn own_ids(mut s:State,mut ops:Vec<Op>) {
+    let ids:Vec<(u64,u64,u64)> = []
+    for o in ops {
+        let frame = o.op == "frame" && o.field == "add"
+        if !frame && o.op != "add" { continue }
+        let now = s.team.seat*SEAT+s.team.ids
+        s.team.ids += 1
+        ids.push(if frame { (0,o.frame,now) } else { (o.frame,o.layer,now) })
+    }
+    if ids.is_empty() { return }
+    for o in mut ops { number_op(mut o,ids) }
+    let active = s.active
+    number_frame(mut s.doc,active,ids)
+    for f in mut s.others { number_frame(mut f.board,f.id,ids); f.id = put_number(ids,0,f.id) }
+    s.active = put_number(ids,0,active)
+    s.start_id = put_number(ids,0,s.start_id)
+    for t in mut s.link.it.taken { t.first = put_number(ids,0,t.first); t.beside = put_number(ids,0,t.beside) }
+    for l in mut s.landed { l.first = put_number(ids,0,l.first); l.beside = put_number(ids,0,l.beside) }
+    for (frame,_,now) in ids { if frame == 0 && now >= s.next_id { s.next_id = now+1 } }
+}
+
+fn number_frame(mut d:Board,frame:u64,ids:Vec<(u64,u64,u64)>) {
+    for l in mut d.layers {
+        l.id = put_number(ids,frame,l.id)
+        l.parent = put_number(ids,frame,l.parent)
+        l.target = put_number(ids,0,l.target)
+        if l.id >= d.next_id { d.next_id = l.id+1 }
+    }
+}
+
+fn number_op(mut o:Op,ids:Vec<(u64,u64,u64)>) {
+    let frame = o.frame
+    let one = if o.op == "add" || o.op == "order" || o.op == "remove" || o.field == "parent" { frame } else if o.field == "target" || (frame == 0 && o.field == "start") { 0 } else { 18446744073709551615 }
+    if one != 18446744073709551615 && !(o.op == "frame") {
+        o.to = new_number(ids,one,o.to)
+        if o.op != "set" { o.from = new_number(ids,one,o.from) }
+    }
+    for l in mut o.layers { l.id = put_number(ids,frame,l.id); l.parent = put_number(ids,frame,l.parent); l.target = put_number(ids,0,l.target) }
+    for f in mut o.frames { number_frame(mut f.board,f.id,ids); f.id = put_number(ids,0,f.id) }
+    if o.op == "add" { o.layer = put_number(ids,frame,o.layer) }
+    o.frame = put_number(ids,0,frame)
+}
+
+// ---- own changes out ----
+
+// The change under way ends here: the next letter is a new one.
+fn seal(mut s:State) {
+    s.log_view.it.base.clear()
+    s.log_view.it.several = 0
+    s.editing.it = false
+    s.touch.it.depth = 0
+    s.touch.it.nudged_pick.clear()
+}
+
+/// Takes down what was done here since the last time. False while something is half done.
+fn take_down(mut s:State) -> bool {
+    if !s.team.on || s.team.seq < s.team.until || occupied(s) { return false }
+    if s.team_view.it.shown.is_empty() { s.team_view.it.shown.push(shown_project(s)); s.team_view.it.rev = 0 }
+    if s.team_view.it.rev == s.revision && s.team.mark == s.log_seq { return true }
+    seal(mut s)
+    let p = s.team_view.it.shown[0].clone()
+    let rest = Shared { id:"s${s.team.seat}-${s.log_seq}-r${s.team.ids}",base:s.team.seq,by:Who { name:s.me.clone() },label:"其他修改",ops:[] }
+    for e in s.log {
+        if e.seq <= s.team.mark || !e.id.starts_with("s${s.team.seat}-") { continue }
+        if e.ops.is_empty() { rest.label = e.label.clone(); rest.by = e.by.clone(); continue }
+        for o in e.ops { let _ = apply_op(mut p,o) }
+        s.team.out.push(Shared { id:e.id.clone(),base:s.team.seq,by:e.by.clone(),label:e.label.clone(),ops:e.ops.clone(),undo:e.undo })
+    }
+    let now = project_data(s)
+    // Anything the log missed. Without it the canvas would show something nobody else has.
+    rest.ops = compare_projects(p,now)
+    if !rest.ops.is_empty() { s.team.ids += 1; s.team.out.push(move rest) }
+    s.team_view.it.shown = [move now]
+    s.team_view.it.rev = s.revision
+    s.team.mark = s.log_seq
+    true
+}
+
+fn place_of_word(a:Vec<str>,t:str) -> u64 {
+    for i in 0..a.len() { if a[i] == t { return i } }
+    a.len()
+}
+
+fn place_of_change(a:Vec<Shared>,id:str) -> u64 {
+    for i in 0..a.len() { if a[i].id == id { return i } }
+    a.len()
+}
+
+fn team_send(mut s:State,mut fx:fast.Fx<Msg>) {
+    let from:u64 = 0
+    while from < s.team.out.len() && place_of_word(s.team_view.it.sent,s.team.out[from].id) < s.team_view.it.sent.len() { from += 1 }
+    if !s.link.it.online || !s.team_view.it.send_call.is_empty() || from >= s.team.out.len() { return }
+    let batch = TeamSend { room:s.team.room.clone(),seat:s.team.seat,changes:[] }
+    let size:u64 = 0
+    for i in from..s.team.out.len() {
+        size += std.json.encode<Shared>(s.team.out[i]).len()
+        if i > from && (size > MOST_SHARED || i-from >= 100) { break }
+        batch.changes.push(s.team.out[i].clone())
+    }
+    s.team_view.it.sending.clear()
+    for c in batch.changes { s.team_view.it.sending.push(c.id.clone()) }
+    s.team_view.it.send_call = bridge_call(mut s,"team-send","POST","/v1/team/send",std.json.encode<TeamSend>(batch),65000,mut fx)
+}
+
+fn team_listen(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.team.on || !s.link.it.online || !s.team_view.it.poll_call.is_empty() { return }
+    // The first answer comes at once, so that the names of those present do too.
+    let wait:u64 = if s.team_view.it.turn_seen == 0 || s.team.seq < s.team.until { 0 } else { 20 }
+    s.team_view.it.poll_call = bridge_call(mut s,"team-poll","GET","/v1/team?room=${s.team.room}&seat=${s.team.seat}&after=${s.team.seq}&wait=$wait&turn=${s.team_view.it.turn_seen}","",40000,mut fx)
+}
+
+/// Once a second, also without a connection.
+fn team_tick(mut s:State,mut fx:fast.Fx<Msg>) {
+    if s.team.room.is_empty() { return }
+    // A change counts as finished after a quiet second.
+    let now = "${s.log_seq}/${s.revision}"
+    if now == s.team_view.it.quiet { let _ = take_down(mut s) }
+    s.team_view.it.quiet = move now
+    if !s.link.it.online { forget_mates(mut s); return }
+    if s.team_view.it.pause > 0 { s.team_view.it.pause -= 1; return }
+    team_send(mut s,mut fx)
+    tell_place(mut s,mut fx)
+    team_listen(mut s,mut fx)
+}
+
+// ---- others' changes in ----
+
+fn receive_changes(mut s:State,news:TeamNews) {
+    if news.changes.is_empty() { return }
+    let joining = s.team.seq < s.team.until
+    if !joining && !take_down(mut s) { return }
+    if s.team.base.is_empty() { s.team.base.push(stub()) }
+    for c in news.changes {
+        if c.seq != s.team.seq+1 { continue }
+        let ops = merge_change(mut s.team.base[0],c)
+        s.team.seq = c.seq
+        let mine = false
+        let i = place_of_change(s.team.out,c.id)
+        if i < s.team.out.len() {
+            let _ = s.team.out.remove(i) catch { _ => continue }
+            let k = place_of_word(s.team_view.it.sent,c.id)
+            if k < s.team_view.it.sent.len() { let _ = s.team_view.it.sent.remove(k) catch { _ => "" } }
+            mine = true
+        }
+        if !note_own(mut s,c) && !mine && !only_remarks(c.ops) { note_other(mut s,c,ops) }
+    }
+    trim_log(mut s)
+    s.team.mark = s.log_seq
+    if s.team.seq < s.team.until { return }
+    let view = shown_project(s)
+    show_project(mut s,view)
+    show_remarks(mut s,view)
+    s.team_view.it.shown = [project_data(s)]
+    s.team_view.it.rev = s.revision
+}
+
+fn note_own(mut s:State,c:Shared) -> bool {
+    for e in mut s.log { if e.id == c.id { e.at = c.at; e.held = c.held.len(); return true } }
+    false
+}
+
+fn note_other(mut s:State,c:Shared,move ops:Vec<Op>) {
+    s.log_seq += 1
+    let size = std.json.encode<Vec<Op>>(ops).len()
+    let cut = size > MOST_ENTRY
+    s.log.push(Entry { id:c.id.clone(),seq:s.log_seq,base:c.base,at:c.at,by:c.by.clone(),label:c.label.clone(),ops:if cut { [] } else { move ops },cut,size:if cut { 0 } else { size },held:c.held.len() })
+}
+
+/// Shows `p` without disturbing what the person is doing: the camera, the selection and the words being typed stay.
+fn show_project(mut s:State,p:Project) {
+    if p.frames.is_empty() || (s.project == s.team.room && compare_projects(project_data(s),p).is_empty()) { return }
+    let m = bits(s)
+    let ids:Vec<u64> = []
+    for i in 0..s.doc.layers.len() { if contains_layer(m,i) { ids.push(s.doc.layers[i].id) } }
+    let active = s.active
+    let typing = s.touch.it.typing
+    let blank = s.touch.it.blank.clone()
+    let sticky = s.sticky.it
+    let at = if frame_at(p.frames,active) < p.frames.len() { active } else { p.start }
+    let doc = s.doc.clone()
+    s.others.clear()
+    for f in p.frames { if f.id == at { s.active = f.id; s.bx = f.x; s.by = f.y; s.doc = f.board.clone() } else { s.others.push(f.clone()) } }
+    if at == active { s.doc.next_id = std.num.max(s.doc.next_id,doc.next_id) }
+    s.start_id = p.start
+    s.next_id = std.num.max(s.next_id,p.next_id)
+    s.revision += 1
+    if s.sticky.it != 0 { return }
+    let keep = Selection {}
+    if at == active { for id in ids { include_layer(mut keep,layer_at(s.doc,id)) } }
+    choose(mut s,256)
+    if keep.words[0]|keep.words[1]|keep.words[2]|keep.words[3] != 0 { set_bits(mut s,keep) }
+    if at == active && layer_at(s.doc,typing) < s.doc.layers.len() { s.touch.it.typing = typing }
+    if at == active { s.touch.it.blank = move blank }
+    s.sticky.it = sticky
+}
+
+// ---- joining and leaving ----
+
+/// `https://host/j/token` and nothing else.
+fn is_invite(t:str) -> bool {
+    if !(t.starts_with("http://") || t.starts_with("https://")) || t.contains(" ") || t.contains("\n") { return false }
+    let parts = t.split("/")
+    parts.len() >= 5 && parts[parts.len()-2] == "j" && !parts[parts.len()-1].is_empty()
+}
+
+fn use_invite(mut s:State,t:str,mut fx:fast.Fx<Msg>) {
+    if s.team.on { s.note.it = "已在团队「${s.team.title}」里，离开后才能加入别的团队"; return }
+    log_action(mut s,.Invite,mut fx)
+    if t.len() <= 400 { s.team_view.it.code = t.clone() }
+    join_team(mut s,mut fx)
+}
+
+fn join_team(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.link.it.online { s.note.it = "请先打开本机助手工具，它负责与团队通信"; return }
+    if !s.team_view.it.join_call.is_empty() || s.team_view.it.code.trim().is_empty() { return }
+    if !s.team.out.is_empty() { s.note.it = "还有 ${s.team.out.len()} 处修改正在同步给上一个团队，请稍后再试"; return }
+    s.team_view.it.join_call = bridge_call(mut s,"team-join","POST","/v1/team/join",std.json.encode<TeamJoin>(TeamJoin { code:s.team_view.it.code.trim().clone() }),20000,mut fx)
+}
+
+fn joined(mut s:State,r:TeamJoined) {
+    if r.seat == 0 || r.seat >= 1048575 || !plain_value(r.room,64) { s.note.it = "团队服务器的回复不对，请更新"; return }
+    let empty = r.seq == 0
+    // What is on the canvas gives way to the team's project, so it is put aside first.
+    if !empty && !untouched(s) {
+        let name = std.mem.replace(mut s.log_view.it.name,"加入团队前")
+        let kept = keep_version(mut s)
+        s.log_view.it.name = move name
+        if !kept { s.note.it = "加入会换掉当前画布，但它放不进版本。请先保存项目文件，再新建空白项目"; return }
+    }
+    if s.project == "local" { rename_origins(mut s,if empty { r.room } else { "" }) }
+    s.me = r.name.clone()
+    s.team = Team { on:true,room:r.room.clone(),title:short(r.title,MOST_TITLE),seat:r.seat,ids:1,until:r.seq,base:[stub()] }
+    s.team_view.it.again = if empty { std.mem.take(mut s.team_view.it.code) } else { "" }
+    s.team_view.it.code = ""
+    s.team_view.it.trouble = ""
+    s.shell.it.started = true
+    s.team_view.it.shown.clear()
+    s.team_view.it.sent.clear()
+    s.past.it.clear()
+    s.future.it.clear()
+    leave_remarks(mut s)
+    seal(mut s)
+    s.log_seq += 1
+    s.log.push(Entry { id:"c-${s.log_seq}",seq:s.log_seq,by:Who { name:s.me.clone() },label:if empty { "把项目分享给团队「${s.team.title}」" } else { "加入了团队项目「${s.team.title}」" },load:true })
+    if empty {
+        s.project = r.room.clone()
+        if s.title.is_empty() { s.title = s.team.title.clone() }
+        share_all(mut s)
+    }
+    s.team.mark = s.log_seq
+    s.note.it = if empty { "已分享给团队，其他人加入后就能看到" } else { "正在载入团队项目" }
+}
+
+// The first one there brings the project. Large ones go in several parts.
+fn share_all(mut s:State) {
+    let ops = compare_projects(stub(),project_data(s))
+    let part:Vec<Op> = []
+    let size:u64 = 0
+    let label = "分享了项目${if s.title.is_empty() { "" } else { quote(s.title) }}，${s.others.len()+1} 个画板"
+    // The start is only known once its board is there.
+    for i in 0..ops.len()+1 {
+        let more = if i < ops.len() { std.json.encode<Op>(ops[i]).len() } else { MOST_SHARED }
+        if !part.is_empty() && size+more > MOST_SHARED {
+            let first = s.team.out.is_empty()
+            s.team.out.push(Shared { id:"s${s.team.seat}-0-${s.team.out.len()}",first,by:Who { name:s.me.clone() },label:label.clone(),ops:std.mem.take(mut part) })
+            size = 0
+        }
+        if i < ops.len() { size += more; part.push(ops[i].clone()) }
+    }
+}
+
+/// The canvas keeps what it shows. What still waits is sent all the same.
+fn leave_team(mut s:State) {
+    if !s.team.on { return }
+    let _ = take_down(mut s)
+    s.team.on = false
+    // Its last answer may take a while and is nobody's any more.
+    s.team_view.it.poll_call = ""
+    forget_mates(mut s)
+    s.team_view.it.shown.clear()
+    s.past.it.clear()
+    s.future.it.clear()
+}
+
+fn team_failed(mut s:State,why:str) {
+    s.team_view.it.pause = PAUSE
+    s.team_view.it.trouble = if why.is_empty() { "连不上团队服务器" } else { short(why,120) }
+    forget_mates(mut s)
+}
+
+/// The answers of the bridge about the team. `body` is empty when there was none.
+fn team_answer(mut s:State,id:str,body:[u8],mut fx:fast.Fx<Msg>) {
+    if id == s.team_view.it.join_call {
+        s.team_view.it.join_call = ""
+        let r = fast.load<TeamJoined>(body) ?? TeamJoined {}
+        if !r.ok { s.note.it = if r.error.is_empty() { "没有加入：本机助手工具没有回应，或需要更新" } else { short(r.error,200) }; return }
+        if occupied(s) { s.note.it = "请先结束当前操作，再加入"; return }
+        joined(mut s,r)
+        team_send(mut s,mut fx)
+        team_listen(mut s,mut fx)
+    } else if id == s.team_view.it.here_call {
+        // Not heard: said again at once. It is no trouble for the work itself.
+        s.team_view.it.here_call = ""
+        if !(fast.load<TeamJoined>(body) ?? TeamJoined {}).ok { s.team_view.it.place = "" }
+    } else if id == s.team_view.it.send_call {
+        s.team_view.it.send_call = ""
+        let r = fast.load<TeamJoined>(body) ?? TeamJoined {}
+        if r.ok {
+            for id in std.mem.take(mut s.team_view.it.sending) {
+                let i = place_of_change(s.team.out,id)
+                if i == s.team.out.len() { continue }
+                // After leaving nothing comes back, so what arrived is done.
+                if s.team.on { s.team_view.it.sent.push(id.clone()) } else { let _ = s.team.out.remove(i) catch { _ => break } }
+            }
+            s.team_view.it.trouble = ""
+            s.team_view.it.again = ""
+            team_send(mut s,mut fx)
+        } else if r.error == "NOT_EMPTY" {
+            // Somebody else was faster.
+            s.team.out.clear()
+            leave_team(mut s)
+            s.team.room = ""
+            let last = s.log.len()
+            if last > 0 && s.log[last-1].load && s.log[last-1].id.starts_with("c-") { let _ = s.log.remove(last-1) catch { _ => return } }
+            s.team_view.it.code = std.mem.take(mut s.team_view.it.again)
+            join_team(mut s,mut fx)
+        } else { team_failed(mut s,r.error) }
+    } else if id == s.team_view.it.poll_call {
+        s.team_view.it.poll_call = ""
+        let r = fast.load<TeamNews>(body) ?? TeamNews {}
+        if !r.ok || r.room != s.team.room { team_failed(mut s,r.error); return }
+        if !s.team.on { return }
+        let joining = s.team.seq < s.team.until
+        s.team_view.it.online = r.online.clone()
+        s.team_view.it.here = r.here.clone()
+        // A server that knows no moves is still asked to wait.
+        s.team_view.it.turn_seen = std.num.max(r.turn,1)
+        s.team_view.it.trouble = ""
+        let from = s.team.seq
+        receive_changes(mut s,r)
+        if joining && s.team.seq >= s.team.until {
+            s.project = s.team.room.clone()
+            s.title = s.team.title.clone()
+            s.shell.it.started = true
+            center(mut s)
+            s.note.it = "已打开团队项目"
+        }
+        // Not at once when a gesture was in the way, or the same answer would come back in a circle.
+        if s.team.seq > from || r.changes.is_empty() { team_listen(mut s,mut fx) }
+    }
+}
+
+// ---- undo ----
+
+/// Undo takes back one's own last change, and only where it still holds. Notes are nobody else's, so they go the usual way.
+fn team_undo(mut s:State,again:bool) -> bool {
+    if !s.team.on { return false }
+    let n = if again { s.future.it.len() } else { s.past.it.len() }
+    if n > 0 && (if again { no_art(s,s.future.it[n-1]) } else { no_art(s,s.past.it[n-1]) }) { return false }
+    if !again && n > 0 { let _ = s.past.it.pop() catch { _ => return true } }
+    let had = taken_there(s)
+    let seq = if again { s.team.redo.pop() ?? 0 } else { s.team.undo.pop() ?? 0 }
+    if seq == 0 { return true }
+    s.team_view.it.turn = if again { 2 } else { 1 }
+    if !revert_change(mut s,seq,if again { "重做" } else { "撤销" }) { s.team_view.it.turn = 0 }
+    match_taken(mut s,had)
+    true
+}
+
+pub fn can_undo(s:State) -> bool { !s.past.it.is_empty() || (s.team.on && !s.team.undo.is_empty()) }
+
+pub fn can_redo(s:State) -> bool { !s.future.it.is_empty() || (s.team.on && !s.team.redo.is_empty()) }
+
+// A step about notes or the project's name. Nobody else has those, so taking it back can't touch their work.
+fn no_art(s:State,k:Step) -> bool {
+    if k.snapshot.is_empty() { k.frame.id == 0 } else { compare_projects(k.snapshot[0],project_data(s)).is_empty() }
+}
+
+/// What of a change of this seat nobody else has worked on since. Looking the same is not enough:
+/// somebody may have changed it and changed it back, or put something into it.
+fn only_mine(s:State,i:u64) -> Vec<Op> {
+    let mine = "s${s.team.seat}-"
+    let theirs:Vec<Op> = []
+    for k in i+1..s.log.len() {
+        if s.log[k].id.starts_with(mine) { continue }
+        for o in s.log[k].ops { theirs.push(Op { op:o.op.clone(),frame:o.frame,layer:o.layer,field:o.field.clone(),to:if o.field == "parent" || o.field == "target" || o.field == "start" { o.to.clone() } else { "" } }) }
+    }
+    let out:Vec<Op> = []
+    for o in s.log[i].ops {
+        let free = true
+        for t in theirs { if touches(t,o) { free = false; break } }
+        // Nor does a page or a layer go away under what others say about it.
+        if o.op == "add" || (o.op == "frame" && o.field == "add") {
+            for c in s.comments { if !c.home.is_empty() && c.by != s.me && c.frame == o.frame && (o.op == "frame" || c.node == o.layer) { free = false; break } }
+        }
+        if free { out.push(o.clone()) }
+    }
+    out
+}
+
+fn touches(t:Op,o:Op) -> bool {
+    if o.op == "frame" { return t.frame == o.frame || ((t.field == "target" || t.field == "start") && t.to == "${o.frame}") }
+    if t.frame != o.frame { return false }
+    if o.op == "add" && t.field == "parent" && t.to == "${o.layer}" { return true }
+    if t.layer != o.layer { return t.op == "frame" }
+    o.op == "add" || t.op == "frame" || (t.op == o.op && t.field == o.field)
+}
+
+fn note_turn(mut s:State,seq:u64) {
+    let turn = std.mem.replace(mut s.team_view.it.turn,0)
+    if turn == 1 {
+        // What was undone leaves the undo list, and so does undoing it.
+        let _ = s.past.it.pop() ?? Step {}
+        s.team.redo.push(seq)
+        return
+    }
+    if turn == 0 { s.team.redo.clear() }
+    s.team.undo.push(seq)
+    if s.team.undo.len() > 100 { let _ = s.team.undo.remove(0) catch { _ => return } }
+}
+
+// ---- who is there ----
+
+pub fn team_words(s:State) -> str {
+    if !s.team.on { return "" }
+    let waiting = s.team.out.len()
+    let state = if s.team.seq < s.team.until { "正在载入" } else if !s.link.it.online || !s.team_view.it.trouble.is_empty() { if waiting > 0 { "离线，$waiting 处修改稍后同步" } else { "离线" } }
+        else if waiting > 0 { "正在同步" } else { "已同步" }
+    if s.team_view.it.online.is_empty() { state } else { "${listed(s.team_view.it.online,4)}在线 · $state" }
+}
+
+fn team_line(mut v:ui.View<Msg>,s:State,h:f32) {
+    let t = team_words(s)
+    if t.is_empty() { return }
+    let none = v.style(ui.Style { blocks_input:false })
+    v.stack("team",ui.Box { h:.Fill,pad:offset(16.0,h-24.0),style:none }) { mut v => words(mut v,"who",t,11.0,ui.FACE_REGULAR,MUTED) }
+}
+
+fn team_page(mut v:ui.View<Msg>,s:State) {
+    v.col("team-body",ui.Box { h:.Fill,pad:ui.Insets.all(16.0),gap:10.0 }) { mut v =>
+        if s.team.on {
+            words(mut v,"title",short(s.team.title,42),13.0,ui.FACE_SEMIBOLD,INK)
+            words(mut v,"state",team_words(s),12.0,ui.FACE_REGULAR,MUTED)
+            if !s.team_view.it.trouble.is_empty() { paragraph(mut v,"trouble",s.team_view.it.trouble,MUTED) }
+            push_button(mut v,"leave","离开",0,56.0,.Log(.Leave))
+            mate_rows(mut v,s)
+        } else {
+            paragraph(mut v,"how","和同事一起改同一个项目。把管理员发来的邀请粘贴到这里。",MUTED)
+            let st = v.style(ui.Style { bg:tint(SOFT),hover_bg:tint(SOFT),pressed_bg:tint(SOFT),radius:5.0,font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:tint(INK),caret_ink:tint(BLUE),pad:ui.Insets.xy(8.0,4.0) })
+            v.field("code","https://…/j/…",s.team_view.it.code,ui.FieldSpec { h:.Fixed(26.0),style:st }) { move t => Msg.Log(.Code(move t)) }
+            has_keys(mut v)
+            v.on_key(.Enter,ui.Mods {},Msg.Log(.Join))
+            push_button(mut v,"join","加入",1,56.0,.Log(.Join))
+            paragraph(mut v,"first","第一个加入的人会把当前项目分享给大家。之后加入的人会打开团队的项目，自己的画布先存成一个版本。",MUTED)
+        }
+    }
+}

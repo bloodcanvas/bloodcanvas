@@ -1,0 +1,94 @@
+namespace app.tests
+
+fn send(mut s: app.State, move m: app.Msg) {
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut s, move m, mut fx)
+}
+
+test "proposal only changes the document on accept and undoes in one step" {
+    let s = app.State.new()
+    let old = std.json.encode<app.Board>(s.doc)
+    send(mut s, .Brief("WAVE"))
+    send(mut s, .Compose(1))
+    assert std.json.encode<app.Board>(s.doc) == old
+    send(mut s, .Accept)
+    assert std.json.encode<app.Board>(s.doc) != old
+    send(mut s, .Undo)
+    assert std.json.encode<app.Board>(s.doc) == old
+    send(mut s, .Redo)
+    assert app.svg(s.doc).contains("WAVE")
+}
+
+test "local design request and response" {
+    let c = app.design_call("Midnight WAVE")
+    assert c.is_local() && c.body.contains("WAVE")
+    let data = "{\"response\":\"{\\\"title\\\":\\\"WAVE\\\",\\\"layout\\\":\\\"pulse\\\",\\\"palette\\\":\\\"midnight\\\"}\"}"
+    let d = app.proposal(std.bytes.of_str(data)) ?? app.State.new().doc
+    assert d.paper == 0 && app.valid(d) && app.svg(d).contains("WAVE")
+}
+
+test "invalid input and cancelled imports preserve the document" {
+    let s = app.State.new()
+    let original = std.json.encode<app.Board>(s.doc)
+    let bad = s.doc.clone()
+    bad.layers[0].x = 480
+    send(mut s,.Device(.Pasted { text:std.json.encode<app.Board>(bad) }))
+    assert s.draft.it.is_empty()
+    send(mut s,.Device(.Pasted { text:original.clone() }))
+    assert s.draft.it.len() == 1
+    send(mut s,.Cancel)
+    assert s.draft.it.is_empty() && std.json.encode<app.Board>(s.doc) == original
+}
+
+test "drag selects topmost circle and produces one history item" {
+    let s = app.State.new()
+    let ev = ui.DragEvent { kind:.Start, x:342.0,y:382.0,start_x:342.0,start_y:382.0,dx:0.0,dy:0.0,rect:ui.Rect { x:0.0,y:0.0,w:480.0,h:600.0 } }
+    send(mut s,.Drag(ev))
+    assert s.pick == 12
+    send(mut s,.Drag(ui.DragEvent { kind:.Move,x:375.0,..ev }))
+    send(mut s,.Drag(ui.DragEvent { kind:.End,x:800.0,..ev }))
+    assert s.doc.layers[12].x == 412 && s.past.it.len() == 1
+    send(mut s,.Undo)
+    assert s.doc.layers[12].x == 308
+}
+
+test "save keeps edits but discards transient history and preview" {
+    let s = app.State.new()
+    send(mut s,.Edit("A & <B>"))
+    assert app.svg(s.doc).contains("A &amp; &lt;B&gt;")
+    send(mut s,.Compose(1))
+    let text = std.json.encode<app.State>(s)
+    let r = fast.load<app.State>(std.bytes.of_str(text)) ?? app.State.new()
+    assert r.doc.layers[2].text == "A & <B>"
+    assert r.draft.it.is_empty() && r.past.it.is_empty()
+}
+
+test "layer ordering deletion and branching undo" {
+    let s = app.State.new()
+    send(mut s,.Add("circle"))
+    send(mut s,.Size(8,0))
+    send(mut s,.Lower)
+    assert s.doc.layers[14].w == 128 && s.doc.layers[14].h == 128
+    send(mut s,.Delete)
+    send(mut s,.Undo)
+    assert s.doc.layers.len() == 16
+    send(mut s,.Paper(6))
+    assert s.future.it.is_empty()
+}
+
+test "AI errors release busy mode and editing can continue" {
+    let s = app.State.new()
+    send(mut s,.Generate)
+    assert s.busy.it
+    send(mut s,.Device(.No { name:"local-design",why:.Offline }))
+    assert !s.busy.it && s.draft.it.is_empty()
+    send(mut s,.Edit("Manual"))
+    assert s.doc.layers[2].text == "Manual"
+}
+
+test "recipes preserve bounded geometry for wide titles" {
+    for title in ["WWWWWWWWWWWW","自由的风","VVVVVVVVVVVVVVVVVVVVVVVV"] {
+        let d = app.compose(title,0)
+        assert app.valid(d) && d.layers[2].w <= 440
+    }
+}

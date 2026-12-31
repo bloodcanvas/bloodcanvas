@@ -1,0 +1,61 @@
+{
+  "title": "基础样式", "note": "所有组件和模板只使用这里的字号、间距和圆角。组件用下面的颜色；模板各有自己的 palette，出稿时按主题另选一套，不要照抄。20 及以上字号默认粗体，正文默认常规，重点用 500 或 600。",
+  "type": [
+    {"role": "caption", "size": 13, "line_height": 1.5, "use": "时间、单位、表头"},
+    {"role": "label", "size": 14, "line_height": 1.5, "use": "字段标签、辅助说明"},
+    {"role": "body", "size": 16, "line_height": 1.6, "use": "正文、列表主文字；按钮固定为 16"},
+    {"role": "title", "size": 20, "line_height": 1.4, "use": "小节标题、弹窗标题"},
+    {"role": "heading", "size": 28, "line_height": 1.3, "use": "页面标题、重要金额"},
+    {"role": "display", "size": 40, "line_height": 1.2, "use": "一屏一次的主标题"},
+    {"role": "figure", "size": 64, "line_height": 1, "use": "票号、时间等需要远看的数字"}
+  ],
+  "space": {
+    "scale": [0, 4, 8, 12, 16, 24, 32, 48, 64],
+    "use": {
+      "4": "同一控件内部", "8": "标签与字段、标题与副标题", "12": "并排按钮、短文字组", "16": "手机左右边距、卡片内边距", "24": "字段之间、手机页边距", "32": "小节之间",
+      "48": "大段落之间、网页边距", "64": "网页大留白"
+    }
+  },
+  "radius": {
+    "scale": [0, 6, 10, 16], "use": {"0": "通栏色块、票据、表格", "6": "复选框、小色块", "10": "按钮和输入框", "16": "卡片和弹窗"}, "round": "头像、开关和标签用高度的一半"
+  },
+  "control": {"target": 44, "button": 48, "field": 48, "row": 56, "note": "可点对象至少 44 × 44"},
+  "color": {
+    "light": {
+      "background": "#FFFFFF", "surface": "#F3F4F1", "paper": "#FBFAF6", "border": "#E5E7E2", "control_border": "#5D636B",
+      "text": "#1B1D22", "text_muted": "#5D636B", "primary": "#17614F", "on_primary": "#FFFFFF", "primary_soft": "#E4F0EB",
+      "focus": "#17614F", "danger": "#C43D2B", "on_danger": "#FFFFFF", "danger_soft": "#FAE5E0", "success": "#23744A",
+      "on_success": "#FFFFFF", "warning": "#FBEBC2", "on_warning": "#1B1D22", "hairline": "#C5C9C6"
+    },
+    "dark": {
+      "background": "#14171A", "surface": "#21272A", "paper": "#21272A", "border": "#4A5257", "control_border": "#A6AFB2",
+      "text": "#F5F6F4", "text_muted": "#A6AFB2", "primary": "#7FD0B6", "on_primary": "#14171A", "primary_soft": "#21272A",
+      "focus": "#7FD0B6", "danger": "#F08A76", "on_danger": "#14171A", "danger_soft": "#21272A", "success": "#7FD0B6",
+      "on_success": "#14171A", "warning": "#F0C96B", "on_warning": "#14171A", "hairline": "#4A5257"
+    },
+    "pairs": [
+      ["text", "background"],
+      ["text", "surface"],
+      ["text", "paper"],
+      ["text_muted", "background"],
+      ["text_muted", "surface"],
+      ["on_primary", "primary"],
+      ["on_danger", "danger"],
+      ["on_success", "success"],
+      ["on_warning", "warning"],
+      ["text", "primary_soft"],
+      ["text", "danger_soft"]
+    ],
+    "rules": [
+      "一套流程一个主色，主色只给主按钮、选中项和链接。",
+      "错误说明用正文颜色，配红色边框和 circle-alert 图标，不只靠颜色。",
+      "停用、边框用的浅灰不要拿来写字。",
+      "背景、文字和灰色略微偏向主色的冷暖，比纯灰协调。"
+    ]
+  },
+  "disabled": {"opacity": 40, "note": "停用时同时去掉 link 和 action"},
+  "shadow": {"1": "白底卡片和面板", "2": "轻提示、吸底栏", "3": "弹窗和浮层", "note": "卡片用阴影或 1 px 描边，二选一；深色界面优先用底色分层"},
+  "icon": {
+    "sizes": [16, 20, 24, 32, 40], "use": "16 配 13–14 号字，20 配正文，24 用于导航和标签栏，32–40 只用于状态页。用 icon 节点或 button 的 icon，不用文字符号代替"
+  }
+}

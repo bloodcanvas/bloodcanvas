@@ -1,0 +1,202 @@
+namespace app
+
+// The look at a finished design: Codex sees each page as it is drawn and puts small faults right.
+// See the seventh version in docs/v1-chat.md. The corrected design takes the place of the first one,
+// but only while nobody has decided on that.
+
+@derive(std.Json)
+pub struct Corrected { pub name:str = "",pub what:Vec<str> = [] }
+
+/// How the look goes. An empty state means that nobody looks.
+@derive(std.Json)
+pub struct Check { pub state:str = "",pub changed:Vec<Corrected> = [] }
+
+/// A page as it was before it was put right, and where to look: on the new one, and on the old one.
+pub struct Fix { pub page:u64,pub was:Board,pub marks:Vec<Bounds>,pub gone:Vec<Bounds> }
+
+// All are counted, the first ones are listed.
+const MOST_FACTS:u64 = 12
+const MOST_COUNTED:u64 = 200
+
+fn tidy_check(c:Check) -> Check {
+    let out = Check { state:c.state.clone() }
+    if c.state != "working" && c.state != "done" { return Check {} }
+    let n:u64 = 0
+    for p in c.changed {
+        let what:Vec<str> = []
+        for t in p.what { if n < MOST_COUNTED && !t.trim().is_empty() { what.push(short(t,80)); n += 1 } }
+        if !what.is_empty() { out.changed.push(Corrected { name:short(p.name,40),what:move what }) }
+    }
+    out
+}
+
+/// Why it can't be done, or nothing when it can.
+pub fn check_why(s:State) -> str {
+    if !s.link.it.online { return "还没有连接助手" }
+    if s.link.it.checks { return "" }
+    if helper_with(s,"codex") is .Some(h) && h.ready { "连接的助手还不能检查" } else { "没有找到 Codex，不能检查" }
+}
+
+// ---- the corrected design ----
+
+fn fixes_of(old:Card,c:Card) -> Vec<Fix> {
+    let out:Vec<Fix> = []
+    for i in 0..c.pages.len() {
+        for k in 0..old.pages.len() {
+            if old.ids[k] != c.ids[i] || std.json.encode<Board>(old.pages[k]) == std.json.encode<Board>(c.pages[i]) { continue }
+            let p = redone(c.ids[i],old.pages[k],c.pages[i])
+            out.push(Fix { page:i,was:old.pages[k].clone(),marks:p.marks.clone(),gone:p.gone.clone() })
+        }
+    }
+    out
+}
+
+fn refused_here(s:State,seq:u64) -> bool {
+    for a in s.shell.it.review.given { if a.seq == seq && a.what == "no" { return true } }
+    false
+}
+
+/// Puts a corrected design where the first one stands. Answers whether it is settled with that: it is not
+/// when it was already here before a restart.
+fn swap_corrected(mut s:State,mut c:Card) -> bool {
+    for i in 0..s.link.it.cards.len() {
+        let old = s.link.it.cards[i].clone()
+        if old.id != c.corrects || old.run != c.run || old.aside || refused_here(s,old.seq) { continue }
+        let still = aim_key(s) == s.link.it.aimed
+        c.fixes = fixes_of(old,c)
+        s.inbox_from.push(Origin { seq:c.seq,project:if from_here(s,old.seq) { s.project.clone() } else { "" },of:old.seq })
+        c.first = old.seq
+        s.inbox_done.push(old.seq)
+        if s.link.it.peek == old.seq { s.link.it.peek = c.seq }
+        for k in 0..s.shell.it.review.given.len() { if s.shell.it.review.given[k].seq == old.seq { s.shell.it.review.given[k].seq = c.seq } }
+        report(mut s,old.seq,old.id,"stale","已换成检查后的一稿")
+        s.link.it.cards[i] = c.clone()
+        // A page may have become taller. That is no reason to move the camera.
+        if still { s.link.it.aimed = aim_key(s) }
+        return true
+    }
+    for o in s.inbox_from {
+        if o.seq != c.seq { continue }
+        for i in 0..s.link.it.firsts.len() {
+            if s.link.it.firsts[i].seq != o.of || s.link.it.firsts[i].id != c.corrects { continue }
+            let old = s.link.it.firsts.remove(i) catch { _ => break }
+            c.first = old.seq
+            c.fixes = fixes_of(old,c)
+            break
+        }
+        return false
+    }
+    s.inbox_done.push(c.seq)
+    report(mut s,c.seq,c.id,"stale","第一稿已经处理过")
+    true
+}
+
+// An item that is settled, read once more. Its pages are kept when an open design puts them right.
+fn keep_first(mut s:State,item:InboxItem) {
+    if item.kind != "screens" { return }
+    let wanted = false
+    for o in s.inbox_from { if o.of == item.seq { wanted = true; for seq in s.inbox_done { if seq == o.seq { wanted = false } } } }
+    for c in s.link.it.cards { if c.first == item.seq { wanted = false } }
+    let c = Card { seq:item.seq,id:"",intent:"" }
+    let named = std.json.decode<Named>(if item.body.len() > MOST_BODY { "{}" } else { item.body }) catch { _ => return }
+    c.id = named.id.clone()
+    if wanted && read_screens(s,item.body,mut c).0.is_empty() { s.link.it.firsts.push(move c) }
+}
+
+/// The page of a candidate as the person looks at it: after the correction, or before it.
+pub fn page_seen(s:State,card:u64,page:u64) -> Board {
+    let c = s.link.it.cards[card]
+    if s.link.it.old_side == c.seq { for f in c.fixes { if f.page == page { return f.was.clone() } } }
+    c.pages[page].clone()
+}
+
+// ---- on the card of a run ----
+
+// Whether the pages that are here, or were taken, are the corrected ones.
+fn corrected_here(s:State,run:str) -> bool {
+    let k = open_card(s,run)
+    if k < s.link.it.cards.len() { return !s.link.it.cards[k].corrects.is_empty() }
+    let there = taken_there(s)
+    for i in 0..there.len() { if there[i] { for c in s.link.it.taken[i].cards { if c.run == run && !c.corrects.is_empty() { return true } } } }
+    false
+}
+
+/// One line about the look, or nothing.
+pub fn check_says(s:State,r:Run) -> str {
+    if r.state != "done" || r.check.state.is_empty() { return "" }
+    // Once somebody has decided, nobody waits for it.
+    if r.check.state == "working" { return if s.link.it.online && open_card(s,r.run) < s.link.it.cards.len() { "正在检查" } else { "" } }
+    let n:u64 = 0
+    for p in r.check.changed { n += p.what.len() }
+    if n == 0 { "检查过，没有问题" } else if corrected_here(s,r.run) { "检查过，改了 $n 处" } else { "" }
+}
+
+/// What was put right, page by page.
+pub fn check_facts(s:State,r:Run) -> Vec<str> {
+    let out:Vec<str> = []
+    if check_says(s,r).is_empty() { return out }
+    for p in r.check.changed { for t in p.what { out.push(if p.name.is_empty() { t.clone() } else { "${p.name}：$t" }) } }
+    let more = out.len()
+    if more <= MOST_FACTS { return out }
+    out.truncate(MOST_FACTS)
+    out.push("还有 ${more-MOST_FACTS} 处")
+    out
+}
+
+fn check_height(s:State,r:Run,width:f32) -> f32 {
+    if check_says(s,r).is_empty() { return 0.0 }
+    let h = 20.0f32
+    if run_open(s,r) { for t in check_facts(s,r) { h += 18.0*wrap_lines(t,12.0,width-19.0).len().to_f32() } }
+    h
+}
+
+fn check_line(mut v:ui.View<Msg>,s:State,r:Run,open:bool,width:f32) {
+    let t = check_says(s,r)
+    if t.is_empty() { return }
+    let now = r.check.state == "working"
+    v.row("check",ui.Box { h:.Fixed(20.0),align:.Center,gap:5.0 }) { mut v =>
+        v.row("mark",ui.Box { w:.Fixed(16.0),h:.Fixed(16.0),align:.Center,justify:.Center }) { mut v =>
+            if now {
+                let dot = v.style(ui.Style { radius:3.0,bg:tint(BLUE) })
+                v.rect("dot",ui.Box { w:.Fixed(6.0),h:.Fixed(6.0),style:dot })
+            } else { icon(mut v,"done","check",16.0,0x1e8e4e) }
+        }
+        words_fill(mut v,"text",t,11.0,ui.FACE_REGULAR,MUTED)
+    }
+    if !open { return }
+    let all = check_facts(s,r)
+    for i in 0..all.len() {
+        v.row("fact-$i",ui.Box { h:.Fixed(18.0*wrap_lines(all[i],12.0,width-19.0).len().to_f32()),pad:ui.Insets { left:21.0,top:0.0,right:0.0,bottom:0.0 } }) { mut v =>
+            v.col("in",ui.Box { w:.Fixed(width-21.0) }) { mut v => lines_of(mut v,"what",all[i],12.0,width-19.0,MUTED) }
+        }
+    }
+}
+
+// ---- on the canvas ----
+
+fn sides_of(mut v:ui.View<Msg>,seq:u64,old:bool) { side_pair(mut v,old,.Ui(.Sides(seq,true)),.Ui(.Sides(seq,false))) }
+
+// A page of a candidate, as it is or as it was. Where it changed is marked once somebody compares.
+fn seen_page(mut v:ui.View<Msg>,s:State,card:u64,page:u64,z:f32,ink:Inks,flat:bool) {
+    let c = s.link.it.cards[card]
+    let old = s.link.it.old_side == c.seq
+    for f in c.fixes {
+        if f.page != page { continue }
+        sheet(mut v,if old { f.was } else { c.pages[page] },z,ink,flat)
+        if s.link.it.compared != c.seq { return }
+        let marks = if old { f.gone.clone() } else { f.marks.clone() }
+        for k in 0..std.num.min(marks.len(),40) {
+            let a = marks[k]
+            outline(mut v,"mark-$k",a.x.to_f32()*z-2.0,a.y.to_f32()*z-2.0,(a.r-a.x).to_f32()*z+4.0,(a.b-a.y).to_f32()*z+4.0,if old { MUTED } else { BLUE },0.0)
+        }
+        return
+    }
+    sheet(mut v,c.pages[page],z,ink,flat)
+}
+
+// Pressing the side that is shown takes the marks away again.
+fn turn_side(mut s:State,seq:u64,old:bool) {
+    let same = s.link.it.compared == seq && (s.link.it.old_side == seq) == old
+    s.link.it.compared = if same { 0 } else { seq }
+    s.link.it.old_side = if old { seq } else { 0 }
+}

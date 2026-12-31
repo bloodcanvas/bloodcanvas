@@ -1,0 +1,63 @@
+namespace app.tests
+
+fn flow_sample() -> str {
+    "{\"intent\":\"优先推荐借阅\",\"layout\":\"cards\",\"palette\":\"blue\",\"pages\":[{\"name\":\"发现\",\"title\":\"周末读书会\",\"subtitle\":\"三本新书\",\"button\":\"挑一本\"},{\"name\":\"选书\",\"title\":\"新书上架\",\"subtitle\":\"预览书评\",\"button\":\"借阅\"},{\"name\":\"借阅完成\",\"title\":\"借阅成功\",\"subtitle\":\"请准时归还\",\"button\":\"回到书架\"}]}"
+}
+
+test "sample UI flows have editable controls, persistent identities and navigable targets" {
+    for web in [true,false] {
+        for variant in [0u64,1] {
+            let pages = app.screens(if web { "订单管理" } else { "夜跑报名" },web,variant,51)
+            assert pages.len() == 3
+            for i in 0..3 {
+                let d = pages[i]
+                assert app.valid(d) && !d.name.is_empty() && d.layers.len() > 10
+                assert d.w == (if web { 1440 } else { 390 }) && d.h == (if web { 900 } else { 844 })
+                let back = false
+                for l in d.layers {
+                    assert l.id > 0
+                    if l.action == "back" { back = true }
+                }
+                if i == 1 { assert back }
+                let c = d.layers[d.layers.len()-1]
+                assert c.kind == "button" && c.h >= 44 && !c.text.is_empty()
+                if i < 2 { assert c.action == "navigate" && c.target == 52+i }
+                else { assert c.action == "reset" }
+            }
+            if web { assert app.svg(pages[1]).contains("取消订单") }
+            else { assert app.svg(pages[0]).contains("立即报名") && app.svg(pages[2]).contains("19:30") }
+        }
+    }
+}
+
+test "UI plan accepts local envelope or CLI payload, keeps custom page copy and rejects unsafe plans" {
+    let plan = flow_sample()
+    let payload = "{\"response\":${std.json.encode<str>(plan)}}"
+    let bytes = std.bytes.of_str(payload)
+    let pages = app.generated(bytes,false,1)
+    assert pages.len() == 3 && pages[0].name == "发现"
+    assert app.svg(pages[0]).contains("周末读书会") && !app.svg(pages[0]).contains("夜跑")
+    assert app.plan_summary(bytes).contains("借阅完成") && app.plan_intent(bytes).contains("优先推荐借阅")
+    let desktop = app.generated(std.bytes.of_str(plan),true,30)
+    assert desktop.len() == 3 && desktop[0].w == 1440 && app.svg(desktop[1]).contains("借阅")
+    for bad in ["{}",plan.replace("blue","bad"),plan.replace("挑一本",""),plan.replace("选书","选\\n书"),plan.replace("cards","javascript")] {
+        assert app.generated(std.bytes.of_str(bad),true,2).is_empty()
+    }
+    assert app.generated(bytes,false,0).is_empty()
+}
+
+test "UI generation calls use independent ids, quoted content and local schema" {
+    let a = app.model_call("夜跑\"测试",false,"qwen2.5:1.5b",0,"primary")
+    let b = app.model_call("订单",true,"translategemma:4b",1,"other")
+    assert a.is_local() && b.is_local() && a.id == "primary" && b.id == "other"
+    assert a.body.contains("pages") && b.body.contains("translategemma:4b") && b.body.contains("订单")
+}
+
+test "model copy cannot accidentally select sample amounts, locations or personal details" {
+    let order = flow_sample().replace("周末读书会","订单退款")
+    let run = flow_sample().replace("周末读书会","湖边夜跑")
+    let a = app.generated(std.bytes.of_str(order),true,1)
+    let b = app.generated(std.bytes.of_str(run),false,1)
+    assert a.len() == 3 && b.len() == 3
+    assert !app.svg(a[1]).contains("¥ 429") && !app.svg(b[2]).contains("滨江公园")
+}

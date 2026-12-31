@@ -1,0 +1,33 @@
+namespace app.tests
+
+// The named buttons right of the conversation that a hand would have to aim at.
+fn small_ones(p:Pane) -> str {
+    let nodes:Vec<ui.engine.A11yNode> = []
+    let gone:Vec<u64> = []
+    let bytes:Vec<u8> = []
+    let _ = p.w.a11y.pack_full(mut nodes,mut gone,mut bytes)
+    let out = ""
+    for n in nodes {
+        if n.role != 7 || n.label_len == 0 || (n.w >= 28.0 && n.h >= 28.0) { continue }
+        let name:Vec<u8> = []
+        let from = n.label_at.to_u64()
+        for b in bytes[from..from+n.label_len.to_u64()] { name.push(b) }
+        out.push(std.text.from_utf8(name) catch { _ => "?" })
+        out.push(" ${n.w}x${n.h} ")
+    }
+    out
+}
+
+test "everything to press is large enough: bars, the property panel and every menu" {
+    let p = sample_pane()
+    p.w.prefer(.Instant)
+    assert small_ones(p) == ""
+    tell(mut p,.Select(layer_with(p.s,"滨江公园北门集合")))
+    tell(mut p,.Ui(.Props(true)))
+    assert small_ones(p) == ""
+    for name in ["main","plus","zoom","move","frame","export","context","ink-fill"] {
+        tell(mut p,.Ui(.Menu(name.clone(),600.0,200.0)))
+        assert small_ones(p) == ""
+        tell(mut p,.Ui(.CloseMenu))
+    }
+}

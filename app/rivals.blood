@@ -1,0 +1,242 @@
+namespace app
+
+// Designs for the same words beside each other, one column for each, all on the same page. Who drew
+// which can stay hidden until one is taken: then a run has no `by` until that, and keeps it in `who`.
+
+@derive(std.Default)
+pub struct Rivals { pub batch:str = "",pub page:u64 = 0 }
+
+const MOST_BESIDE:u64 = 3
+
+/// The directions of a batch that can be compared now: the runs with an open design.
+fn rivals_of(s:State,batch:str) -> Vec<u64> {
+    let out:Vec<u64> = []
+    if batch.is_empty() { return out }
+    for i in runs_of(s,batch) {
+        let k = open_card(s,s.link.it.runs[i].run)
+        if k < s.link.it.cards.len() && !s.link.it.cards[k].pages.is_empty() && out.len() < MOST_BESIDE { out.push(i) }
+    }
+    out
+}
+
+pub fn rivals_open(s:State) -> bool { rivals_of(s,s.shell.it.rivals.batch).len() > 1 }
+
+fn rival_name(d:Board,i:u64) -> str { if d.name.is_empty() { "页面 ${i+1}" } else { d.name.clone() } }
+
+/// The pages there are, in the order of the design with the most of them.
+pub fn rival_pages(s:State) -> Vec<str> {
+    let best:Vec<str> = []
+    for i in rivals_of(s,s.shell.it.rivals.batch) {
+        let c = s.link.it.cards[card_of(s,s.link.it.runs[i].run)]
+        if c.pages.len() <= best.len() { continue }
+        best.clear()
+        for k in 0..c.pages.len() { best.push(rival_name(c.pages[k],k)) }
+    }
+    best
+}
+
+// The same page in another design: by its name, or else by its place when there are as many.
+fn rival_page(c:Card,names:Vec<str>,at:u64) -> Option<u64> {
+    if at >= names.len() { return .None }
+    for k in 0..c.pages.len() { if rival_name(c.pages[k],k) == names[at] { return .Some(k) } }
+    if c.pages.len() == names.len() { .Some(at) } else { .None }
+}
+
+fn open_rivals(mut s:State,batch:str,mut fx:fast.Fx<Msg>) {
+    s.shell.it.rivals = Rivals { batch:batch.clone() }
+    if rivals_open(s) { return }
+    s.shell.it.rivals = Rivals {}
+    fx.ui.focus(page_id())
+}
+
+// ---- hidden names ----
+
+fn blind_now(s:State) -> bool { s.blind && s.versus }
+
+fn told_names(s:State,batch:str) -> bool {
+    for b in s.link.it.told { if b == batch { return true } }
+    if settled(s,batch) { return true }
+    // After a restart only the designs themselves still say that the choice was made.
+    let any = false
+    for c in s.link.it.cards {
+        if batch_of(s,c.run) != batch { continue }
+        if !c.aside { return false }
+        any = true
+    }
+    any
+}
+
+fn names_hidden(s:State,r:Run) -> bool { blind_now(s) && r.of > 1 && !told_names(s,r.batch) }
+
+/// Takes the names off the runs whose names are to be hidden, and gives them back to all others.
+fn mask_names(mut s:State) {
+    for i in 0..s.link.it.runs.len() {
+        let hide = names_hidden(s,s.link.it.runs[i])
+        s.link.it.runs[i].by = if hide { By {} } else { s.link.it.runs[i].who.clone() }
+        // Before there is a plan the title is the name of the model.
+        let t = s.link.it.runs[i].plain.clone()
+        s.link.it.runs[i].title = if hide && names_model(s,t) { "" } else { t }
+    }
+}
+
+fn names_model(s:State,t:str) -> bool {
+    for r in s.link.it.runs { if !t.is_empty() && r.who.model == t { return true } }
+    for h in s.link.it.helpers {
+        if h.name == t { return true }
+        for m in h.models { if m.name == t { return true } }
+    }
+    false
+}
+
+fn turn_blind(mut s:State,on:bool) {
+    s.blind = on
+    mask_names(mut s)
+    compose_log(mut s)
+}
+
+// The names are out: they stay so, also when the choice is undone.
+fn tell_names(mut s:State,batch:str) {
+    s.link.it.told.push(batch.clone())
+    while s.link.it.told.len() > MOST_RUNS { let _ = s.link.it.told.remove(0) catch { _ => break } }
+    if s.shell.it.rivals.batch == batch { s.shell.it.rivals = Rivals {} }
+    mask_names(mut s)
+}
+
+/// From which message on nobody says who wrote it: what answers the last words while names are hidden.
+fn silent_from(s:State) -> u64 {
+    let n = s.link.it.messages.len()
+    let any = false
+    for r in s.link.it.runs { if talk_here(s,r.session) && names_hidden(s,r) { any = true } }
+    if !any { return n }
+    for k in 0..n { let i = n-1-k; if s.link.it.messages[i].role == "user" && talk_here(s,s.link.it.messages[i].session) { return i } }
+    0
+}
+
+// The order they were chosen in would tell who is A.
+fn mix_order(s:State,mut w:Wish) {
+    let h = s.link.it.calls*31+7
+    for b in std.bytes.of_str(w.text) { h = (h*33+b.to_u64())%1000003 }
+    for i in 0..w.with.len() {
+        let k = i+h%(w.with.len()-i)
+        h = (h*33+17)%1000003
+        let a = w.with[i].clone()
+        w.with[i] = w.with[k].clone()
+        w.with[k] = move a
+    }
+}
+
+// ---- what is seen ----
+
+const RIVAL_HEAD:f32 = 52.0
+
+/// On the card of a batch: the way to the comparison.
+fn rivals_height(s:State,batch:str) -> f32 { if rivals_of(s,batch).len() > 1 { HIT+10.0 } else { 0.0 } }
+
+fn rivals_button(mut v:ui.View<Msg>,s:State,batch:str) {
+    let n = rivals_of(s,batch).len()
+    if n < 2 { return }
+    v.rect("rivals-gap",ui.Box { h:.Fixed(10.0) })
+    push_button(mut v,"rivals","并排比较 $n 个",0,104.0,.Ui(.Rivals(batch.clone())))
+}
+
+fn rivals_view(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let w = v.width()-e.safe.left-e.safe.right
+    let h = v.height()-e.safe.top-e.safe.bottom
+    let names = rival_pages(s)
+    let at = std.num.min(s.shell.it.rivals.page,names.len()-1)
+    let all = rivals_of(s,s.shell.it.rivals.batch)
+    let small = w < 600.0
+    let two:f32 = if w < 980.0 { 92.0 } else { RIVAL_HEAD }
+    v.key(.Escape,ui.Mods {},Msg.Ui(.Rivals("")))
+    if at+1 < names.len() { v.key(.Right,ui.Mods {},Msg.Ui(.RivalPage(at+1))) }
+    if at > 0 { v.key(.Left,ui.Mods {},Msg.Ui(.RivalPage(at-1))) }
+    for i in 0..all.len() { v.key(.Char { ch:49+i.to_u32() },ui.Mods {},.TakeItem(s.link.it.cards[card_of(s,s.link.it.runs[all[i]].run)].seq)) }
+    let soft = fill(mut v,SOFT)
+    let white = fill(mut v,0xffffff)
+    let flat = e.platform is .Web
+    v.col("rivals",ui.Box { h:.Fill,style:soft,pad:e.safe }) { mut v =>
+        whole_frame(mut v,s,e,0)
+        v.col("head",ui.Box { h:.Fixed(two),style:white }) { mut v =>
+            v.row("top",ui.Box { h:.Fixed(RIVAL_HEAD),align:.Center,gap:10.0,pad:ui.Insets { left:if e.platform is .Desktop { 84.0 } else { 16.0 },top:0.0,right:16.0,bottom:0.0 } }) { mut v =>
+                words(mut v,"what","并排比较",13.0,ui.FACE_SEMIBOLD,INK)
+                if two == RIVAL_HEAD { page_tabs(mut v,names,at,w-420.0) }
+                v.space()
+                if s.versus {
+                    v.row("blind",ui.Box { w:.Hug,h:.Fixed(HIT),align:.Center,gap:6.0 }) { mut v =>
+                        v.on_click(.Ui(.Blind(!s.blind)))
+                        words(mut v,"name","隐藏名称",12.0,ui.FACE_REGULAR,INK)
+                        switch_mark(mut v,s.blind)
+                    }
+                    v.describe_label("隐藏名称${if s.blind { "，已打开" } else { "，已关闭" }}")
+                }
+                push_button(mut v,"leave","回到画布",0,68.0,.Ui(.Rivals("")))
+            }
+            if two > RIVAL_HEAD { v.row("tabs",ui.Box { h:.Fixed(40.0),pad:ui.Insets.xy(12.0,0.0) }) { mut v => page_tabs(mut v,names,at,w-24.0) } }
+        }
+        rule(mut v,"line")
+        let gap:f32 = 20.0
+        let n = all.len().to_f32()
+        let cw = if small { w-32.0 } else { std.num.min(460.0f32,(w-40.0-gap*(n-1.0))/n) }
+        let room = std.num.max(160.0f32,h-two-1.0-32.0)
+        if small {
+            v.scroll("beside",ui.Box { h:.Fill,gap,pad:ui.Insets.all(16.0) }) { mut v => for i in 0..all.len() { rival(mut v,s,all[i],i,names,at,cw,room*0.8,flat) } }
+        } else {
+            v.row("beside",ui.Box { h:.Fill,gap,justify:.Center,pad:ui.Insets.xy(20.0,16.0) }) { mut v => for i in 0..all.len() { rival(mut v,s,all[i],i,names,at,cw,room,flat) } }
+        }
+    }
+    toast(mut v,s,w,h,60.0)
+}
+
+fn page_tabs(mut v:ui.View<Msg>,names:Vec<str>,at:u64,most:f32) {
+    if names.len() < 2 { return }
+    let each = std.num.max(40.0f32,most/names.len().to_f32()-16.0)
+    v.row("pages",ui.Box { w:.Hug,h:.Fixed(HIT),gap:2.0 }) { mut v =>
+        for i in 0..names.len() {
+            let t = cut_to(names[i],12.0,std.num.min(120.0f32,each))
+            let look = ui.Style { radius:6.0,pad:ui.Insets.xy(8.0,0.0),bg:if i == at { tint(SOFT) } else { .None },hover_bg:tint(SOFT) }
+            small_press(mut v,"page-$i",0.0,HIT,look,"看 ${names[i]}",.Ui(.RivalPage(i))) { mut v =>
+                words(mut v,"n",t,12.0,if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },if i == at { INK } else { MUTED })
+            }
+        }
+    }
+}
+
+// One design: its name, the page as large as it can be, and the choice.
+fn rival(mut v:ui.View<Msg>,s:State,run:u64,i:u64,names:Vec<str>,at:u64,w:f32,h:f32,flat:bool) {
+    let r = s.link.it.runs[run]
+    let c = s.link.it.cards[card_of(s,r.run)]
+    let card = v.style(ui.Style { radius:10.0,border_w:1.0,border:tint(LINES),bg:tint(0xffffff) })
+    v.col_ix(i,ui.Box { w:.Fixed(w),h:.Fixed(h),pad:ui.Insets.xy(12.0,8.0),gap:4.0,style:card }) { mut v =>
+        words(mut v,"way",cut_to(way_name(r),13.0,w-34.0),13.0,ui.FACE_SEMIBOLD,INK)
+        if by_known(r.by) { by_line(mut v,"by",r.by,w-52.0) }
+        else { v.row("by",ui.Box { h:.Fixed(20.0),align:.Center }) { mut v => words(mut v,"text",if names_hidden(s,r) { "用了其中一个后显示名称" } else { "" },11.0,ui.FACE_REGULAR,MUTED) } }
+        let room = h-16.0-18.0-20.0-HIT-20.0
+        let cw = w-24.0
+        let page = rival_page(c,names,at)
+        // The whole page, unless it could not be read then.
+        let z = 1.0f32
+        let side = 0.0f32
+        if page is .Some(k) {
+            let d = c.pages[k]
+            z = std.num.min(1.0f32,std.num.min(cw/d.w.to_f32(),std.num.max(room/d.h.to_f32(),240.0/d.w.to_f32())))
+            side = (cw-d.w.to_f32()*z)*0.5
+        }
+        v.scroll("page-$at",ui.Box { h:.Fixed(room),pad:ui.Insets { left:side,top:0.0,right:0.0,bottom:0.0 } }) { mut v =>
+            match page {
+                .Some(k) => {
+                    let d = c.pages[k]
+                    v.stack("paper",ui.Box { w:.Fixed(d.w.to_f32()*z),h:.Fixed(d.h.to_f32()*z) }) { mut v =>
+                        proof(mut v,d,d.w.to_f32()*z,d.h.to_f32()*z,flat)
+                        outline(mut v,"edge",0.0,0.0,d.w.to_f32()*z,d.h.to_f32()*z,LINES,0.0)
+                    }
+                }
+                .None => words(mut v,"none","没有这一页",12.0,ui.FACE_REGULAR,MUTED)
+            }
+        }
+        v.space()
+        v.row("do",ui.Box { h:.Fixed(HIT),align:.Center,gap:6.0 }) { mut v =>
+            push_button(mut v,"take","用这个  ${i+1}",1,84.0,.TakeItem(c.seq))
+            push_button(mut v,"drop","不要",0,52.0,.DropItem(c.seq))
+        }
+    }
+}

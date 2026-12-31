@@ -1,0 +1,759 @@
+namespace app
+
+// Changing what is already on the canvas by talking. What was asked stays with its place: there it says
+// how it goes, there the changed pages stand in for the real ones, and there the person decides.
+
+const MOST_ASKED:u64 = 8
+const MOST_SAID:u64 = 32
+
+/// What some words are about. No layers means the whole page, page 0 nothing on the canvas.
+/// A change with words but page 0 answers something said here with nothing selected.
+/// `pages` is filled when several whole pages are meant, `frame` is one of them then.
+@derive(std.Default)
+pub struct About { pub frame:u64 = 0,pub ids:Vec<u64> = [],pub words:str = "",pub pages:Vec<u64> = [] }
+
+/// Words said here about nothing that was selected, and the run that answers them.
+pub struct Said { pub run:str,pub words:str }
+
+/// Words about something on the canvas that nobody has answered with a change yet.
+pub struct Asked {
+    pub run:str = ""
+    pub about:About
+    pub secs:u64 = 0
+    // It ended without a change, and what the assistant said about that.
+    pub ended:bool = false
+    pub why:str = ""
+}
+
+/// A page as it is and as it would be. `marks` and `gone` are where to look on the new one and the old one.
+pub struct Redone { pub frame:u64,pub before:Board,pub after:Board,pub marks:Vec<Bounds> = [],pub gone:Vec<Bounds> = [],pub changed:u64 = 0,pub added:u64 = 0,pub removed:u64 = 0 }
+
+@derive(std.Json)
+struct RevisedPage { frame:u64,before:Board,after:Board }
+
+@derive(std.Json)
+struct Revision { id:str,run:str = "",project:str = "",intent:str = "",scope:Vec<u64> = [],pages:Vec<RevisedPage> = [] }
+
+@derive(std.Json)
+struct OfRun { run:str = "" }
+
+/// The earlier changes a change goes on from.
+@derive(std.Json)
+struct Replaces { replaces:Vec<str> = [] }
+
+/// What the assistant can lay out anew: the layers themselves, containers too.
+@derive(std.Json)
+struct Target { page:u64 = 0,layers:Vec<u64> = [] }
+
+/// The same for several whole pages, `page` among them.
+@derive(std.Json)
+struct Targets { page:u64,layers:Vec<u64> = [],pages:Vec<u64> }
+
+// ---- asking ----
+
+fn about_now(s:State,words:str) -> About {
+    if count(s) == 0 && !s.shell.it.board { return About {} }
+    let ids:Vec<u64> = []
+    for i in chosen(s) { ids.push(s.doc.layers[i].id) }
+    About { frame:s.active,ids:move ids,words:words.clone(),pages:picked_pages(s) }
+}
+
+fn note_asked(mut s:State,about:About) {
+    if about.frame == 0 { return }
+    // An older "nothing changed" has been read by now.
+    let keep:Vec<Asked> = []
+    for a in s.link.it.asked { if !a.ended { keep.push(a.clone()) } }
+    s.link.it.asked = move keep
+    if s.link.it.asked.len() < MOST_ASKED { s.link.it.asked.push(Asked { about:about.clone() }) }
+}
+
+fn bind_asked(mut s:State,words:About,run:str) {
+    if words.frame == 0 { return }
+    for i in 0..s.link.it.asked.len() {
+        let a = s.link.it.asked[i]
+        if a.ended || !a.run.is_empty() || a.about.words != words.words || a.about.frame != words.frame { continue }
+        s.link.it.asked[i].run = run.clone()
+        return
+    }
+}
+
+// Words alone have no place on the canvas until their change comes. It may be here before the bridge names the run.
+fn note_said(mut s:State,runs:Vec<str>) {
+    let w = s.link.it.last
+    if w.about.frame != 0 || w.text.is_empty() { return }
+    let words = w.text.clone()
+    for run in runs {
+        if s.link.it.said.len() >= MOST_SAID { let _ = s.link.it.said.remove(0) catch { _ => return } }
+        s.link.it.said.push(Said { run:run.clone(),words:words.clone() })
+        for i in 0..s.link.it.cards.len() { if s.link.it.cards[i].pages.is_empty() && s.link.it.cards[i].maker == run { s.link.it.cards[i].about.words = words.clone() } }
+    }
+}
+
+fn forget_asked(mut s:State,run:str) {
+    let keep:Vec<Asked> = []
+    for a in s.link.it.asked { if a.run != run || a.ended { keep.push(a.clone()) } }
+    s.link.it.asked = move keep
+}
+
+/// The one the assistant is busy with: the oldest without an answer.
+fn asked_now(s:State) -> u64 {
+    for i in 0..s.link.it.asked.len() { if !s.link.it.asked[i].ended { return i } }
+    s.link.it.asked.len()
+}
+
+fn waits_for(s:State,run:str) -> bool {
+    for a in s.link.it.asked { if a.run == run { return true } }
+    false
+}
+
+fn pass_second(mut s:State) { for i in 0..s.link.it.asked.len() { if !s.link.it.asked[i].ended { s.link.it.asked[i].secs += 1 } } }
+
+// The run is over. If its words still wait, nothing came of them.
+fn end_asked(mut s:State,r:Run) {
+    if !r.screens.is_empty() { forget_asked(mut s,r.run); return }
+    if unfinished(r) { return }
+    if r.state == "stopped" { forget_asked(mut s,r.run); return }
+    for i in 0..s.link.it.asked.len() {
+        if s.link.it.asked[i].run != r.run || s.link.it.asked[i].ended { continue }
+        s.link.it.asked[i].ended = true
+        s.link.it.asked[i].why = r.error.clone()
+        if !r.error.is_empty() { continue }
+        for k in 0..s.link.it.messages.len() {
+            let m = s.link.it.messages[s.link.it.messages.len()-1-k]
+            if m.role == "user" { break }
+            if m.role == "agent" { s.link.it.asked[i].why = short(plain_words(m.text),240); break }
+        }
+    }
+}
+
+// A change came: it belongs to the words of its run, or else to those the assistant is busy with.
+fn answer_asked(mut s:State,run:str,mut c:Card) {
+    let at = s.link.it.asked.len()
+    if run.is_empty() {
+        at = asked_now(s)
+        if at < s.link.it.asked.len() && s.link.it.asked[at].about.frame != c.frame && !holds(s.link.it.asked[at].about.pages,c.frame) { return }
+    } else { for i in 0..s.link.it.asked.len() { if s.link.it.asked[i].run == run { at = i; break } } }
+    if at >= s.link.it.asked.len() {
+        for w in s.link.it.said { if w.run == run && !run.is_empty() { c.about.words = w.words.clone() } }
+        return
+    }
+    let a = s.link.it.asked.remove(at) catch { _ => return }
+    c.about = a.about.clone()
+}
+
+fn board_of(s:State,id:u64) -> Option<Board> {
+    if s.active == id { return .Some(s.doc.clone()) }
+    for f in s.others { if f.id == id { return .Some(f.board.clone()) } }
+    .None
+}
+
+fn mask_of(d:Board,ids:Vec<u64>) -> Selection {
+    let m = Selection {}
+    for id in ids { include_layer(mut m,layer_at(d,id)) }
+    m
+}
+
+/// What the assistant may change: what it was asked about for as long as it works, else the selection.
+fn shared_about(s:State) -> About {
+    let i = asked_now(s)
+    if i < s.link.it.asked.len() && has_frame(s,s.link.it.asked[i].about.frame) {
+        let a = s.link.it.asked[i].about.clone()
+        a.pages = s.link.it.asked[i].about.pages.filter({ id => has_frame(s,id) })
+        return a
+    }
+    about_now(s,"")
+}
+
+fn shared_scope_data(s:State,a:About) -> ProposalData {
+    let d = board_of(s,a.frame) ?? s.doc.clone()
+    let m = mask_of(d,a.ids)
+    if a.frame != 0 && a.ids.is_empty() { for i in 0..d.layers.len() { include_layer(mut m,i) } }
+    scope_of(s,if a.frame == 0 { s.active } else { a.frame },d,m)
+}
+
+fn about_stamp(a:About) -> str {
+    let out = "${a.frame}"
+    for id in a.ids { out.push("/$id") }
+    for id in a.pages { out.push("+$id") }
+    out
+}
+
+// ---- receiving ----
+
+fn same_look(a:Layer,b:Layer) -> bool {
+    let c = a.clone()
+    c.x = b.x; c.y = b.y; c.w = b.w; c.h = b.h; c.fixed_offset = b.fixed_offset
+    std.json.encode<Layer>(c) == std.json.encode<Layer>(b)
+}
+
+// Layers that only moved made room for others. They are neither counted nor marked.
+fn redone(frame:u64,before:Board,after:Board) -> Redone {
+    let p = Redone { frame,before:before.clone(),after:after.clone() }
+    for i in 0..after.layers.len() {
+        let l = after.layers[i]
+        let was = layer_at(before,l.id)
+        if was == 256 {
+            if l.parent == 0 || layer_at(before,l.parent) < 256 { p.added += 1; p.marks.push(box_of(l)) }
+            continue
+        }
+        let old = before.layers[was]
+        if same_look(old,l) && (l.kind == "group" || (old.w == l.w && old.h == l.h)) { continue }
+        p.changed += 1
+        if l.kind != "group" { p.marks.push(box_of(l)); p.gone.push(box_of(old)) }
+    }
+    for l in before.layers {
+        if layer_at(after,l.id) < 256 { continue }
+        if l.parent == 0 || layer_at(after,l.parent) < 256 { p.removed += 1; p.gone.push(box_of(l)) }
+    }
+    p
+}
+
+fn box_of(l:Layer) -> Bounds { Bounds { x:l.x,y:l.y,r:l.x+l.w,b:l.y+l.h } }
+
+// Around what was selected only places may change, so that the rest really stays as it was.
+fn strays(p:RevisedPage,scope:Vec<u64>) -> bool {
+    if scope.is_empty() { return false }
+    let inside = descendants(p.before,mask_of(p.before,scope))
+    for i in 0..p.before.layers.len() {
+        if contains_layer(inside,i) { continue }
+        let k = layer_at(p.after,p.before.layers[i].id)
+        if k == 256 || !same_look(p.before.layers[i],p.after.layers[k]) { return true }
+    }
+    false
+}
+
+fn read_revision(s:State,body:str,mut c:Card) -> (str,str) {
+    let r = std.json.decode<Revision>(if body.len() > MOST_BODY { "" } else { body }) catch { _ => return ("invalid","修改格式不对") }
+    if c.id.is_empty() || r.pages.is_empty() || r.pages.len() > 12 { return ("invalid","需要编号和 1–12 个画板") }
+    if r.project != s.project { return ("stale","已打开别的项目") }
+    for id in s.applied_ids { if id == "revision/${c.id}" { return ("seen","") } }
+    let changed = false
+    for i in 0..r.pages.len() {
+        let p = r.pages[i]
+        for k in 0..i { if r.pages[k].frame == p.frame { return ("invalid","同一画板只能出现一次") } }
+        if !valid(p.after) { return ("invalid","画板 ${p.frame} 的新内容无效") }
+        for a in 0..p.after.layers.len() {
+            let l = p.after.layers[a]
+            if l.id == 0 || layer_at(p.after,l.id) != a { return ("invalid","图层编号缺失或重复") }
+            if l.action == "navigate" && !has_frame(s,l.target) { return ("invalid","图层 ${l.id} 的跳转目标不存在") }
+        }
+        if strays(p,r.scope) { return ("invalid","改动超出了选中的内容") }
+        if std.json.encode<Board>(p.before) != std.json.encode<Board>(p.after) { changed = true }
+    }
+    if !changed { return ("invalid","没有任何改动") }
+    if !same_pages(s,r) { return ("stale","画板已经改动，请重新读取") }
+    c.intent = short(r.intent,240)
+    c.frame = r.pages[0].frame
+    c.text = body.clone()
+    c.whole = true
+    ("","")
+}
+
+/// The change goes on from one that still waits and holds all of it, so only the newer one is left to decide on.
+/// It is about the same place, and is looked at when the older one was.
+fn drop_replaced(mut s:State,mut c:Card) {
+    let r = std.json.decode<Replaces>(c.text) catch { _ => return }
+    let i:u64 = 0
+    while i < s.link.it.cards.len() {
+        if !s.link.it.cards[i].whole || !r.replaces.contains(s.link.it.cards[i].id) { i += 1; continue }
+        let old = s.link.it.cards.remove(i) catch { _ => return }
+        s.inbox_done.push(old.seq)
+        if c.about.frame == 0 && old.about.frame != 0 { c.about.frame = old.about.frame; c.about.ids = old.about.ids.clone(); c.about.pages = old.about.pages.clone() }
+        if s.link.it.peek == old.seq { s.link.it.peek = 0 }
+        if open_item(s) == old.seq {
+            s.pending_edits.it.clear()
+            if c.about.frame == 0 { c.about.frame = s.active }
+        }
+        report(mut s,old.seq,old.id,"stale","已并进后面的修改")
+    }
+}
+
+fn same_pages(s:State,r:Revision) -> bool {
+    for p in r.pages {
+        let now = board_of(s,p.frame) ?? return false
+        if std.json.encode<Board>(now) != std.json.encode<Board>(p.before) { return false }
+    }
+    true
+}
+
+// ---- showing ----
+
+fn open_revision(mut s:State,c:Card) -> str {
+    let r = std.json.decode<Revision>(c.text) catch { _ => return "invalid" }
+    if !same_pages(s,r) { s.note.it = "画板已经改动，这次修改对不上了"; return "stale" }
+    let pages:Vec<Redone> = []
+    for p in r.pages { pages.push(redone(p.frame,p.before,p.after)) }
+    let data = ProposalData { schema:1,project:s.project.clone(),frame:c.frame,revision:s.revision,scope:r.scope.clone(),id:c.id.clone(),intent:c.intent.clone(),changes:[] }
+    s.pending_edits.it.push(Proposal { data:move data,changes:[],enabled:[],summaries:[],from:c.seq,pages:move pages })
+    s.link.it.before = false
+    s.note.it = ""
+    ""
+}
+
+// The page as it would be with the changes that are ticked.
+fn preview(mut s:State) {
+    if s.pending_edits.it.is_empty() || s.pending_edits.it[0].changes.is_empty() { return }
+    let p = s.pending_edits.it[0]
+    let old = board_of(s,p.data.frame) ?? return
+    let next = old.clone()
+    for i in 0..p.changes.len() {
+        let k = layer_at(next,p.changes[i].node)
+        if p.enabled[i] && k < 256 { set_proposed(mut next.layers[k],p.changes[i]) }
+    }
+    s.pending_edits.it[0].pages = [redone(p.data.frame,old,next)]
+}
+
+// The page a change opens on: the open one if it changes too, else the first. 0 when the person is busy elsewhere.
+fn page_to_show(s:State,c:Card) -> u64 {
+    if c.about.frame == 0 && c.about.words.is_empty() { return 0 }
+    // A run that drew pages also links old pages to them. That is no answer to look at first.
+    let r = run_index(s,c.maker)
+    if r < s.link.it.runs.len() && !s.link.it.runs[r].screens.is_empty() { return 0 }
+    for f in revised_pages(c) { if f == s.active { return f } }
+    if c.about.frame != 0 { return 0 }
+    if count(s) > 0 || !picked_pages(s).is_empty() || !s.touch.it.blank.is_empty() { 0 } else { c.frame }
+}
+
+// The size of the stage, as far as it is known.
+fn stage_size(s:State) -> ui.Size {
+    ui.Size { w:if s.link.it.room_w > 200.0 { s.link.it.room_w } else { 940.0 },h:if s.link.it.room_h > 200.0 { s.link.it.room_h } else { 700.0 } }
+}
+
+// Where these places of a page lie on a stage of this size.
+fn lies_at(s:State,frame:u64,b:Bounds,w:f32,h:f32) -> ui.Rect {
+    let z = s.zoom.to_f32()/100.0
+    let (x,y) = corner_of(s,frame)
+    ui.Rect.new(w*0.5+((x+b.x).to_f32()-s.cx)*z,h*0.5+((y+b.y).to_f32()-s.cy)*z,(b.r-b.x).to_f32()*z,(b.b-b.y).to_f32()*z)
+}
+
+fn rects_meet(a:ui.Rect,b:ui.Rect) -> bool { a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h }
+
+// Whether any of the open page is in the window.
+fn in_sight(s:State) -> bool {
+    let room = stage_size(s)
+    rects_meet(lies_at(s,s.active,Bounds { x:0,y:0,r:s.doc.w,b:s.doc.h },room.w,room.h),ui.Rect.new(0.0,0.0,room.w,room.h))
+}
+
+// The changed places before and after, as many as are drawn.
+fn both_sides(p:Redone) -> Vec<Bounds> {
+    let out:Vec<Bounds> = []
+    for i in 0..std.num.min(p.marks.len(),40) { out.push(p.marks[i].clone()) }
+    for i in 0..std.num.min(p.gone.len(),40) { out.push(p.gone[i].clone()) }
+    out
+}
+
+// Around all that changes on the open page, before and after. Empty when nothing has a place.
+fn changed_part(s:State) -> Bounds {
+    let a = Bounds { x:2147483647,y:2147483647,r:0,b:0 }
+    if s.pending_edits.it.is_empty() { return a }
+    for p in s.pending_edits.it[0].pages {
+        if p.frame != s.active { continue }
+        for m in both_sides(p) { a = Bounds { x:std.num.min(a.x,m.x),y:std.num.min(a.y,m.y),r:std.num.max(a.r,m.r),b:std.num.max(a.b,m.b) } }
+    }
+    a
+}
+
+// The bottom of the highest place that changes on the open page.
+fn first_change(s:State) -> i32 {
+    let y:i32 = 2147483647
+    let b:i32 = 0
+    if s.pending_edits.it.is_empty() { return 0 }
+    for p in s.pending_edits.it[0].pages {
+        if p.frame != s.active { continue }
+        for m in both_sides(p) { if m.y < y { y = m.y; b = m.b } }
+    }
+    b
+}
+
+// Whether the changed places of the open page can be seen between the bar above and the tools.
+fn change_in_sight(s:State) -> bool {
+    let a = changed_part(s)
+    if a.r <= a.x { return in_sight(s) }
+    let room = stage_size(s)
+    let r = lies_at(s,s.active,a,room.w,room.h)
+    r.x >= 0.0 && r.x+r.w <= room.w && r.y >= BAR && r.y+r.h <= room.h-TOOLS
+}
+
+// What the tools take at the lower edge, and what the bar of a change and the name take above a page.
+const TOOLS:f32 = 68.0
+const OVER_PAGE:f32 = 76.0
+
+// Goes to the open page of a change: its name, room for the bar above it, and the places that change.
+fn frame_change(mut s:State) {
+    let room = stage_size(s)
+    let top = BAR+OVER_PAGE
+    let low = room.h-TOOLS-8.0
+    let a = changed_part(s)
+    let some = a.r > a.x
+    // Smaller only as far as it takes to see the lowest place too, and never too small to read.
+    if some && a.b.to_f32()*s.zoom.to_f32()/100.0 > low-top {
+        let less = ((low-top)*100.0/a.b.to_f32()).to_i32()
+        if less >= LEAST_ZOOM { s.zoom = less }
+    }
+    let z = s.zoom.to_f32()/100.0
+    center(mut s)
+    if s.doc.w.to_f32()*z > room.w-32.0 && some {
+        let half = (room.w*0.5-16.0)/z
+        s.cx = std.num.clamp(s.bx.to_f32()+(a.x+a.r).to_f32()*0.5,s.bx.to_f32()+half,(s.bx+s.doc.w).to_f32()-half)
+    }
+    let y = top+std.num.max(0.0f32,(low-top-s.doc.h.to_f32()*z)*0.5)
+    // Too far down for the name and the first place that changes: that place matters more. As long as both
+    // are seen the page stays, because the bar has its room over the name and nowhere else.
+    if some && y+first_change(s).to_f32()*z > low { y = std.num.max(low-a.b.to_f32()*z,top-a.y.to_f32()*z) }
+    s.cy = s.by.to_f32()+(room.h*0.5-y)/z
+}
+
+fn revised_pages(c:Card) -> Vec<u64> {
+    if !c.whole { return [c.frame] }
+    let r = std.json.decode<Revision>(c.text) catch { _ => return [c.frame] }
+    [p.frame for p in r.pages]
+}
+
+/// The pages of the open change that are not the open page.
+fn other_pages(s:State) -> Vec<u64> {
+    let out:Vec<u64> = []
+    if s.pending_edits.it.is_empty() { return out }
+    for p in s.pending_edits.it[0].pages { if p.frame != s.active { out.push(p.frame) } }
+    out
+}
+
+// The next page of the open change after the open one, round and round.
+fn next_page(s:State) -> u64 {
+    if s.pending_edits.it.is_empty() || s.pending_edits.it[0].pages.is_empty() { return s.active }
+    let pages = s.pending_edits.it[0].pages
+    for i in 0..pages.len() { if pages[i].frame == s.active { return pages[(i+1)%pages.len()].frame } }
+    pages[0].frame
+}
+
+fn changed_name(s:State,id:u64) -> str {
+    let d = board_of(s,id) ?? return ""
+    short(frame_name(d,id),24)
+}
+
+// Which other pages change too, so that nobody takes what they see for all of it.
+fn others_words(s:State) -> str {
+    let ids = other_pages(s)
+    if ids.is_empty() { return "" }
+    if ids.len() == 1 { "还改了「${changed_name(s,ids[0])}」" } else { "还改了「${changed_name(s,ids[0])}」等 ${ids.len()} 个画板" }
+}
+
+// What the person asked for here shows by itself. What came from outside waits on its card.
+fn offer_change(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.pending_edits.it.is_empty() || occupied(s) { return }
+    for i in 0..s.link.it.cards.len() {
+        let c = s.link.it.cards[i]
+        if !c.pages.is_empty() { continue }
+        if page_to_show(s,c) == 0 { continue }
+        let alone = s.link.it.cards[i].about.frame == 0
+        // Nothing was selected, so the page and the place on it may be anywhere.
+        if open_proposal(mut s,i,mut fx) && (alone && !change_in_sight(s) || !bar_clear(s)) { frame_change(mut s) }
+        return
+    }
+}
+
+fn proposal_words(p:Proposal) -> str {
+    let a:u64 = 0
+    let b:u64 = 0
+    let c:u64 = 0
+    for g in p.pages { a += g.changed; b += g.added; c += g.removed }
+    let out = if p.pages.len() > 1 { "${p.pages.len()} 个画板" } else { "" }
+    if a > 0 { out.push(" · 改 $a 处") }
+    if b > 0 { out.push(" · 新增 $b 处") }
+    if c > 0 { out.push(" · 删除 $c 处") }
+    if out.is_empty() { out = "只移动了位置" }
+    if out.starts_with(" · ") { out[" · ".len()..out.len()].clone() } else { out }
+}
+
+// ---- deciding ----
+
+fn pick_ids(mut s:State,ids:Vec<u64>) { let m = mask_of(s.doc,ids); set_bits(mut s,m) }
+
+fn picked_ids(s:State) -> Vec<u64> {
+    let ids:Vec<u64> = []
+    for i in chosen(s) { ids.push(s.doc.layers[i].id) }
+    ids
+}
+
+fn accept_revision(mut s:State) -> str {
+    let p = s.pending_edits.it[0].clone()
+    let i = card_index(s,p.from)
+    if i >= s.link.it.cards.len() { return "stale" }
+    let r = std.json.decode<Revision>(s.link.it.cards[i].text) catch { _ => return "invalid" }
+    if !same_pages(s,r) { s.note.it = "画板已经改动，没有采用。可以再说一次"; return "stale" }
+    let ids = picked_ids(s)
+    if p.pages.len() == 1 && p.pages[0].frame == s.active { let old = s.doc.clone(); remember(mut s,move old) }
+    else { let old = checkpoint(s); record(mut s,move old) }
+    for g in p.pages {
+        if g.frame == s.active { s.doc = g.after.clone(); identify(mut s.doc); continue }
+        for k in 0..s.others.len() { if s.others[k].id == g.frame { s.others[k].board = g.after.clone(); identify(mut s.others[k].board) } }
+    }
+    pick_ids(mut s,ids)
+    s.applied_ids.push("revision/${p.data.id}")
+    s.pending_edits.it.clear()
+    s.note.it = "已采用，可一次撤销"
+    "accepted"
+}
+
+// Not this one: the same words again, about the same things.
+fn another(mut s:State,mut fx:fast.Fx<Msg>) {
+    let i = card_index(s,open_item(s))
+    if open_item(s) == 0 || i >= s.link.it.cards.len() { return }
+    if !s.link.it.online { s.note.it = "还没有连接助手"; return }
+    let about = s.link.it.cards[i].about.clone()
+    if about.frame == 0 {
+        if about.words.is_empty() { return }
+        // Nothing was selected, so it is about the pages that changed.
+        let pages = revised_pages(s.link.it.cards[i])
+        about.frame = pages[0]
+        if pages.len() > 1 { about.pages = move pages }
+    }
+    let seq = open_item(s)
+    finish_item(mut s,seq,"rejected",mut fx)
+    if to_frame(mut s,about.frame) && !about.ids.is_empty() { pick_ids(mut s,about.ids) }
+    if !about.pages.is_empty() { pick_pages(mut s,about.pages) }
+    wish(mut s,Wish { text:"再换一种做法，和刚才的不一样：${about.words}",ways:1,about:move about },mut fx)
+}
+
+fn stop_asked(mut s:State,at:u64,mut fx:fast.Fx<Msg>) {
+    if at >= s.link.it.asked.len() || s.link.it.asked[at].run.is_empty() { return }
+    let run = s.link.it.asked[at].run.clone()
+    let body = std.json.encode<Stop>(Stop { run:run.clone() })
+    let _ = bridge_call(mut s,"stop","POST","/v1/stop",body,10000,mut fx)
+    forget_asked(mut s,run)
+}
+
+// Read. `again` puts the words back to say them in another way.
+fn close_asked(mut s:State,at:u64,again:bool,mut fx:fast.Fx<Msg>) {
+    if at >= s.link.it.asked.len() || !s.link.it.asked[at].ended { return }
+    let a = s.link.it.asked.remove(at) catch { _ => return }
+    if !again || !to_frame(mut s,a.about.frame) { return }
+    if a.about.ids.is_empty() { choose(mut s,256); s.shell.it.board = true; if !a.about.pages.is_empty() { pick_pages(mut s,a.about.pages) } } else { pick_ids(mut s,a.about.ids) }
+    s.shell.it.quick = a.about.words.clone()
+    if quick_shown(s) { fx.ui.focus(quick_id()) }
+}
+
+// ---- on the canvas ----
+
+fn corner_of(s:State,frame:u64) -> (i32,i32) {
+    for f in s.others { if f.id == frame { return (f.x,f.y) } }
+    (s.bx,s.by)
+}
+
+/// Whether the open page is one of those the open change shows.
+fn place_shown(s:State) -> bool {
+    if !s.pending_edits.it.is_empty() { for p in s.pending_edits.it[0].pages { if p.frame == s.active { return true } } }
+    false
+}
+
+/// Whether something else stands where the bar beside the selection would.
+fn place_taken(s:State) -> bool {
+    if place_shown(s) { return true }
+    let now = picked_ids(s)
+    for a in s.link.it.asked { if a.about.frame == s.active && a.about.ids == now { return true } }
+    false
+}
+
+// The pages as they would be, exactly over the ones that are there.
+fn redone_pages(mut v:ui.View<Msg>,s:State,w:f32,h:f32,flat:bool) {
+    if s.pending_edits.it.is_empty() || s.pending_edits.it[0].pages.is_empty() { return }
+    let z = s.zoom.to_f32()/100.0
+    let most = ui.Size { w:0.0,h:0.0 }
+    for p in s.pending_edits.it[0].pages {
+        most.w = std.num.max(most.w,std.num.max(p.before.w,p.after.w).to_f32()*z+4.0)
+        most.h = std.num.max(most.h,std.num.max(p.before.h,p.after.h).to_f32()*z+4.0)
+    }
+    let ink = inks()
+    let clip = v.style(ui.Style { clip_children:true })
+    v.col("redone",ui.Box { w:.Fixed(w),h:.Fixed(h),align:.Center,justify:.Center,style:clip }) { mut v =>
+        v.stack("world",ui.Box { w:.Fixed(w+2.0*most.w),h:.Fixed(h+2.0*most.h) }) { mut v =>
+            for i in 0..s.pending_edits.it[0].pages.len() {
+                let p = s.pending_edits.it[0].pages[i]
+                let (fx,fy) = corner_of(s,p.frame)
+                let x = w*0.5+(fx.to_f32()-s.cx)*z
+                let y = h*0.5+(fy.to_f32()-s.cy)*z
+                if x > w || y > h || x+most.w < 0.0 || y+most.h < 0.0 { continue }
+                if !s.link.it.before && (p.after.w < p.before.w || p.after.h < p.before.h) {
+                    // The page as it was lies under this one. What sticks out of a smaller one would stand there twice.
+                    let cover = fill(mut v,SOFT)
+                    v.stack_at("old",i,ui.Box { h:.Fill,pad:offset(x+most.w-2.0,y+most.h-2.0) }) { mut v => v.rect("cover",ui.Box { w:.Fixed(p.before.w.to_f32()*z+4.0),h:.Fixed(p.before.h.to_f32()*z+4.0),style:cover }) }
+                }
+                v.stack_at("page",i,ui.Box { h:.Fill,pad:offset(x+most.w,y+most.h) }) { mut v =>
+                    if !s.link.it.before { sheet(mut v,p.after,z,ink,flat) }
+                    let own = proposal_ink(s)
+                    let marks = if s.link.it.before { p.gone.clone() } else { p.marks.clone() }
+                    for k in 0..std.num.min(marks.len(),40) {
+                        let a = marks[k]
+                        outline(mut v,"mark-$k",a.x.to_f32()*z-2.0,a.y.to_f32()*z-2.0,(a.r-a.x).to_f32()*z+4.0,(a.b-a.y).to_f32()*z+4.0,if s.link.it.before { MUTED } else { own },0.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// How bad a bar is here: on what changes, on the page's name or its own bars, on another page, on the page.
+fn bar_cost(at:ui.Rect,page:ui.Rect,marks:Vec<ui.Rect>,near:Vec<ui.Rect>,z:f32) -> u64 {
+    let cost:u64 = 0
+    for m in marks { if rects_meet(at,ui.Rect.new(m.x-4.0,m.y-4.0,m.w+8.0,m.h+8.0)) { cost += 1000 } }
+    if rects_meet(at,ui.Rect.new(page.x,page.y-24.0,page.w,24.0+64.0*z)) || rects_meet(at,ui.Rect.new(page.x,page.y+page.h-96.0*z,page.w,96.0*z)) { cost += 100 }
+    for p in near { if rects_meet(at,p) { cost += 20 } }
+    if rects_meet(at,page) { cost += 10 }
+    cost
+}
+
+/// Where a bar about a whole page goes: above it, below it or beside it, and on it only where that hides
+/// the least. `marks` are the changed places, `near` the other pages, all as they lie on the stage.
+fn bar_spot(page:ui.Rect,marks:Vec<ui.Rect>,near:Vec<ui.Rect>,wide:f32,free:f32,h:f32,z:f32) -> ui.canvas.Pt {
+    let first = BAR+4.0
+    let last = std.num.max(first,h-TOOLS-48.0)
+    let most = std.num.max(8.0f32,free-wide-8.0)
+    let x = std.num.clamp(page.x,8.0,most)
+    let level = std.num.clamp(page.y,first,last)
+    let spots:Vec<ui.canvas.Pt> = [ui.canvas.Pt.new(x,page.y-68.0),ui.canvas.Pt.new(x,page.y+page.h+12.0),ui.canvas.Pt.new(page.x+page.w+12.0,level),ui.canvas.Pt.new(page.x-wide-12.0,level),ui.canvas.Pt.new(x,last),ui.canvas.Pt.new(x,first)]
+    // Past the pages around it, before it goes onto a page.
+    for p in near {
+        let by = std.num.clamp(p.y+24.0,first,last)
+        spots.push(ui.canvas.Pt.new(p.x+p.w+12.0,by))
+        spots.push(ui.canvas.Pt.new(p.x-wide-12.0,by))
+        spots.push(ui.canvas.Pt.new(x,p.y-44.0))
+        spots.push(ui.canvas.Pt.new(x,p.y+p.h+12.0))
+    }
+    for m in marks { spots.push(ui.canvas.Pt.new(x,m.y+m.h+10.0)); spots.push(ui.canvas.Pt.new(x,m.y-50.0)) }
+    let best = ui.canvas.Pt.new(x,last)
+    let least:u64 = 1000000
+    for p in spots {
+        if p.y < first || p.y > last || p.x < 8.0 || p.x > most { continue }
+        let cost = bar_cost(ui.Rect.new(p.x,p.y,wide,40.0),page,marks,near,z)
+        if cost < least { least = cost; best = p }
+    }
+    best
+}
+
+// The pages in sight with the names over them, without the page `but`. A name is as tall at every zoom.
+fn pages_near(s:State,but:u64,w:f32,h:f32) -> Vec<ui.Rect> {
+    let out:Vec<ui.Rect> = []
+    let stage = ui.Rect.new(0.0,0.0,w,h)
+    if but != s.active { out.push(with_name(lies_at(s,s.active,Bounds { x:0,y:0,r:s.doc.w,b:s.doc.h },w,h))) }
+    for f in s.others {
+        if f.id == but { continue }
+        let r = with_name(lies_at(s,f.id,Bounds { x:0,y:0,r:f.board.w,b:f.board.h },w,h))
+        if rects_meet(r,stage) { out.push(r) }
+    }
+    out
+}
+
+fn with_name(r:ui.Rect) -> ui.Rect { ui.Rect.new(r.x,r.y-24.0,r.w,r.h+24.0) }
+
+// Where a bar as wide as `wide` goes for something on a page: beside it, and in sight while the page is.
+fn beside(s:State,a:About,wide:f32,w:f32,free:f32,h:f32) -> Option<ui.canvas.Pt> {
+    let z = s.zoom.to_f32()/100.0
+    let d = board_of(s,a.frame) ?? return .None
+    let whole = Bounds { x:0,y:0,r:d.w,b:d.h }
+    let marks:Vec<ui.Rect> = []
+    if !s.pending_edits.it.is_empty() {
+        for p in s.pending_edits.it[0].pages {
+            if p.frame == a.frame { whole.r = std.num.max(whole.r,p.after.w); whole.b = std.num.max(whole.b,p.after.h) }
+            // Both sides count, so the bar stays where it is while somebody looks from one to the other.
+            for m in both_sides(p) { marks.push(lies_at(s,p.frame,m,w,h)) }
+        }
+    }
+    let page = lies_at(s,a.frame,whole,w,h)
+    let b = if a.ids.is_empty() { whole } else { bounds(d,mask_of(d,a.ids)) }
+    let picked = !a.ids.is_empty() && b.r > b.x
+    let at = if picked { lies_at(s,a.frame,b,w,h) } else { page }
+    if at.x+at.w < 0.0 || at.x > free || at.y+at.h < 0.0 || at.y-24.0 > h { return .None }
+    if picked {
+        // Close to what was selected, unless that hides something that changes.
+        let p = ui.canvas.Pt.new(std.num.clamp(at.x,8.0,std.num.max(8.0f32,free-wide-8.0)),quick_top(at.y,at.y+at.h,page.y,h))
+        let over = false
+        for m in marks { if rects_meet(ui.Rect.new(p.x,p.y,wide,40.0),m) { over = true } }
+        if !over { return .Some(p) }
+    }
+    let near = pages_near(s,a.frame,w,h)
+    .Some(bar_spot(page,marks,near,wide,free,h,z))
+}
+
+fn asked_bars(mut v:ui.View<Msg>,s:State,w:f32,free:f32,h:f32) {
+    let first = asked_now(s)
+    for i in 0..s.link.it.asked.len() {
+        let a = s.link.it.asked[i]
+        let say = if a.ended { "没有改动" } else if !s.link.it.online { "连接断开" } else if i > first { "排队中" } else if a.secs < 2 { "正在改" } else { "正在改  ${a.secs-1} 秒" }
+        let why = if !a.ended { "" } else if a.why.is_empty() { "助手没有说明原因" } else { a.why.clone() }
+        let most:f32 = std.num.min(360.0f32,free-300.0)
+        let line = ""
+        if !why.is_empty() { let all = wrap_lines(why,12.0,most); line = if all.len() > 1 { "${all[0]}…" } else { why.clone() } }
+        let buttons:f32 = if a.ended { 104.0 } else if a.run.is_empty() { 0.0 } else { 52.0 }
+        let wide = fast.width(say,13.0)+10.0+(if line.is_empty() { 0.0 } else { fast.width(line,12.0)+14.0 })+buttons+36.0
+        let at = beside(s,a.about,wide,w,free,h) ?? continue
+        v.stack_at("asked",i,floats(at.x,at.y)) { mut v =>
+            v.row("bar",ui.Box { w:.Fixed(wide),h:.Fixed(40.0),align:.Center,gap:8.0,pad:ui.Insets.xy(10.0,0.0),style:floating(mut v,10.0) }) { mut v =>
+                if !a.ended {
+                    let dot = v.style(ui.Style { radius:3.0,bg:tint(BLUE) })
+                    v.rect("dot",ui.Box { w:.Fixed(6.0),h:.Fixed(6.0),style:dot })
+                }
+                words(mut v,"say",say,13.0,ui.FACE_SEMIBOLD,INK)
+                if !line.is_empty() { words(mut v,"why",line,12.0,ui.FACE_REGULAR,MUTED) }
+                v.space()
+                if a.ended {
+                    push_button(mut v,"again","换个说法",0,68.0,.Ui(.CloseAsked(i,true)))
+                    small_icon(mut v,"close","x","知道了",.Ui(.CloseAsked(i,false)))
+                } else if !a.run.is_empty() { push_button(mut v,"stop","停止",0,48.0,.Ui(.StopAsked(i))) }
+            }
+            v.describe_label("$say $why")
+        }
+    }
+}
+
+// What the bar of a change says, what it stands beside and how wide it is.
+struct ChangeBar { about:About,what:str,others:str,there:f32,more:bool,wide:f32 }
+
+fn change_words(s:State,free:f32) -> ChangeBar {
+    let p = s.pending_edits.it[0]
+    let i = card_index(s,p.from)
+    let about = if p.from != 0 && i < s.link.it.cards.len() { s.link.it.cards[i].about.clone() } else { About {} }
+    let more = about.frame != 0 || !about.words.is_empty()
+    if about.frame == 0 { about = About { frame:p.data.frame,ids:p.data.scope.clone() } }
+    let others = others_words(s)
+    let what = proposal_words(p)
+    // The names of the other pages say already that there are several.
+    let count = "${p.pages.len()} 个画板 · "
+    if !others.is_empty() && what.starts_with(count) { what = what[count.len()..what.len()].clone() }
+    // With several pages the bar goes along to the one that is open.
+    if !others.is_empty() && about.frame != s.active && other_pages(s).len() < p.pages.len() { about = About { frame:s.active } }
+    let wide = 88.0+8.0+fast.width(what,12.0)+14.0+52.0+(if more { 82.0 } else { 0.0 })+58.0+24.0
+    // In a narrow window the names give way to their number.
+    if !others.is_empty() && wide+fast.width(others,11.0)+28.0 > free-16.0 { others = "还改了 ${other_pages(s).len()} 个画板" }
+    let there = if others.is_empty() { 0.0 } else { fast.width(others,11.0)+22.0 }
+    if there > 0.0 { wide += there+6.0 }
+    ChangeBar { about:move about,what:move what,others:move others,there:there,more:more,wide:wide }
+}
+
+// Whether the bar of the open change finds a place on no page. One about a selection stays with that.
+fn bar_clear(s:State) -> bool {
+    if s.pending_edits.it.is_empty() || s.pending_edits.it[0].pages.is_empty() { return true }
+    let room = stage_size(s)
+    let free = room.w-pane_width(s,room.w+stage_left(s))
+    let c = change_words(s,free)
+    if !c.about.ids.is_empty() { return true }
+    let at = beside(s,c.about,c.wide,room.w,free,room.h) ?? return true
+    for p in pages_near(s,0,room.w,room.h) { if rects_meet(ui.Rect.new(at.x,at.y,c.wide,40.0),p) { return false } }
+    true
+}
+
+// Before and after, and the choice, beside what was asked about.
+fn change_bar(mut v:ui.View<Msg>,s:State,w:f32,free:f32,h:f32) {
+    if s.pending_edits.it.is_empty() || s.pending_edits.it[0].pages.is_empty() { return }
+    let c = change_words(s,free)
+    let at = beside(s,c.about,c.wide,w,free,h) ?? return
+    v.stack("change",floats(at.x,at.y)) { mut v =>
+        v.row("bar",ui.Box { w:.Fixed(c.wide),h:.Fixed(40.0),align:.Center,gap:6.0,pad:ui.Insets.xy(8.0,0.0),style:floating(mut v,10.0) }) { mut v =>
+            side_pair(mut v,s.link.it.before,.Ui(.Before(true)),.Ui(.Before(false)))
+            words(mut v,"what",c.what,12.0,ui.FACE_REGULAR,MUTED)
+            if c.there > 0.0 { push_button(mut v,"next",c.others,0,c.there,.Focus(next_page(s))) }
+            v.space()
+            push_button(mut v,"drop","不要",0,48.0,.RejectChanges)
+            if c.more { push_button(mut v,"another","再来一个",0,72.0,.Ui(.Another)) }
+            push_button(mut v,"take","采用",1,52.0,.AcceptChanges)
+        }
+    }
+}

@@ -1,0 +1,300 @@
+namespace app
+
+// Plans own copy and direction. Geometry and prototype links are always local.
+@derive(Copy)
+struct PaintSet {
+    paper:u64 = 9
+    panel:u64 = 8
+    ink:u64 = 0
+    muted:u64 = 11
+    line:u64 = 10
+    key:u64 = 2
+    on_key:u64 = 8
+}
+
+fn paints(palette:str) -> PaintSet {
+    if palette == "night" || palette == "ink" {
+        return PaintSet { paper:0,panel:12,ink:8,muted:13,line:11,key:if palette == "night" { 15 } else { 7 },on_key:0 }
+    }
+    PaintSet { key:if palette == "forest" { 6 } else { 2 } }
+}
+
+fn block(mut d:Board,x:i32,y:i32,w:i32,h:i32,r:i32,ink:u64) {
+    d.layers.push(Layer { kind:"rect",x,y,w,h,ink,radius:r })
+}
+
+fn copy_line(mut d:Board,x:i32,y:i32,w:i32,size:i32,ink:u64,t:str) {
+    let h = size
+    while h > 8 && fast.width(t,h.to_f32()) > w.to_f32()-2.0 { h -= 1 }
+    d.layers.push(Layer { kind:"text",x,y,w,h,ink,text:t.clone() })
+}
+
+fn control(mut d:Board,x:i32,y:i32,w:i32,h:i32,r:i32,ink:u64,fg:u64,t:str,action:str,target:u64) {
+    d.layers.push(Layer { kind:"button",x,y,w,h,ink,radius:r,stroke_ink:fg,text:t.clone(),action:action.clone(),target })
+}
+
+fn page_copy(name:str,title:str,subtitle:str,button:str) -> PlannedPage {
+    PlannedPage { name:name.clone(),title:title.clone(),subtitle:subtitle.clone(),button:button.clone() }
+}
+
+pub fn screens(brief:str,web:bool,variant:u64,first:u64) -> Vec<Board> {
+    let p = sample_plan(brief,web,variant)
+    let sample = brief.trim().is_empty() || brief == "ORBIT"
+    let orders = web && (sample || brief.contains("订单") || brief.contains("order"))
+    let run = !web && (sample || brief.contains("跑") || brief.contains("run"))
+    draw_plan(p,web,first,run || orders,0)
+}
+
+fn sample_plan(brief:str,web:bool,variant:u64) -> UIPlan {
+    let p = UIPlan { intent:"示例",layout:if variant%2 == 0 { "hero" } else { "cards" },palette:if web { "blue" } else { "night" },pages:[] }
+    if variant%2 == 1 { p.palette = if web { "forest" } else { "blue" } }
+    let sample = brief.trim().is_empty() || brief == "ORBIT"
+    let orders = web && (sample || brief.contains("订单") || brief.contains("order"))
+    let run = !web && (sample || brief.contains("跑") || brief.contains("run"))
+    if orders {
+        p.pages.push(page_copy("订单列表","全部订单","4 笔订单，1 笔待发货","查看详情"))
+        p.pages.push(page_copy("订单详情","订单 #BC-1048","12 月 18 日 14:32 下单","取消订单"))
+        p.pages.push(page_copy("取消确认","确认取消这笔订单？","确认后将停止发货，款项原路退回。","确认取消"))
+    } else if run {
+        p.pages.push(page_copy("活动详情","沿江夜跑","周五 19:30  ·  城市慢跑组","立即报名"))
+        p.pages.push(page_copy("确认报名","确认报名","沿江夜跑  ·  5.0 km","确认报名"))
+        p.pages.push(page_copy("报名成功","报名成功","周五见，小林！","回到首页"))
+    } else {
+        let title = if valid_copy(brief,18) { brief.clone() } else { "查看详情" }
+        p.pages.push(page_copy("首页",title,"查看内容与下一步","查看详情"))
+        p.pages.push(page_copy("详情","确认信息",title,"确认"))
+        p.pages.push(page_copy("完成","已完成",title,"返回首页"))
+    }
+    p
+}
+
+fn draw_plan(p:UIPlan,web:bool,first:u64,sample:bool,start:u64) -> Vec<Board> {
+    let n = p.pages.len()
+    if n == 0 || n > 8 || start >= n || first == 0 || first > 9223372036854775807-n { return [] }
+    let pages:Vec<Board> = []
+    let c = paints(p.palette)
+    let cards = p.layout == "cards"
+    let run = sample && !web
+    let orders = sample && web
+    for i in 0..n {
+        let page = p.pages[i]
+        let d = Board { w:if web { 1440 } else { 390 },h:if web { 900 } else { 844 },paper:c.paper,name:page.name.clone(),layers:[] }
+        let next = (i+1)%n
+        let action = if next == start { "reset" } else { "navigate" }
+        let target = if next == start { 0u64 } else { first+next }
+        if web {
+            web_shell(mut d,p,i,c,cards,orders)
+            if orders { order_content(mut d,i,c,cards) } else { web_steps(mut d,p,i,c,cards) }
+            let y:i32 = if i == 0 && orders { 347 } else { 740 }
+            if i != start { control(mut d,910,y,144,52,10,c.panel,c.ink,if orders && i == 2 { "保留订单" } else { "返回" },"back",0) }
+            control(mut d,1072,y,220,52,10,c.key,c.on_key,page.button,action,target)
+        } else {
+            phone_shell(mut d,page,i,c,run,start,n)
+            if run { run_content(mut d,page,i,c,cards) } else { phone_steps(mut d,p,i,c,cards) }
+            control(mut d,24,746,342,58,if cards { 14 } else { 29 },c.key,c.on_key,page.button,action,target)
+        }
+        identify(mut d)
+        if !valid(d) { return [] }
+        pages.push(move d)
+    }
+    pages
+}
+
+fn phone_shell(mut d:Board,page:PlannedPage,i:u64,c:PaintSet,run:bool,start:u64,n:u64) {
+    copy_line(mut d,26,17,85,14,c.ink,"9:41")
+    for j in 0..4 {
+        let k = j.to_i32()
+        block(mut d,302+k*5,28-k*3,3,4+k*3,1,c.ink)
+    }
+    block(mut d,331,20,25,12,3,c.muted)
+    block(mut d,333,22,18,8,2,c.ink)
+    if i == start {
+        copy_line(mut d,24,62,222,16,c.key,if run { "NIGHT   /   RUN" } else { page.name.clone() })
+    } else {
+        control(mut d,20,49,78,44,22,c.panel,c.ink,"‹ 返回","back",0)
+    }
+    let step = (i+n-start)%n
+    let gap:i32 = 76/n.to_i32()
+    for j in 0..n { block(mut d,292+j.to_i32()*gap,70,gap-4,4,2,if j <= step { c.key } else { c.line }) }
+    block(mut d,137,827,116,4,2,c.ink)
+}
+
+fn cover(mut d:Board,c:PaintSet,cards:bool,y:i32,mark:str) {
+    block(mut d,24,y,342,206,20,c.panel)
+    if cards {
+        for j in 0..9 {
+            let k = j.to_i32()
+            let h = 26+((k*47)%120)
+            block(mut d,182+18*k,y+172-h,12,h,6,c.key)
+        }
+    } else {
+        // Nested editable tracks and a start marker.
+        for j in 0..6 {
+            let k = j.to_i32()
+            d.layers.push(shape("ellipse",138+8*k,y+23+8*k,210-16*k,160-16*k,if j%2 == 0 { c.key } else { c.panel }))
+        }
+        d.layers.push(shape("circle",240,y+17,19,19,c.ink))
+    }
+    copy_line(mut d,42,y+32,97,12,c.muted,"VOL.   01")
+    copy_line(mut d,40,y+95,103,64,c.ink,mark)
+}
+
+fn run_content(mut d:Board,page:PlannedPage,i:u64,c:PaintSet,cards:bool) {
+    if i == 0 {
+        cover(mut d,c,cards,111,"5K")
+        copy_line(mut d,24,344,342,40,c.ink,page.title)
+        copy_line(mut d,24,405,342,17,c.muted,page.subtitle)
+        if cards { block(mut d,24,456,342,96,16,c.panel) }
+        else {
+            block(mut d,24,456,342,1,0,c.line)
+            block(mut d,24,552,342,1,0,c.line)
+        }
+        let labels = ["路线","人数","费用"]
+        let values = ["5.0 km","32 人","免费"]
+        for j in 0..3 {
+            let x = 40+113*j.to_i32()
+            copy_line(mut d,x,472,90,13,c.muted,labels[j])
+            copy_line(mut d,x,497,90,22,c.ink,values[j])
+        }
+        copy_line(mut d,24,585,342,18,c.ink,"滨江公园北门集合")
+        copy_line(mut d,24,622,342,15,c.muted,"沿江往返，请提前 15 分钟到达热身。")
+        copy_line(mut d,24,655,342,15,c.muted,"建议穿反光装备，自备饮用水。")
+    } else if i == 1 {
+        copy_line(mut d,24,129,342,40,c.ink,page.title)
+        copy_line(mut d,24,193,342,18,c.muted,page.subtitle)
+        block(mut d,24,250,342,145,18,c.panel)
+        block(mut d,44,275,4,93,2,c.key)
+        copy_line(mut d,69,276,268,26,c.ink,"周五   19:30")
+        copy_line(mut d,69,328,268,17,c.muted,"滨江公园北门")
+        copy_line(mut d,24,441,342,15,c.muted,"报名昵称")
+        d.layers.push(Layer { kind:"rect",x:24,y:476,w:342,h:61,ink:c.paper,stroke:1,stroke_ink:c.muted,radius:12 })
+        copy_line(mut d,44,493,297,18,c.ink,"小林")
+        block(mut d,24,588,23,23,6,c.key)
+        copy_line(mut d,28,589,17,15,c.on_key,"✓")
+        copy_line(mut d,60,588,300,16,c.ink,"我已阅读并同意活动须知")
+        copy_line(mut d,24,684,342,14,c.muted,"本次活动免费，每人限报一次。")
+    } else {
+        d.layers.push(shape("circle",24,128,100,100,c.key))
+        copy_line(mut d,47,141,66,54,c.on_key,"✓")
+        copy_line(mut d,24,261,342,40,c.ink,page.title)
+        copy_line(mut d,24,322,342,18,c.muted,page.subtitle)
+        block(mut d,24,393,342,241,20,c.panel)
+        copy_line(mut d,48,422,296,15,c.key,"集合信息    /    5K")
+        copy_line(mut d,48,461,296,23,c.ink,"滨江公园北门")
+        block(mut d,48,519,294,1,0,c.line)
+        copy_line(mut d,48,543,292,17,c.ink,"19:15      签到热身")
+        copy_line(mut d,48,581,292,17,c.ink,"19:30      准时出发")
+    }
+}
+
+fn phone_steps(mut d:Board,p:UIPlan,i:u64,c:PaintSet,cards:bool) {
+    let page = p.pages[i]
+    cover(mut d,c,cards,110,"0${i+1}")
+    copy_line(mut d,24,348,342,34,c.ink,page.title)
+    copy_line(mut d,24,408,342,17,c.muted,page.subtitle)
+    let top = if i < 2 || p.pages.len() <= 3 { 0u64 } else { std.num.min(i-1,p.pages.len()-3) }
+    for j in top..std.num.min(top+3,p.pages.len()) {
+        let y = 486+(j-top).to_i32()*70
+        block(mut d,24,y,342,60,14,if i == j { c.panel } else { c.paper })
+        copy_line(mut d,44,y+19,40,15,if i == j { c.key } else { c.muted },"0${j+1}")
+        copy_line(mut d,90,y+18,254,17,if i == j { c.ink } else { c.muted },p.pages[j].name)
+    }
+}
+
+fn web_shell(mut d:Board,p:UIPlan,i:u64,c:PaintSet,cards:bool,orders:bool) {
+    block(mut d,0,0,246,900,0,c.panel)
+    block(mut d,246,0,1,900,0,c.line)
+    block(mut d,31,34,32,32,9,c.key)
+    block(mut d,39,42,6,16,2,c.on_key)
+    block(mut d,49,42,6,10,2,c.on_key)
+    copy_line(mut d,78,35,147,21,c.ink,if orders { "NORTH" } else { p.pages[0].name.clone() })
+    copy_line(mut d,31,136,188,14,c.muted,if orders { "订单管理" } else { "页面导航" })
+    for j in 0..p.pages.len() {
+        let y = 178+62*j.to_i32()
+        if j == i { block(mut d,18,y,209,50,12,c.key) }
+        copy_line(mut d,34,y+15,29,14,if j == i { c.on_key } else { c.muted },"0${j+1}")
+        copy_line(mut d,72,y+14,148,17,if j == i { c.on_key } else { c.ink },p.pages[j].name)
+    }
+    block(mut d,28,786,189,1,0,c.line)
+    if orders {
+        d.layers.push(shape("circle",30,815,43,43,c.key))
+        copy_line(mut d,42,825,22,18,c.on_key,"林")
+        copy_line(mut d,87,816,136,17,c.ink,"小林")
+        copy_line(mut d,87,844,136,13,c.muted,"个人账户")
+    } else {
+        copy_line(mut d,32,822,185,16,c.muted,"0${i+1}     /     0${p.pages.len()}")
+    }
+    let head = if orders { "NORTH   /   我的账户" } else { "WORKSPACE" }
+    copy_line(mut d,324,44,890,15,c.muted,"$head     /     ${p.pages[i].name}")
+    copy_line(mut d,1238,44,100,14,c.muted,"0${i+1}   /   0${p.pages.len()}")
+    block(mut d,324,96,1036,1,0,c.line)
+    copy_line(mut d,324,133,990,if cards { 35 } else { 42 },c.ink,p.pages[i].title)
+    copy_line(mut d,324,201,993,18,c.muted,p.pages[i].subtitle)
+}
+
+fn order_content(mut d:Board,i:u64,c:PaintSet,cards:bool) {
+    if i == 0 {
+        let labels = ["商品","订单号","金额","状态"]
+        let columns = [362i32,674,844,965]
+        for j in 0..4 { copy_line(mut d,columns[j],272,100,15,c.muted,labels[j]) }
+        let items = ["轻量防风夹克","反光跑步背心","城市徒步背包","速干运动短袖"]
+        let prices = ["¥ 429","¥ 239","¥ 569","¥ 169"]
+        let status = ["待发货","运输中","已完成","已完成"]
+        let colors = [2u64,6,4,0]
+        if !cards { block(mut d,324,312,1036,520,20,c.panel) }
+        for j in 0..4 {
+            let y = 312+j.to_i32()*130
+            if cards { block(mut d,324,y,1036,121,16,c.panel) }
+            else if j > 0 { block(mut d,356,y,969,1,0,c.line) }
+            block(mut d,362,y+29,68,68,14,colors[j])
+            d.layers.push(shape("circle",381,y+48,30,30,8))
+            d.layers.push(shape("circle",388,y+55,16,16,colors[j]))
+            copy_line(mut d,450,y+36,207,18,c.ink,items[j])
+            copy_line(mut d,450,y+73,207,14,c.muted,"12 月 ${18-j} 日   ·   1 件")
+            copy_line(mut d,674,y+51,153,16,c.ink,"#BC-${1048-j}")
+            copy_line(mut d,844,y+51,114,18,c.ink,prices[j])
+            copy_line(mut d,965,y+51,102,16,if j == 0 { c.key } else { c.muted },status[j])
+        }
+    } else {
+        block(mut d,324,275,1036,410,22,c.panel)
+        block(mut d,364,317,96,96,17,2)
+        d.layers.push(shape("circle",386,339,52,52,8))
+        d.layers.push(shape("circle",398,351,28,28,2))
+        copy_line(mut d,492,329,615,23,c.ink,"轻量防风夹克")
+        copy_line(mut d,492,377,615,16,c.muted,"深蓝   /   M 码   /   1 件")
+        copy_line(mut d,1192,348,139,22,c.ink,"¥ 429")
+        block(mut d,364,454,944,1,0,c.line)
+        if i == 1 {
+            copy_line(mut d,364,499,409,16,c.muted,"配送信息")
+            copy_line(mut d,364,544,409,20,c.ink,"小林   ·   138 **** 2036")
+            copy_line(mut d,364,591,409,17,c.ink,"上海市徐汇区滨江路 18 号")
+            block(mut d,836,496,1,127,0,c.line)
+            copy_line(mut d,901,499,403,16,c.muted,"付款与配送")
+            copy_line(mut d,901,544,403,20,c.ink,"已付款   ·   待发货")
+            copy_line(mut d,901,591,403,17,c.ink,"免运费，预计 12 月 20 日送达")
+        } else {
+            copy_line(mut d,364,503,880,17,c.muted,"订单 #BC-1048    /    退款信息")
+            copy_line(mut d,364,550,869,27,c.ink,"预计退款 ¥ 429")
+            copy_line(mut d,364,609,923,17,c.muted,"款项预计 1 至 3 个工作日退回原支付账户。取消后无法恢复。")
+        }
+    }
+}
+
+fn web_steps(mut d:Board,p:UIPlan,i:u64,c:PaintSet,cards:bool) {
+    let top = if i < 2 || p.pages.len() <= 3 { 0u64 } else { std.num.min(i-1,p.pages.len()-3) }
+    for j in top..std.num.min(top+3,p.pages.len()) {
+        let x = if cards { 324+(j-top).to_i32()*352 } else { 324 }
+        let y = if cards { 274 } else { 274+(j-top).to_i32()*136 }
+        let bg = if j == i { c.key } else { c.panel }
+        let fg = if j == i { c.on_key } else { c.ink }
+        block(mut d,x,y,if cards { 328 } else { 1036 },if cards { 398 } else { 118 },18,bg)
+        copy_line(mut d,x+28,y+28,94,if cards { 44 } else { 26 },fg,"0${j+1}")
+        if cards {
+            copy_line(mut d,x+28,y+202,272,25,fg,p.pages[j].name)
+            copy_line(mut d,x+28,y+258,272,18,fg,p.pages[j].title)
+        } else {
+            copy_line(mut d,x+132,y+35,344,23,fg,p.pages[j].name)
+            copy_line(mut d,x+503,y+41,484,18,fg,p.pages[j].title)
+        }
+    }
+}

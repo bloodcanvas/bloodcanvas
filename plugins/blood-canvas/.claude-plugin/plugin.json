@@ -1,0 +1,25 @@
+{
+  "name": "blood-canvas",
+  "version": "0.1.0",
+  "description": "在对话里设计手机 App 和网页：提交可编辑的页面，由你在 Blood Canvas 编辑器里决定是否采用",
+  "author": {
+    "name": "FastAGI"
+  },
+  "keywords": [
+    "design",
+    "prototype",
+    "mcp"
+  ],
+  "displayName": "Blood Canvas",
+  "mcpServers": {
+    "blood_canvas": {
+      "command": "python3",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/server/tools/mcp/server.py",
+        "--when-used",
+        "--workspace",
+        "${CLAUDE_PROJECT_DIR}"
+      ]
+    }
+  }
+}

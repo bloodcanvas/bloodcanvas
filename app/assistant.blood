@@ -1,0 +1,173 @@
+namespace app
+
+@derive(std.Json)
+struct Direction {
+    title:str
+    layout:str
+    palette:str
+}
+
+@derive(std.Json)
+struct ResultBody { response:str }
+
+pub fn design_call(brief:str) -> fast.Call {
+    let prompt = "Art direct a graphic poster. Extract a very short title, keeping the requested title verbatim if given. Choose orbit for circular flowing forms or pulse for angular geometric bars. Palette: electric is blue and lime, solar is cream and red, forest is green and pink, midnight is black and ice. Brief: $brief"
+    let schema = "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\",\"maxLength\":12},\"layout\":{\"enum\":[\"orbit\",\"pulse\"]},\"palette\":{\"enum\":[\"electric\",\"solar\",\"forest\",\"midnight\"]}},\"required\":[\"title\",\"layout\",\"palette\"]}"
+    let body = "{\"model\":\"qwen2.5:1.5b\",\"stream\":false,\"options\":{\"temperature\":0.2,\"num_predict\":128},\"format\":$schema,\"prompt\":${std.json.encode<str>(prompt)}}"
+    let c = fast.Call.post("local-design","http://127.0.0.1:11434/api/generate",body)
+    c.timeout_ms = 60000
+    c
+}
+
+pub fn proposal(bytes:[u8]) -> Option<Board> {
+    let r = fast.load<ResultBody>(bytes) ?? return .None
+    let a = std.json.decode<Direction>(r.response) catch { _ => return .None }
+    if a.title.trim().is_empty() || a.title.len() > 36 || (a.layout != "orbit" && a.layout != "pulse") { return .None }
+    let orbit = a.layout == "orbit"
+    let d = compose(a.title,if orbit { 0 } else { 1 })
+    let colors:Vec<u64> = match a.palette {
+        "electric" => [2,1,3]
+        "solar" => [1,0,4]
+        "forest" => [6,1,5]
+        "midnight" => [0,1,7]
+        _ => return .None
+    }
+    for i in 0..d.layers.len() {
+        let c = d.layers[i].ink
+        d.layers[i].ink = if c == d.paper { colors[0] } else if c == 3 || c == 4 { colors[2] } else { colors[1] }
+    }
+    d.paper = colors[0]
+    .Some(move d)
+}
+
+@derive(std.Json)
+pub struct PlannedPage {
+    pub name:str
+    pub title:str
+    pub subtitle:str
+    pub button:str
+}
+
+@derive(std.Json)
+struct UIPlan {
+    intent:str
+    layout:str
+    palette:str
+    pages:Vec<PlannedPage> = []
+    model:str = ""
+}
+
+pub fn model_call(brief:str,web:bool,model:str,variant:u64,id:str) -> fast.Call {
+    plan_call(brief,web,model,variant,id,false)
+}
+
+fn plan_call(brief:str,web:bool,model:str,variant:u64,id:str,editable:bool) -> fast.Call {
+    let platform = if web { "web" } else { "mobile" }
+    let direction = if variant%2 == 0 { "hero / night" } else { "cards / blue" }
+    let prompt = "为 $platform 设计三屏可点击原型。只输出 JSON。所有文案沿用需求的语言。优先 $direction。intent 用一句简短的话说明设计意图。layout 用 hero 主视觉或 cards 信息卡。palette 用 night 暗底荧光绿、blue 浅底蓝、forest 浅底绿或 ink 暗底冰蓝。pages 恰好三页，每页含页面名 name、主标题 title、简短副标题 subtitle 和主按钮 button。第一、二页主按钮前往下一页，第三页主按钮回到起点。避免复述指令。需求：$brief"
+    let schema = "{\"type\":\"object\",\"properties\":{\"intent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":40},\"layout\":{\"enum\":[\"hero\",\"cards\"]},\"palette\":{\"enum\":[\"night\",\"blue\",\"forest\",\"ink\"]},\"pages\":{\"type\":\"array\",\"minItems\":3,\"maxItems\":3,\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":12},\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":18},\"subtitle\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":32},\"button\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":10}},\"required\":[\"name\",\"title\",\"subtitle\",\"button\"],\"additionalProperties\":false}}},\"required\":[\"intent\",\"layout\",\"palette\",\"pages\"],\"additionalProperties\":false}"
+    if editable {
+        prompt = prompt.replace("三屏可点击原型","可点击原型").replace("恰好三页","按需求规划一至八页，未指定时用三页").replace("第一、二页主按钮前往下一页，第三页主按钮回到起点","每页主按钮前往下一页，末页主按钮回到起点。页面名需具体，不得使用 hero 或 cards 作为页面名")
+        schema = schema.replace("\"minItems\":3,\"maxItems\":3","\"minItems\":1,\"maxItems\":8")
+    }
+    direction_call(prompt,schema,model,id,if editable { 1500 } else { 640 })
+}
+
+fn direction_call(prompt:str,schema:str,model:str,id:str,tokens:u64) -> fast.Call {
+    let body = "{\"model\":${std.json.encode<str>(model)},\"stream\":false,\"options\":{\"temperature\":0.2,\"num_predict\":$tokens,\"num_ctx\":4096},\"format\":$schema,\"prompt\":${std.json.encode<str>(prompt)}}"
+    let call = fast.Call.post(id,"http://127.0.0.1:11434/api/generate",body)
+    call.timeout_ms = 120000
+    call
+}
+
+fn valid_copy(t:str,n:u64) -> bool {
+    if t.trim().is_empty() || t.len() > n*3 { return false }
+    let chars:u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 32 || c == 127 { return false }
+        if c < 128 || c >= 192 { chars += 1 }
+    }
+    chars <= n
+}
+
+fn decode_direction(bytes:[u8]) -> Option<UIPlan> {
+    if bytes.len() > 65536 { return .None }
+    let t = std.text.from_utf8_slice(bytes) catch { _ => return .None }
+    let raw = if fast.load<ResultBody>(bytes) is .Some(r) { r.response.clone() } else { t.clone() }
+    let p = std.json.decode<UIPlan>(raw) catch { _ => return .None }
+    if !valid_copy(p.intent,40) { return .None }
+    if p.layout != "hero" && p.layout != "cards" { return .None }
+    if p.palette != "night" && p.palette != "blue" && p.palette != "forest" && p.palette != "ink" { return .None }
+    .Some(move p)
+}
+
+fn valid_pages(pages:Vec<PlannedPage>) -> bool {
+    if pages.is_empty() || pages.len() > 8 { return false }
+    for page in pages {
+        if !valid_copy(page.name,12) || !valid_copy(page.title,18) || !valid_copy(page.subtitle,32) || !valid_copy(page.button,10) { return false }
+    }
+    true
+}
+
+fn decode_plan(bytes:[u8]) -> Option<UIPlan> {
+    let p = decode_direction(bytes) ?? return .None
+    if p.pages.len() != 3 || !valid_pages(p.pages) { return .None }
+    .Some(move p)
+}
+
+pub fn plan_summary(bytes:[u8]) -> str {
+    let p = decode_plan(bytes) ?? return ""
+    "${p.pages[0].name} → ${p.pages[1].name} → ${p.pages[2].name}"
+}
+
+pub fn plan_intent(bytes:[u8]) -> str {
+    let p = decode_direction(bytes) ?? return ""
+    let layout = if p.layout == "hero" { "主视觉" } else { "信息卡" }
+    let palette = match p.palette {
+        "night" => "荧光绿"
+        "blue" => "亮蓝"
+        "forest" => "松绿"
+        _ => "冰蓝"
+    }
+    "$layout · $palette  ${p.intent}"
+}
+
+pub fn generated(bytes:[u8],web:bool,first:u64) -> Vec<Board> {
+    let p = decode_plan(bytes) ?? return []
+    draw_plan(p,web,first,false,0)
+}
+
+// Until the design arrives or fails, every other message is dropped.
+fn await_design(mut s:State,msg:Msg) {
+    match msg {
+        .Device(.Http { id, status, body }) if id == "local-design" => {
+            s.busy.it = false
+            s.note.it = "生成失败，请检查本机 Qwen"
+            if status == 200 && body.len() <= MOST_REPLY {
+                if proposal(body) is .Some(d) && valid(d) {
+                    s.draft.it.push(d.clone())
+                    s.note.it = ""
+                }
+            }
+        }
+        .Device(.No { name, .. }) if name == "local-design" => {
+            s.busy.it = false
+            s.note.it = "请启动 Ollama 和 Qwen"
+        }
+        _ => {}
+    }
+}
+
+// A draft is shown in place of the board. It is taken or dropped before anything else happens.
+fn settle_draft(mut s:State,msg:Msg) {
+    if msg is .Accept {
+        let before = s.doc.clone()
+        remember(mut s,move before)
+        let replacement = s.draft.it[0].clone()
+        rekey(mut replacement,std.num.max(s.reserve,s.doc.next_id))
+        s.doc = move replacement
+        choose(mut s,NO_LAYER)
+        s.draft.it.clear()
+    } else if msg is .Cancel { s.draft.it.clear() }
+}

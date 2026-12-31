@@ -1,0 +1,297 @@
+namespace app
+
+fn offset(x:f32,y:f32) -> ui.Insets { ui.Insets { left:x,top:y,right:0.0,bottom:0.0 } }
+
+/// Where a bar floats over the canvas. The place itself is next to nothing: one as large as
+/// the canvas would lie over the other bars, and a screen reader's click would end in it.
+fn floats(x:f32,y:f32) -> ui.Box { ui.Box { w:.Fixed(1.0),h:.Fixed(1.0),pad:offset(x,y) } }
+
+fn outline(mut v:ui.View<Msg>,key:str,x:f32,y:f32,w:f32,h:f32,c:u32,alpha:f32) {
+    let st = v.style(ui.Style { border_w:1.5,border:.Some(ui.Color.from_rgb(c,1.0)),bg:if alpha > 0.0 { .Some(ui.Color.from_rgb(c,alpha)) } else { .None } })
+    v.stack(key,ui.Box { h:.Fill,pad:offset(x,y) }) { mut v =>
+        v.rect("line",ui.Box { w:.Fixed(w),h:.Fixed(h),style:st })
+    }
+}
+
+fn art(mut v:ui.View<Msg>,d:Board,z:f32,m:u64) {
+    art_flat(mut v,d,z,m,false)
+}
+
+pub fn art_flat(mut v:ui.View<Msg>,d:Board,z:f32,m:u64,flat:bool) {
+    let mask = Selection {}
+    mask.words[0] = m
+    artwork(mut v,d,z,mask,256,flat)
+}
+
+// `flat`: a screen without triangles gets a bar for every row instead.
+fn ellipse(mut v:ui.View<Msg>,l:Layer,w:f32,h:f32,z:f32,flat:bool,whole:bool) {
+    let center = ui.canvas.Pt.new(w*0.5,h*0.5)
+    let ink = ui.Color.from_rgb(rgb(l.ink),1.0)
+    // The border lies inside the box, as around any other shape, and covers the edge of the fill.
+    let line = std.num.min(l.stroke.to_f32()*z,std.num.min(w,h)*0.5)
+    let rx = (w-line)*0.5
+    let ry = (h-line)*0.5
+    let edge = ui.canvas.StrokeStyle { width:line,ink:ui.Color.from_rgb(rgb(l.stroke_ink),1.0) }
+    // Round ends close the outer side of each joint, but would show through.
+    if whole { edge.caps = ui.CAP_ROUND }
+    v.canvas("ellipse",ui.Size { w,h }) { mut c,_ =>
+        if flat {
+            // Reserve room in the 256-stroke canvas for the 96-segment outline.
+            let rows = bound(nearest(2.0*ry),1,160).to_u64()
+            let dy = 2.0*ry/rows.to_f32()
+            for row in 0..rows {
+                let y = (row.to_f32()+0.5)*dy
+                let u = (y-ry)/ry
+                let half = rx*std.f32.sqrt(1.0-u*u)
+                let bleed = if whole { 0.5f32 } else { 0.0f32 }
+                let top = std.num.max(0.0f32,row.to_f32()*dy-bleed)
+                let bottom = std.num.min(2.0*ry,(row+1).to_f32()*dy+bleed)
+                let mid = (top+bottom+line)*0.5
+                c.line(ui.canvas.Pt.new(center.x-half,mid),ui.canvas.Pt.new(center.x+half,mid),ui.canvas.StrokeStyle { width:bottom-top,ink })
+            }
+        }
+        let prev = ui.canvas.Pt.new(center.x+rx,center.y)
+        for i in 1..97 {
+            let a = i.to_f32()*6.2831853/96.0
+            let p = ui.canvas.Pt.new(center.x+rx*std.f32.cos(a),center.y+ry*std.f32.sin(a))
+            // Only the outer side of each piece is an edge. The others go on into the next piece.
+            if !flat { ui.canvas.Ctx.tri_solid(mut c,center,prev,p,ink,SEAM_A | SEAM_C) }
+            if l.stroke > 0 { ui.canvas.Ctx.line(mut c,prev,p,edge) }
+            prev = p
+        }
+    }
+}
+
+// Layer `i` as it looks where it lies. `a` has the opacity of every layer.
+fn see_layer(mut v:ui.View<Msg>,d:Board,a:[f32],i:u64,z:f32,flat:bool,stretch:f32 = 1.0) {
+    if a[i] >= 1.0 { layer_node(mut v,d.layers[i],i,1.0,z,flat,stretch); return }
+    let t = mixed(d,a,i)
+    layer_node(mut v,tinted(d.layers[i],t),i,t.alpha,z,flat,stretch)
+}
+
+fn layer_node(mut v:ui.View<Msg>,l:Layer,i:u64,opacity:f32,z:f32,flat:bool,stretch:f32 = 1.0) {
+    if l.kind == "line" { line_node(mut v,l,i,opacity,z); return }
+    if l.kind == "path" { path_node(mut v,l,i,opacity,z,flat); return }
+    if l.kind == "icon" { icon_node(mut v,l,i,opacity,z); return }
+    let w = l.w.to_f32()*z
+    let h = l.h.to_f32()*z
+    let ink = ui.Color.from_rgb(rgb(l.ink),1.0)
+    let room = if l.kind == "text" && h >= 3.0 { type_room(l,z) } else { (0.0f32,w) }
+    let pad = offset(l.x.to_f32()*z+room.0,l.y.to_f32()*z)
+    let alpha = v.style(ui.Style { opacity })
+    v.stack_ix(i,ui.Box { h:.Fill,pad,style:alpha }) { mut v =>
+        if l.kind == "text" {
+            if h >= 3.0 {
+                let k = type_shrink(h/stretch)*stretch
+                let st = v.style(ui.Style { color:.Some(ink),font:type_font(l,h/k),scale:k,anchor_x:0.0,anchor_y:0.0 })
+                v.text_box("type",l.text,.Fixed(room.1/k),.Fixed(h*1.2/k),st)
+            } else {
+                let bar = word_bar(l,w,h)
+                let st = v.style(ui.Style { bg:.Some(faded(ink,0.5)) })
+                v.stack("bar",ui.Box { h:.Fill,pad:offset(bar.x,bar.y) }) { mut v =>
+                    v.rect("words",ui.Box { w:.Fixed(bar.w),h:.Fixed(bar.h),style:st })
+                }
+            }
+        } else if l.kind == "image" {
+            if l.fit == "fill" { draw_image(mut v,cropped(l),w,h,flat) } else { draw_image(mut v,l,w,h,flat) }
+        } else if l.kind == "ellipse" && l.w != l.h {
+            ellipse(mut v,l,w,h,z,flat,opacity >= 1.0)
+        } else {
+            let radius = if l.kind == "circle" || l.kind == "ellipse" { w/2.0 } else { l.radius.to_f32()*z }
+            let border = ui.Color.from_rgb(rgb(l.stroke_ink),1.0)
+            let st = v.style(deepen(ui.Style { bg:.Some(ink),radius,border_w:l.stroke.to_f32()*z,border:.Some(border) },l,z))
+            let size = visible_size(w,h)
+            v.rect("shape",ui.Box { w:.Fixed(size.w),h:.Fixed(size.h),style:st })
+            if l.kind == "button" && z >= 0.18 {
+                let k = type_shrink(16.0*z/stretch)*stretch
+                let text = v.style(ui.Style { color:.Some(border),font:ui.Font.aligned(16.0*z/k,ui.FACE_SEMIBOLD,.Center),scale:k,anchor_x:0.0,anchor_y:0.0 })
+                let clip = v.style(ui.Style { clip_children:true })
+                if !l.icon.is_empty() { icon_draw(mut v,l.icon,button_icon(l),l.stroke_ink,z) }
+                let room = icon_room(l)*z
+                v.col("caption",ui.Box { w:.Fixed(w),h:.Fixed(h),style:clip,pad:offset(room,(h-20.0*z)*0.5) }) { mut v =>
+                    v.text_box("label",l.text,.Fixed((w-room)/k),.Fixed(20.0*z/k),text)
+                }
+            }
+        }
+    }
+}
+
+// `skip` is a layer drawn elsewhere, 256 for none.
+fn artwork(mut v:ui.View<Msg>,d:Board,z:f32,m:Selection,skip:u64,flat:bool,stretch:f32 = 1.0) {
+    let bg = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(rgb(d.paper),1.0)),clip_children:true })
+    v.stack("board",ui.Box { w:.Fixed(d.w.to_f32()*z),h:.Fixed(d.h.to_f32()*z),style:bg }) { mut v =>
+        let selected_count:u64 = 0
+        let a = alphas(d)
+        for i in 0..d.layers.len() {
+            let opacity = a[i]
+            if opacity <= 0.0 { continue }
+            if contains_layer(m,i) { selected_count += 1 }
+            if d.layers[i].kind != "group" && i != skip { see_layer(mut v,d,a,i,z,flat,stretch) }
+        }
+        if selected_count != 0 {
+            for i in 0..d.layers.len() {
+                if !contains_layer(m,i) || !layer_visible(d,i) { continue }
+                let l = d.layers[i]
+                outline(mut v,"pick-${i}",l.x.to_f32()*z,l.y.to_f32()*z,l.w.to_f32()*z,l.h.to_f32()*z,BLUE,0.0)
+            }
+            if selected_count > 1 {
+                let a = bounds(d,m)
+                outline(mut v,"group",a.x.to_f32()*z,a.y.to_f32()*z,(a.r-a.x).to_f32()*z,(a.b-a.y).to_f32()*z,BLUE,0.0)
+            }
+        }
+    }
+}
+
+fn title_height(z:f32,width:i32) -> f32 { if z*width.to_f32() >= 48.0 { 22.0 } else { 0.0 } }
+
+fn draw_frame(mut v:ui.View<Msg>,s:State,id:u64,bx:i32,by:i32,d:Board,w:f32,h:f32,z:f32,margin:ui.Size,ink:Inks,flat:bool) {
+    let x = on_pixel(w*0.5+(bx.to_f32()-s.cx)*z)
+    let y = on_pixel(h*0.5+(by.to_f32()-s.cy)*z)
+    let title = title_height(z,d.w)
+    let width = d.w.to_f32()*z
+    let height = d.h.to_f32()*z
+    if x+width < 0.0 || x > w || y+height < 0.0 || y > h+title { return }
+    let left = x+margin.w
+    let top = y+margin.h
+    let active = id == s.active
+    if !active && title == 0.0 {
+        v.stack_at("thumbnail",id,ui.Box { h:.Fill,pad:offset(left,top) }) { mut v =>
+            sheet(mut v,d,z,ink,flat,stretched(s))
+            if page_marked(s,id) { outline(mut v,"picked",0.0,0.0,width,height,BLUE,0.0) }
+        }
+        return
+    }
+    let marked = page_marked(s,id)
+    v.stack_at("frame",id,ui.Box { h:.Fill,pad:offset(left,top-title) }) { mut v =>
+        if title > 0.0 {
+            let st = v.style(ui.Style { color:.Some(ui.Color.from_rgb(if marked { BLUE } else { MUTED },1.0)),font:ui.Font.sized(12.0,ui.FACE_SEMIBOLD) })
+            v.text_box("title",if d.name.is_empty() { "画板 ${id}" } else { d.name.clone() },.Fixed(width),.Fixed(title),st)
+        }
+        v.stack("body",ui.Box { h:.Fill,pad:offset(0.0,title) }) { mut v =>
+            if active { artwork(mut v,d,z,bits(s),typing_layer(s),flat,stretched(s)) } else { sheet(mut v,d,z,ink,flat,stretched(s)) }
+            if marked && !s.others.is_empty() { outline(mut v,"current",0.0,0.0,width,height,BLUE,0.0) }
+        }
+    }
+}
+
+// `covered`: something lies over the canvas, so the caller draws `words_layer` above that.
+fn viewport(mut v:ui.View<Msg>,s:State,w:f32,h:f32,covered:bool,flat:bool) {
+    let z = s.zoom.to_f32()/100.0
+    let clip = v.style(ui.Style { clip_children:true,bg:.Some(ui.Color.from_rgb(SOFT,1.0)) })
+    // Reserve room for the largest partially visible frame on each side.
+    let margin = ui.Size { w:std.num.max(480,s.doc.w).to_f32()*z,h:std.num.max(600,s.doc.h).to_f32()*z+24.0 }
+    for f in s.others {
+        margin.w = std.num.max(margin.w,f.board.w.to_f32()*z)
+        margin.h = std.num.max(margin.h,f.board.h.to_f32()*z+24.0)
+    }
+    let at = v.scope_id().child("viewport")
+    v.col("viewport",ui.Box { w:.Fixed(w),h:.Fixed(h),align:.Center,justify:.Center,style:clip }) { mut v =>
+        v.stack("world",ui.Box { w:.Fixed(w+2.0*margin.w),h:.Fixed(h+2.0*margin.h) }) { mut v =>
+            let ink = inks()
+            for f in s.others { draw_frame(mut v,s,f.id,f.x,f.y,f.board,w,h,z,margin,ink,flat) }
+            draw_frame(mut v,s,s.active,s.bx,s.by,s.doc,w,h,z,margin,ink,flat)
+            if s.tab.it == "prototype" {
+                v.stack("wires",ui.Box { h:.Fill,pad:offset(margin.w,margin.h) }) { mut v =>
+                    draw_wires(mut v,s,w,h)
+                }
+            }
+            if !s.notes.is_empty() {
+                v.stack("notes",ui.Box { h:.Fill,pad:offset(margin.w-480.0*z,margin.h-600.0*z-24.0) }) { mut v =>
+                    draw_notes(mut v,s,w,h,z)
+                }
+            }
+            if !s.gesture.it.is_empty() && (s.gesture.it[0].kind == "box" || s.gesture.it[0].kind == "draw") {
+                let a = s.gesture.it[0].area
+                let x = on_pixel(w*0.5+(s.bx.to_f32()-s.cx)*z)+margin.w
+                let y = on_pixel(h*0.5+(s.by.to_f32()-s.cy)*z)+margin.h
+                outline(mut v,"marquee",x+a.x.to_f32()*z,y+a.y.to_f32()*z,(a.r-a.x).to_f32()*z,(a.b-a.y).to_f32()*z,BLUE,0.12)
+            }
+            let ox = on_pixel(w*0.5+(s.bx.to_f32()-s.cx)*z)+margin.w
+            let oy = on_pixel(h*0.5+(s.by.to_f32()-s.cy)*z)+margin.h
+            draw_overlay(mut v,s,ox,oy,z)
+            if !covered && words_open(s) { v.stack("words",ui.Box { h:.Fill }) { mut v => draw_words(mut v,s,ox,oy,z,at) } }
+        }
+    }
+    v.on_input { move e => input_at(s,e,at.child("world").child("words")) }
+    // Centred, so what the panes cover is left free on both sides.
+    let free = if covered { clear_width(w,pane_width(s,v.width())) } else { w }
+    // The person is writing. Keys that miss the box must not change the design.
+    if at_words(s) { return }
+    v.key(.Char { ch:97 },ui.Mods { cmd:true },.All)
+    v.key(.Char { ch:100 },ui.Mods { cmd:true },.Duplicate)
+    v.key(.Char { ch:122 },ui.Mods { cmd:true },.Undo)
+    v.key(.Char { ch:122 },ui.Mods { cmd:true,shift:true },.Redo)
+    // Systems send the character Shift makes, "!" and "@" on most keyboards.
+    let tall = if covered { h-EDGES } else { h }
+    for ch in [49u32,33] { v.key(.Char { ch },ui.Mods { shift:true },.Fit(free,tall,true)) }
+    for ch in [50u32,64] { v.key(.Char { ch },ui.Mods { shift:true },.FitSelection(free,tall)) }
+}
+
+fn wire_arrow(mut c:ui.canvas.Ctx,from:ui.canvas.Pt,to:ui.canvas.Pt,active:bool) {
+    let ink = if active { ui.Color.from_rgb(BLUE,1.0) } else { ui.Color.from_rgb(BLUE,0.68) }
+    let st = ui.canvas.StrokeStyle { width:if active { 2.5 } else { 1.6 },ink,caps:ui.CAP_ROUND }
+    let arm = std.num.clamp((to.x-from.x).abs()*0.42,22.0,170.0)
+    let dir = if to.x >= from.x { 1.0f32 } else { -1.0f32 }
+    c.cubic_bezier(from,ui.canvas.Pt.new(from.x+arm,from.y),ui.canvas.Pt.new(to.x-dir*arm,to.y),to,st)
+    c.line(to,ui.canvas.Pt.new(to.x-dir*9.0,to.y-5.0),st)
+    c.line(to,ui.canvas.Pt.new(to.x-dir*9.0,to.y+5.0),st)
+}
+
+fn wire_end(s:State,id:u64,from:ui.canvas.Pt,w:f32,h:f32) -> Option<ui.canvas.Pt> {
+    let x = s.bx
+    let y = s.by
+    let width = s.doc.w
+    let height = s.doc.h
+    if id != s.active {
+        let found = false
+        for f in s.others {
+            if f.id == id { x = f.x; y = f.y; width = f.board.w; height = f.board.h; found = true; break }
+        }
+        if !found { return .None }
+    }
+    let z = s.zoom.to_f32()/100.0
+    let left = w*0.5+(x.to_f32()-s.cx)*z
+    let right = left+width.to_f32()*z
+    let top = h*0.5+(y.to_f32()-s.cy)*z
+    let end = if from.x < (left+right)*0.5 { left } else { right }
+    .Some(ui.canvas.Pt.new(end,top+height.to_f32()*z*0.5))
+}
+
+fn frame_wires(mut v:ui.View<Msg>,s:State,id:u64,bx:i32,by:i32,d:Board,w:f32,h:f32) {
+    let z = s.zoom.to_f32()/100.0
+    let x = w*0.5+(bx.to_f32()-s.cx)*z
+    let y = h*0.5+(by.to_f32()-s.cy)*z
+    if x+d.w.to_f32()*z < -12.0 || x > w || y+d.h.to_f32()*z < 0.0 || y > h { return }
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        if l.action != "navigate" || l.target == 0 || !layer_visible(d,i) { continue }
+        let active = id == s.active && i == s.pick
+        if active && !s.wire.it.is_empty() { continue }
+        let p = wire_point(s,bx,by,l,w,h)
+        let q = wire_end(s,l.target,p,w,h) ?? continue
+        v.canvas("edge-${id}-${i}",ui.Size { w,h }) { mut c,_ =>
+            wire_arrow(mut c,p,q,active)
+            if !active { c.arc(p,2.0,0.0,6.2831853,ui.canvas.StrokeStyle { width:3.0,ink:ui.Color.from_rgb(BLUE,1.0) }) }
+        }
+    }
+}
+
+fn draw_wires(mut v:ui.View<Msg>,s:State,w:f32,h:f32) {
+    for f in s.others { frame_wires(mut v,s,f.id,f.x,f.y,f.board,w,h) }
+    frame_wires(mut v,s,s.active,s.bx,s.by,s.doc,w,h)
+    if !wire_source(s) { return }
+    let p = wire_point(s,s.bx,s.by,s.doc.layers[s.pick],w,h)
+    v.canvas("connection",ui.Size { w,h }) { mut c,_ =>
+        if !s.wire.it.is_empty() {
+            let ev = s.wire.it[0]
+            let target = wire_target(s,ev)
+            let to = wire_end(s,target,p,w,h) ?? ui.canvas.Pt.new(ev.x-ev.rect.x,ev.y-ev.rect.y)
+            wire_arrow(mut c,p,to,true)
+        }
+        let ink = ui.Color.from_rgb(BLUE,1.0)
+        let paper = ui.Color.from_rgb(0xffffff,1.0)
+        c.line(ui.canvas.Pt.new(p.x-12.0,p.y),p,ui.canvas.StrokeStyle { width:2.0,ink })
+        c.arc(p,4.0,0.0,6.2831853,ui.canvas.StrokeStyle { width:8.0,ink:paper })
+        c.arc(p,5.5,0.0,6.2831853,ui.canvas.StrokeStyle { width:3.0,ink })
+    }
+}

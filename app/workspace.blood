@@ -1,0 +1,187 @@
+namespace app
+
+@derive(std.Json)
+pub struct Frame {
+    pub id:u64
+    pub x:i32
+    pub y:i32
+    pub board:Board
+}
+
+// One inverse operation per edit. All but the newest are stowed in the attic, see attic.blood.
+pub struct Step {
+    pub snapshot:Vec<Project> = []
+    pub sticky:Sticky = Sticky {}
+    pub frame:Frame = Frame { id:0,x:0,y:0,board:Board { paper:1,layers:[] } }
+    pub action:str = "edit"
+    pub back:u64 = 0
+    // The name of the whole project, kept by the steps that change it.
+    named:bool = false
+    title:str = ""
+    // Where the boards of `snapshot` or `frame` are while the step is stowed.
+    stowed:Vec<StowedFrame> = []
+}
+
+fn frame(s:State,move d:Board) -> Frame {
+    Frame { id:s.active,x:s.bx,y:s.by,board:move d }
+}
+
+fn record(mut s:State,move step:Step) {
+    s.revision += 1
+    s.log_view.it.fresh += 1
+    if s.past.it.len() >= 48 { let _ = s.past.it.remove(0) catch { _ => return } }
+    s.past.it.push(move step)
+    s.future.it.clear()
+}
+
+fn remember(mut s:State,move d:Board) {
+    let old = frame(s,move d)
+    record(mut s,Step { frame:move old })
+}
+
+fn install(mut s:State,move f:Frame) {
+    s.width_input.it = ""; s.height_input.it = ""
+    s.active = f.id
+    s.bx = f.x
+    s.by = f.y
+    s.doc = move f.board
+    choose(mut s,256)
+}
+
+fn activate(mut s:State,id:u64) {
+    if s.active == id { return }
+    for i in 0..s.others.len() {
+        if s.others[i].id == id {
+            let next = s.others[i].clone()
+            let old = frame(s,s.doc.clone())
+            s.others[i] = move old
+            install(mut s,move next)
+            return
+        }
+    }
+}
+
+fn center(mut s:State) {
+    s.cx = s.bx.to_f32()+s.doc.w.to_f32()*0.5
+    s.cy = s.by.to_f32()+s.doc.h.to_f32()*0.5
+}
+
+fn insert_board(mut s:State,move f:Frame) {
+    let old = frame(s,s.doc.clone())
+    s.others.push(move old)
+    install(mut s,move f)
+}
+
+fn drop_board(mut s:State,id:u64) {
+    let next = s.others.pop() catch { _ => return }
+    install(mut s,move next)
+    activate(mut s,id)
+}
+
+fn replay(mut s:State,move step:Step) -> Step {
+    if !step.snapshot.is_empty() {
+        let comments = std.mem.take(mut s.comments)
+        let inverse = restore_project(mut s,step.snapshot[0])
+        if step.named {
+            inverse.named = true
+            inverse.title = s.title.clone()
+            s.title = step.title.clone()
+        }
+        if step.action == "load" {
+            inverse.action = "load"
+            inverse.snapshot[0].comments = move comments
+        } else { s.comments = move comments }
+        return inverse
+    }
+    let id = step.frame.id
+    if id == 0 { return replay_note(mut s,move step) }
+    if step.action == "restore" {
+        let back = step.back
+        insert_board(mut s,move step.frame)
+        center(mut s)
+        return Step { action:"remove",frame:frame(s,s.doc.clone()),back }
+    }
+    let changed = s.active != id
+    activate(mut s,id)
+    let old = frame(s,s.doc.clone())
+    if step.action == "remove" {
+        drop_board(mut s,step.back)
+        center(mut s)
+        return Step { action:"restore",frame:move old,back:s.active }
+    }
+    s.reserve = std.num.max(s.reserve,s.doc.next_id)
+    if changed || s.bx != step.frame.x || s.by != step.frame.y {
+        install(mut s,move step.frame)
+        center(mut s)
+    } else { install(mut s,move step.frame) }
+    Step { frame:move old }
+}
+
+fn new_board(mut s:State,copy:bool) {
+    let x = s.bx+s.doc.w
+    for f in s.others { if f.x+f.board.w > x { x = f.x+f.board.w } }
+    let d = if copy { s.doc.clone() } else { Board { paper:1,layers:[] } }
+    if copy {
+        for i in 0..d.layers.len() {
+            if d.layers[i].target == s.active { d.layers[i].target = s.next_id }
+        }
+    }
+    let f = Frame { id:s.next_id,x:x+80,y:s.by,board:move d }
+    let back = s.active
+    s.next_id += 1
+    record(mut s,Step { action:"remove",frame:f.clone(),back })
+    insert_board(mut s,move f)
+    center(mut s)
+}
+
+fn zoom(mut s:State,z:i32,x:f32,y:f32) {
+    let next = bound(z,1,800)
+    let delta = 100.0/s.zoom.to_f32()-100.0/next.to_f32()
+    s.cx += x*delta
+    s.cy += y*delta
+    s.zoom = next
+}
+
+fn fit(mut s:State,w:f32,h:f32,all:bool) {
+    let x = s.bx
+    let y = s.by
+    let r = x+s.doc.w
+    let b = y+s.doc.h
+    if all {
+        for n in s.notes {
+            if n.x < x { x = n.x }
+            if n.y < y { y = n.y }
+            if n.x+180 > r { r = n.x+180 }
+            if n.y+144 > b { b = n.y+144 }
+        }
+        for f in s.others {
+            if f.x < x { x = f.x }
+            if f.y < y { y = f.y }
+            if f.x+f.board.w > r { r = f.x+f.board.w }
+            if f.y+f.board.h > b { b = f.y+f.board.h }
+        }
+    }
+    fit_rect(mut s,w,h,x,y,r,b)
+}
+
+fn fit_selection(mut s:State,w:f32,h:f32) {
+    if s.sticky.it != 0 {
+        let n = s.notes[s.sticky.it-1]
+        let x = n.x
+        let y = n.y
+        fit_rect(mut s,w,h,x,y,x+180,y+144)
+    } else if count(s) > 0 {
+        let a = bounds(s.doc,bits(s))
+        let x = s.bx
+        let y = s.by
+        fit_rect(mut s,w,h,x+a.x,y+a.y,x+a.r,y+a.b)
+    } else { fit(mut s,w,h,false) }
+}
+
+fn fit_rect(mut s:State,w:f32,h:f32,x:i32,y:i32,r:i32,b:i32) {
+    s.cx = (x+r).to_f32()*0.5
+    s.cy = (y+b).to_f32()*0.5
+    let zw = ((w-48.0)*100.0/(r-x).to_f32()).to_i32()
+    let zh = ((h-72.0)*100.0/(b-y).to_f32()).to_i32()
+    s.zoom = bound(if zw < zh { zw } else { zh },1,800)
+}

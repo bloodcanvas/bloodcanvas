@@ -1,0 +1,98 @@
+namespace engine
+
+@derive(Copy, Eq, Show, std.Json) pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+@derive(Copy, Eq, Show) pub struct Size { pub w: f64 = 0.0, pub h: f64 = 0.0 }
+
+@derive(Copy, Eq, Show) pub struct Rect { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
+
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+
+/// Edges count as inside, so a zero-width line can still be hit.
+pub fn Rect.contains(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.x <= r.right() && p.y >= r.y && p.y <= r.bottom()
+}
+
+pub fn Rect.encloses(r: Rect, o: Rect) -> bool {
+    o.x >= r.x && o.y >= r.y && o.right() <= r.right() && o.bottom() <= r.bottom()
+}
+
+pub fn Rect.touches(r: Rect, o: Rect) -> bool {
+    r.x <= o.right() && o.x <= r.right() && r.y <= o.bottom() && o.y <= r.bottom()
+}
+
+/// Maps (x, y) to (a*x + c*y + e, b*x + d*y + f). The y axis points down.
+@derive(Copy, Eq, Show) pub struct Transform {
+    pub a: f64 = 1.0
+    pub b: f64 = 0.0
+    pub c: f64 = 0.0
+    pub d: f64 = 1.0
+    pub e: f64 = 0.0
+    pub f: f64 = 0.0
+}
+
+pub fn Transform.translate(x: f64, y: f64) -> Transform { Transform { e: x, f: y } }
+
+pub fn Transform.scale(x: f64, y: f64) -> Transform { Transform { a: x, d: y } }
+
+/// Clockwise on screen, in degrees. Quarter turns are exact.
+pub fn Transform.rotate(degrees: f64) -> Transform {
+    let turn = std.f64.rem_euclid(degrees, 360.0)
+    let pair: (f64, f64) = if turn == 0.0 { (0.0, 1.0) }
+        else if turn == 90.0 { (1.0, 0.0) }
+        else if turn == 180.0 { (0.0, -1.0) }
+        else if turn == 270.0 { (-1.0, 0.0) }
+        else { std.f64.sin_cos(turn * std.f64.PI / 180.0) }
+    Transform { a: pair.1, b: pair.0, c: -pair.0, d: pair.1 }
+}
+
+/// Applies `inner` first, then `t`.
+pub fn Transform.times(t: Transform, inner: Transform) -> Transform {
+    Transform {
+        a: t.a * inner.a + t.c * inner.b
+        b: t.b * inner.a + t.d * inner.b
+        c: t.a * inner.c + t.c * inner.d
+        d: t.b * inner.c + t.d * inner.d
+        e: t.a * inner.e + t.c * inner.f + t.e
+        f: t.b * inner.e + t.d * inner.f + t.f
+    }
+}
+
+pub fn Transform.apply(t: Transform, p: Point) -> Point {
+    Point { x: t.a * p.x + t.c * p.y + t.e, y: t.b * p.x + t.d * p.y + t.f }
+}
+
+/// `.None` when the transform flattens the plane or is not finite.
+pub fn Transform.inverse(t: Transform) -> Option<Transform> {
+    let det = t.a * t.d - t.b * t.c
+    if det == 0.0 || !std.f64.is_finite(det) { return .None }
+    .Some(Transform {
+        a: t.d / det
+        b: -t.b / det
+        c: -t.c / det
+        d: t.a / det
+        e: (t.c * t.f - t.d * t.e) / det
+        f: (t.b * t.e - t.a * t.f) / det
+    })
+}
+
+/// The corners of a w by h box at the origin, clockwise from the top left.
+pub fn Transform.corners(t: Transform, w: f64, h: f64) -> [Point; 4] {
+    [
+        t.apply(Point {}),
+        t.apply(Point { x: w }),
+        t.apply(Point { x: w, y: h }),
+        t.apply(Point { y: h }),
+    ]
+}
+
+/// The upright box around a transformed w by h box.
+pub fn Transform.bounds(t: Transform, w: f64, h: f64) -> Rect {
+    let bx = std.f64.min(t.a * w, 0.0) + std.f64.min(t.c * h, 0.0)
+    let by = std.f64.min(t.b * w, 0.0) + std.f64.min(t.d * h, 0.0)
+    let tw = std.f64.abs(t.a * w) + std.f64.abs(t.c * h)
+    let th = std.f64.abs(t.b * w) + std.f64.abs(t.d * h)
+    Rect { x: t.e + bx, y: t.f + by, w: tw, h: th }
+}

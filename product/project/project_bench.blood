@@ -1,0 +1,40 @@
+namespace project
+
+/// A schema 1 project of 100 boards with 63 layers each: boxes, texts, buttons and links.
+priv fn big() -> str {
+    let frames: Vec<OldFrame> = []
+    for b in 0..100u64 {
+        let layers: Vec<OldLayer> = []
+        for i in 1..64u64 {
+            let kind: str = if i % 10 == 0 { "button" } else if i % 5 == 0 { "text" } else { "rect" }
+            layers.push(OldLayer {
+                kind: move kind, x: (i % 8).to_i32() * 45, y: (i / 8).to_i32() * 60, w: 40, h: 40, ink: i % 16, id: i, text: "Layer $i"
+                action: if i % 10 == 0 { "navigate" } else { "" }, target: if i % 10 == 0 { b % 100 + 1 } else { 0 }
+            })
+        }
+        frames.push(OldFrame { id: b + 1, x: b.to_i32() * 560, y: 0, board: OldBoard { paper: 8, layers: move layers, next_id: 64 } })
+    }
+    std.json.encode<OldProject>(OldProject { schema: 1, project: "big", revision: 1, start: 1, active: 1, next_id: 101, frames: move frames, notes: [], comments: [] })
+}
+
+pub fn bench_migrate_100_boards(mut b: std.perf.Bencher) -> u64 {
+    let text = big()
+    let n: u64 = 0
+    while b.step() { if (try migrate(text)) is .Ok(m) { n = n.wrapping_add(m.ids.len()) } }
+    n
+}
+
+pub fn bench_encode_100_boards(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    if (try migrate(big())) is .Ok(m) { while b.step() { n = n.wrapping_add(m.project.encode().len()) } }
+    n
+}
+
+pub fn bench_decode_100_boards(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    if (try migrate(big())) is .Ok(m) {
+        let text = m.project.encode()
+        while b.step() { if (try Project.decode(text)) is .Ok(p) { n = n.wrapping_add(p.scene.len()) } }
+    }
+    n
+}

@@ -1,0 +1,431 @@
+namespace app
+
+pub struct Gesture {
+    kind:str
+    // The box began beside every board.
+    free:bool = false
+    x:f32
+    y:f32
+    cx:f32
+    cy:f32
+    // Where the hand was last. A key pressed meanwhile comes without a place.
+    at_x:f32 = 0.0
+    at_y:f32 = 0.0
+    bx:i32
+    by:i32
+    note:Sticky = Sticky {}
+    initial_frame:u64
+    initial_pick:u64
+    initial_mask:u64
+    initial_note:u64
+    initial_extra:Vec<u64>
+    base_selection:Selection = Selection {}
+    moving:Selection = Selection {}
+    base:u64 = 0
+    old:Vec<Board> = []
+    area:Bounds = Bounds {}
+    lines:Vec<Guide> = []
+    handle:Handle = Handle {}
+    live:bool = true
+    copied:bool = false
+    // The boards picked before, and those a box touches now.
+    base_pages:Vec<u64> = []
+    pages:Vec<u64> = []
+    initial_board:bool = false
+    initial_pages:Vec<u64> = []
+    // Where the boards that move together stood.
+    spots:Vec<Spot> = []
+    // Layers on another board, see across.blood: where they came from, which they were, and that other board without them.
+    home:u64 = 0
+    own:Selection = Selection {}
+    lent:Vec<Board> = []
+    shift_x:i32 = 0
+    shift_y:i32 = 0
+}
+
+pub fn hit(d:Board,x:f32,y:f32) -> u64 {
+    for k in 0..d.layers.len() {
+        let i = d.layers.len()-1-k
+        let l = d.layers[i]
+        let u = x-l.x.to_f32()
+        let v = y-l.y.to_f32()
+        let w = l.w.to_f32()
+        if l.kind == "line" {
+            if line_hit(l,u,v,4.0) && layer_editable(d,i) && layer_visible(d,i) { return i }
+            continue
+        }
+        if l.kind == "path" {
+            if path_hit(l,u,v,4.0) && layer_editable(d,i) && layer_visible(d,i) { return i }
+            continue
+        }
+        if u < 0.0 || v < 0.0 || u >= w || v >= l.h.to_f32() { continue }
+        if l.kind == "group" || !layer_editable(d,i) || !layer_visible(d,i) { continue }
+        if l.kind == "circle" || l.kind == "ellipse" {
+            let a = 2.0*u/w-1.0
+            let b = 2.0*v/l.h.to_f32()-1.0
+            if a*a+b*b > 1.0 { continue }
+        }
+        return i
+    }
+    256
+}
+
+fn start_drag(mut s:State,ev:ui.DragEvent,k:Keys) {
+    let z = s.zoom.to_f32()/100.0
+    let wx = s.cx+(ev.start_x-ev.rect.x-ev.rect.w*0.5)/z
+    let wy = s.cy+(ev.start_y-ev.rect.y-ev.rect.h*0.5)/z
+    let g = Gesture { kind:"pan",x:ev.start_x,y:ev.start_y,at_x:ev.start_x,at_y:ev.start_y,cx:s.cx,cy:s.cy,bx:s.bx,by:s.by,
+        initial_frame:s.active,initial_pick:s.pick,initial_mask:s.mask.it,initial_note:s.sticky.it,initial_extra:s.extra.it.clone(),live:!k.lazy,base_pages:some_pages(s),initial_pages:s.shell.it.pages.clone(),initial_board:s.shell.it.board }
+    if k.pan || s.space.it || s.tool.it == "hand" { s.gesture.it.push(move g); return }
+    if s.tool.it == "" || s.tool.it == "multi" {
+        g.handle = handle_at(s,wx-s.bx.to_f32(),wy-s.by.to_f32())
+        if g.handle.x != 0 || g.handle.y != 0 {
+            g.kind = "resize"
+            g.moving = descendants(s.doc,bits(s))
+            g.old.push(s.doc.clone())
+            s.gesture.it.push(move g)
+            return
+        }
+    }
+    for back in 0..s.notes.len() {
+        let j = s.notes.len()-1-back
+        let n = s.notes[j]
+        if wx >= n.x.to_f32() && wx < n.x.to_f32()+180.0 && wy >= n.y.to_f32() && wy < n.y.to_f32()+144.0 {
+            g.kind = "note"
+            g.note = n.clone()
+            choose(mut s,256)
+            s.sticky.it = j+1
+            s.gesture.it.push(move g)
+            return
+        }
+    }
+    s.sticky.it = 0
+    let id = s.active
+    let multi = k.add || s.tool.it == "multi"
+    let title = title_height(z,s.doc.w)/z
+    let inside = wx >= s.bx.to_f32() && wx < s.bx.to_f32()+s.doc.w.to_f32() && wy >= s.by.to_f32()-title && wy < s.by.to_f32()+s.doc.h.to_f32()
+    if !inside {
+        for f in s.others {
+            if wx >= f.x.to_f32() && wx < f.x.to_f32()+f.board.w.to_f32() && wy >= f.y.to_f32()-title_height(z,f.board.w)/z && wy < f.y.to_f32()+f.board.h.to_f32() { id = f.id }
+        }
+    }
+    if id != s.active {
+        activate(mut s,id)
+        title = title_height(z,s.doc.w)/z
+        g.bx = s.bx
+        g.by = s.by
+        // A thumbnail has no visible layer targets. This press only activates the board.
+        if title == 0.0 {
+            g.kind = "focus"
+            if multi { toggle_page(mut s,mut g) }
+            s.gesture.it.push(move g)
+            return
+        }
+    }
+    let x = wx-s.bx.to_f32()
+    let y = wy-s.by.to_f32()
+    let on_board = x >= 0.0 && x < s.doc.w.to_f32() && y >= 0.0 && y < s.doc.h.to_f32()
+    if s.tool.it == "text" {
+        if on_board { place_text(mut s,x,y) } else { s.note.it = "画板外不能放文字。点在画板里，或先点下方「新建画板」" }
+        return
+    }
+    if s.tool.it == "rect" || s.tool.it == "ellipse" {
+        if on_board {
+            g.kind = "draw"
+            choose(mut s,256)
+            s.gesture.it.push(move g)
+        } else { s.note.it = "画板外不能画。在画板里拖，或先点下方「新建画板」" }
+        return
+    }
+    let i = hit(s.doc,x,y)
+    if !k.deep { i = pick_target(s,i) }
+    if x >= 0.0 && x < s.doc.w.to_f32() && y < 0.0 && y >= -title {
+        g.kind = "frame"
+        choose(mut s,256)
+        if multi { toggle_page(mut s,mut g) }
+        else if g.base_pages.len() > 1 && holds(g.base_pages,s.active) { g.kind = "pages"; g.base = s.active }
+        if g.kind == "pages" { g.spots = stands(s,if multi { picked_pages(s) } else { g.base_pages }) }
+    } else if i == 256 {
+        g.kind = "box"
+        if multi { g.base_selection = bits(s) } else { choose(mut s,256); g.base_pages.clear() }
+        g.free = page_at(s,wx,wy) == 0
+    } else if multi && selected(s,i) {
+        g.kind = "toggle"
+        g.base = i
+    } else {
+        if multi { toggle(mut s,i) } else if !selected(s,i) { choose(mut s,i) }
+        g.kind = "move"
+        g.base = i
+        g.moving = descendants(s.doc,bits(s))
+        g.old.push(s.doc.clone())
+    }
+    g.home = s.active
+    s.gesture.it.push(move g)
+}
+
+@derive(Copy)
+struct Magnet { delta:i32 = 0,line:i32 = -1,limit:i32 }
+
+fn align_axis(mut best:Magnet,a:i32,b:i32,u:i32,v:i32,extent:i32) {
+    for target in [u,(u+v)/2,v] {
+        for source in [a,(a+b)/2,b] {
+            let d = target-source
+            if d < -a || d > extent-b || d > best.limit || -d > best.limit { continue }
+            best.delta = d
+            best.line = target
+            best.limit = if d < 0 { -d-1 } else { d-1 }
+        }
+    }
+}
+
+fn translate(mut s:State,mut g:Gesture,dx:i32,dy:i32,snap:bool) {
+    // A copy starts from the board that already holds it.
+    let from = g.old.len()-1
+    let m = g.moving
+    let a = bounds(g.old[from],m)
+    let u = bound(dx,-a.x,s.doc.w-a.r)
+    let v = bound(dy,-a.y,s.doc.h-a.b)
+    // A way the hand does not go pulls nothing, but what lines up there already keeps its line.
+    let mx = Magnet { limit:if dx == 0 { 0 } else { 500/s.zoom } }
+    let my = Magnet { limit:if dy == 0 { 0 } else { 500/s.zoom } }
+    if snap && (dx != 0 || dy != 0) {
+        for i in 0..(s.doc.layers.len()+2) {
+            let t = snap_target(s,m,i) ?? continue
+            align_axis(mut mx,a.x+u,a.r+u,t.x,t.r,s.doc.w)
+            align_axis(mut my,a.y+v,a.b+v,t.y,t.b,s.doc.h)
+        }
+    }
+    let even:Vec<Guide> = []
+    if snap && dx != 0 { for k in even_gap(s,m,Bounds { x:a.x+u,y:a.y+v,r:a.r+u,b:a.b+v },false,mut mx) { even.push(k) } }
+    if snap && dy != 0 { for k in even_gap(s,m,Bounds { x:a.x+u,y:a.y+v,r:a.r+u,b:a.b+v },true,mut my) { even.push(k) } }
+    for i in 0..s.doc.layers.len() {
+        if contains_layer(m,i) {
+            s.doc.layers[i].x = g.old[from].layers[i].x+u+mx.delta
+            s.doc.layers[i].y = g.old[from].layers[i].y+v+my.delta
+        }
+    }
+    // Lines of another board do not know these boxes yet.
+    if g.lent.is_empty() { follow_drag(mut s.doc,g.old[from],m) }
+    g.lines.clear()
+    let now = bounds(s.doc,m)
+    if mx.line >= 0 { aligned(s,mut g,now,mx.line,true) }
+    if my.line >= 0 { aligned(s,mut g,now,my.line,false) }
+    for k in even { g.lines.push(k) }
+}
+
+// The square from a corner towards the hand, as large as its longer way and never beyond the board.
+fn square(x:i32,y:i32,dx:i32,dy:i32,d:Board) -> Bounds {
+    let side = std.num.max(dx.abs(),dy.abs())
+    side = std.num.min(side,if dx < 0 { x } else { d.w-x })
+    side = std.num.min(side,if dy < 0 { y } else { d.h-y })
+    let l = if dx < 0 { x-side } else { x }
+    let t = if dy < 0 { y-side } else { y }
+    Bounds { x:l,y:t,r:l+side,b:t+side }
+}
+
+// Option can be pressed and let go at any time during a move. The last word counts.
+fn leave_copy(mut s:State,mut g:Gesture,copy:bool) {
+    come_home(mut s,mut g)
+    s.doc = g.old[0].clone()
+    if copy {
+        if !copy_selection(mut s,0,0) { g.kind = "focus"; return }
+        g.old.push(s.doc.clone())
+    } else {
+        let from = with_ids(s.doc,s.touch.it.from)
+        set_bits(mut s,from)
+        s.touch.it.copies.clear()
+        g.old.truncate(1)
+    }
+    g.copied = copy
+    g.moving = descendants(s.doc,bits(s))
+}
+
+fn nearest(x:f32) -> i32 { if x < 0.0 { (x-0.5).to_i32() } else { (x+0.5).to_i32() } }
+
+fn drag(mut s:State,at:ui.DragEvent,k:Keys) {
+    let ev = at
+    if ev.kind is .Start {
+        if s.gesture.it.is_empty() { start_drag(mut s,ev,k) }
+        return
+    }
+    let g = s.gesture.it.pop() catch { _ => return }
+    if ev.kind is .Cancel {
+        come_home(mut s,mut g)
+        s.cx = g.cx; s.cy = g.cy; s.bx = g.bx; s.by = g.by
+        put_boards(mut s,g.spots,0,0)
+        if !g.old.is_empty() { s.doc = g.old[0].clone() }
+        if g.kind == "note" { s.notes[s.sticky.it-1] = g.note.clone() }
+        activate(mut s,g.initial_frame)
+        s.pick = g.initial_pick
+        s.mask.it = g.initial_mask
+        s.extra.it = move g.initial_extra
+        s.sticky.it = g.initial_note
+        s.shell.it.board = g.initial_board
+        s.shell.it.pages = if g.kind == "pages" || g.kind == "box" { move g.initial_pages } else { [] }
+        return
+    }
+    g.at_x = ev.x
+    g.at_y = ev.y
+    if !g.live {
+        let u = ev.x-g.x
+        let v = ev.y-g.y
+        if u*u+v*v < 9.0 { ev.x = g.x; ev.y = g.y } else {
+            g.live = true
+            if k.copy && g.kind == "toggle" { g.kind = "move"; g.moving = descendants(s.doc,bits(s)); g.old = [s.doc.clone()] }
+        }
+    }
+    if g.live && g.kind == "move" && k.copy != g.copied { leave_copy(mut s,mut g,k.copy) }
+    let z = s.zoom.to_f32()/100.0
+    let dx = nearest((ev.x-g.x)/z)
+    let dy = nearest((ev.y-g.y)/z)
+    let end = ev.kind is .End
+    if g.kind == "pan" {
+        s.cx = g.cx-(ev.x-g.x)/z
+        s.cy = g.cy-(ev.y-g.y)/z
+    } else if g.kind == "note" {
+        let i = s.sticky.it-1
+        s.notes[i].x = g.note.x+dx
+        s.notes[i].y = g.note.y+dy
+        if end && (dx != 0 || dy != 0) { record(mut s,note_step("change",i,g.note)) }
+    } else if g.kind == "pages" {
+        // A still press on one of several picked boards picks just that one.
+        if end && dx == 0 && dy == 0 && g.base != 0 { pick_pages(mut s,[g.base]) }
+        put_boards(mut s,g.spots,dx,dy)
+        if end && (dx != 0 || dy != 0) && !g.spots.is_empty() { record_boards(mut s,g.spots,dx,dy) }
+    } else if g.kind == "frame" {
+        if (ev.x-g.x).abs() < 3.0 && (ev.y-g.y).abs() < 3.0 {
+            s.bx = g.bx; s.by = g.by
+            if !end { s.gesture.it.push(move g) }
+            return
+        }
+        s.bx = g.bx+dx
+        s.by = g.by+dy
+        if end && (dx != 0 || dy != 0) {
+            let f = Frame { id:s.active,x:g.bx,y:g.by,board:s.doc.clone() }
+            record(mut s,Step { frame:move f })
+        }
+    } else if g.kind == "box" || g.kind == "draw" {
+        let x = nearest(g.cx+(g.x-ev.rect.x-ev.rect.w*0.5)/z)-s.bx
+        let y = nearest(g.cy+(g.y-ev.rect.y-ev.rect.h*0.5)/z)-s.by
+        let a = Bounds { x:if dx < 0 { x+dx } else { x },r:if dx < 0 { x } else { x+dx },y:if dy < 0 { y+dy } else { y },b:if dy < 0 { y } else { y+dy } }
+        if g.kind == "draw" && k.add { a = square(x,y,dx,dy,s.doc) }
+        g.area = a
+        if g.kind == "draw" {
+            a.x = bound(a.x,0,s.doc.w-1); a.y = bound(a.y,0,s.doc.h-1)
+            a.r = bound(a.r,a.x+1,s.doc.w); a.b = bound(a.b,a.y+1,s.doc.h)
+            g.area = a
+            if !end { s.gesture.it.push(move g); return }
+            if s.doc.layers.len() >= 256 { s.note.it = "最多 256 层"; return }
+            if dx == 0 && dy == 0 { a.r = bound(a.x+100,1,s.doc.w); a.b = bound(a.y+100,1,s.doc.h) }
+            let old = s.doc.clone()
+            let n = s.doc.layers.len()
+            let l = shape(s.tool.it,a.x,a.y,a.r-a.x,a.b-a.y,if s.doc.paper == 2 { 15 } else { 2 })
+            s.doc.next_id = std.num.max(s.reserve,s.doc.next_id)
+            s.doc.layers.push(move l)
+            identify(mut s.doc)
+            choose(mut s,n)
+            remember(mut s,move old)
+            s.tool.it = ""
+            s.tab.it = ""
+            return
+        }
+        if g.free {
+            g.pages = boxed_pages(s,g)
+            if !g.pages.is_empty() {
+                choose(mut s,256)
+                if end { pick_pages(mut s,g.pages) } else { s.gesture.it.push(move g) }
+                return
+            }
+        }
+        let m = g.base_selection
+        if dx != 0 && dy != 0 {
+            for i in 0..s.doc.layers.len() {
+                let l = s.doc.layers[i]
+                if l.kind != "group" && a.x < l.x+l.w && a.r > l.x && a.y < l.y+l.h && a.b > l.y && layer_editable(s.doc,i) && layer_visible(s.doc,i) {
+                    include_layer(mut m,child_in(s.doc,i,256))
+                }
+            }
+        }
+        set_bits(mut s,m)
+    } else {
+        if g.kind == "toggle" {
+            if end && dx == 0 && dy == 0 { toggle(mut s,g.base); return }
+            if dx != 0 || dy != 0 { g.kind = "move"; g.moving = descendants(s.doc,bits(s)); g.old.push(s.doc.clone()) }
+        }
+        if g.kind == "resize" { stretch(mut s,mut g,dx,dy,k) }
+        else if g.kind == "move" {
+            let flat = k.add && dx.abs() >= dy.abs()
+            let tall = k.add && !flat
+            let under = board_under(s,s.cx+(ev.x-ev.rect.x-ev.rect.w*0.5)/z,s.cy+(ev.y-ev.rect.y-ev.rect.h*0.5)/z)
+            if under != 0 && under != s.active && g.live { carry(mut s,mut g,under) }
+            translate(mut s,mut g,(if tall { 0 } else { dx })+g.shift_x,(if flat { 0 } else { dy })+g.shift_y,s.snap && !k.free)
+            // A press on one of several selected layers that never moved picks just that one.
+            if end && dx == 0 && dy == 0 && g.lent.is_empty() && !g.copied && !k.add && s.tool.it != "multi" && count(s) > 1 { choose(mut s,g.base) }
+        }
+        if end && !g.lent.is_empty() { record_across(mut s,g); return }
+        if end && !g.old.is_empty() && (g.copied || moved(s.doc,g.old[0],g.moving)) { remember(mut s,g.old[0].clone()) }
+    }
+    if !end { s.gesture.it.push(move g) }
+}
+
+fn moved(d:Board,old:Board,m:Selection) -> bool {
+    for i in 0..d.layers.len() {
+        if !contains_layer(m,i) { continue }
+        let l = d.layers[i]
+        let o = old.layers[i]
+        if l.x != o.x || l.y != o.y || l.w != o.w || l.h != o.h { return true }
+    }
+    false
+}
+
+fn wire_source(s:State) -> bool {
+    s.tab.it == "prototype" && s.pick < s.doc.layers.len() && count(s) == 1 && layer_editable(s.doc,s.pick) && layer_visible(s.doc,s.pick)
+}
+
+fn wire_point(s:State,bx:i32,by:i32,l:Layer,w:f32,h:f32) -> ui.canvas.Pt {
+    let z = s.zoom.to_f32()/100.0
+    ui.canvas.Pt.new(w*0.5+((bx+l.x+l.w).to_f32()-s.cx)*z+12.0,
+        h*0.5+((by+l.y).to_f32()+l.h.to_f32()*0.5-s.cy)*z)
+}
+
+fn wire_target(s:State,ev:ui.DragEvent) -> u64 {
+    let z = s.zoom.to_f32()/100.0
+    let x = s.cx+(ev.x-ev.rect.x-ev.rect.w*0.5)/z
+    let y = s.cy+(ev.y-ev.rect.y-ev.rect.h*0.5)/z
+    if x >= s.bx.to_f32() && x < (s.bx+s.doc.w).to_f32() && y >= s.by.to_f32() && y < (s.by+s.doc.h).to_f32() { return 0 }
+    for k in 0..s.others.len() {
+        let f = s.others[s.others.len()-1-k]
+        if x >= f.x.to_f32() && x < (f.x+f.board.w).to_f32() && y >= f.y.to_f32() && y < (f.y+f.board.h).to_f32() { return f.id }
+    }
+    0
+}
+
+pub fn wire_input(s:State,e:ui.InputEvent) -> bool {
+    if !s.wire.it.is_empty() {
+        match e.kind {
+            .Move | .Up { .. } | .Cancel | .Blur | .Key { key:.Escape,.. } => return true
+            _ => return false
+        }
+    }
+    if !(e.kind is .Down { button:.Left,.. }) || s.space.it || s.tool.it == "hand" || !wire_source(s) { return false }
+    let p = wire_point(s,s.bx,s.by,s.doc.layers[s.pick],e.rect.w,e.rect.h)
+    let dx = e.x-p.x
+    let dy = e.y-p.y
+    dx*dx+dy*dy <= 100.0
+}
+
+fn wire(mut s:State,ev:ui.DragEvent) {
+    if ev.kind is .Cancel || !wire_source(s) { s.wire.it.clear(); return }
+    if ev.kind is .Start {
+        s.wire.it.clear()
+        s.wire.it.push(ev)
+        return
+    }
+    if s.wire.it.is_empty() { return }
+    if ev.kind is .Move { s.wire.it[0] = ev; return }
+    s.wire.it.clear()
+    let target = wire_target(s,ev)
+    if target == 0 { return }
+    if s.doc.layers[s.pick].action == "navigate" && s.doc.layers[s.pick].target == target { return }
+    set_link(mut s,"navigate",target)
+}

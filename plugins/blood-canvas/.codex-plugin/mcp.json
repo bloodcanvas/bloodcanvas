@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "blood_canvas": {
+      "command": "python3",
+      "args": [
+        "-I",
+        "-c",
+        "import glob, os, runpy, sys\nhome = os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\")\nfound = glob.glob(glob.escape(home) + \"/plugins/cache/*/blood-canvas/*/server/tools/mcp/server.py\")\nif not found: sys.exit(\"blood-canvas: no server under \" + home + \"/plugins/cache, reinstall the plugin\")\nrunpy.run_path(max(found, key=os.path.getctime), run_name=\"__main__\")",
+        "--when-used"
+      ],
+      "env_vars": [
+        "CODEX_HOME"
+      ]
+    }
+  }
+}

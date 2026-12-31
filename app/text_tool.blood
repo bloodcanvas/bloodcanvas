@@ -1,0 +1,75 @@
+namespace app
+
+// The text tool. A press on a board puts an empty text there that is not in the design yet: it waits in `touch.blank`.
+// The first letter adds it, as the undo step that all letters of this visit share. Left empty, nothing remains of it.
+
+/// How high new words are.
+const TEXT_HIGH:i32 = 32
+/// What an empty text takes up while it waits for a letter.
+const BLANK_WIDE:i32 = 40
+
+// Dark words on light ground and light words on dark: what lies under the point, or the board itself.
+fn words_ink(s:State,x:f32,y:f32) -> u64 {
+    let i = hit(s.doc,x,y)
+    let ground = if i < 256 && all_of(s.doc,[i],["rect","button","circle","ellipse"]) { s.doc.layers[i].ink } else { s.doc.paper }
+    if luma(ground) < 128000 { 1 } else { 0 }
+}
+
+/// Puts an empty text where the pointer is, its middle at the pointer.
+fn place_text(mut s:State,x:f32,y:f32) {
+    if s.doc.layers.len() >= MOST_LAYERS { s.note.it = "最多 256 层"; return }
+    let high = bound(TEXT_HIGH,1,s.doc.h)
+    if high < 8 { return }
+    choose(mut s,NO_LAYER)
+    s.shell.it.board = false
+    let l = shape("text",bound(nearest(x),0,s.doc.w-1),bound(nearest(y)-high*3/5,0,s.doc.h-high),1,high,words_ink(s,x,y))
+    l.text = ""
+    s.touch.it.blank = [move l]
+    s.tool.it = ""
+    s.tab.it = ""
+}
+
+/// The words under edit, whether they are in the design or wait for the first letter.
+fn words_open(s:State) -> bool { !s.touch.it.blank.is_empty() || typing_layer(s) != 256 }
+
+// The first letters of a text that waits.
+fn begin_text(mut s:State,typed:str) {
+    let t = fitting(mut s,typed)
+    if t.is_empty() || !good_words(t) { return }
+    let l = s.touch.it.blank.pop() catch { _ => return }
+    let before = s.doc.clone()
+    let n = s.doc.layers.len()
+    l.text = move t
+    s.doc.next_id = std.num.max(s.reserve,s.doc.next_id)
+    s.doc.layers.push(move l)
+    identify(mut s.doc)
+    fit_words(mut s.doc,n)
+    remember(mut s,move before)
+    choose(mut s,n)
+    s.touch.it.typing = s.doc.layers[n].id
+    s.touch.it.born = s.touch.it.typing
+    s.touch.it.depth = s.past.it.len()
+}
+
+// While these come, the person still writes.
+fn still_writes(m:Msg) -> bool {
+    m is .Write(_) || moves_view(m) || (m is .Canvas(e,_) && !(e.kind is .Down { .. }))
+}
+
+/// The person went on to something else. New words that were left empty go, and their undo step with them.
+fn end_text(mut s:State) {
+    s.touch.it.blank.clear()
+    let id = s.touch.it.born
+    s.touch.it.born = 0
+    if id == 0 { return }
+    let i = layer_at(s.doc,id)
+    if i >= s.doc.layers.len() || !s.doc.layers[i].text.is_empty() { return }
+    let before = s.doc.clone()
+    let _ = s.doc.layers.remove(i) catch { _ => return }
+    choose(mut s,NO_LAYER)
+    if s.touch.it.depth != 0 && s.touch.it.depth == s.past.it.len() {
+        let _ = s.past.it.pop() catch { _ => return }
+        s.revision += 1
+    } else { remember(mut s,move before) }
+    s.touch.it.depth = 0
+}

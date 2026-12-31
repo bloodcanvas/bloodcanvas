@@ -1,0 +1,314 @@
+namespace app.tests
+
+// The conversation ends above the box, whatever stands in it and however tall the window is.
+
+fn chat_of() -> ui.Id { ui.key("studio").child("desk").child("side").child("chat") }
+
+fn mixed_desk(mix:u64) -> Desk {
+    let d = desk()
+    let scope = connect(mut d)
+    act(mut d,.Select(3))
+    d.s.shell.it.started = true
+    let all = ""
+    let seq:u64 = 0
+    for i in 0..9u64 {
+        seq += 1
+        if i > 0 { all.push(",") }
+        let text = "第 $i 句。"
+        for _ in 0..(i*mix)%7 { text.push("把安装命令改成 npm install -g csvplot，版本号去掉，按钮宽一点。") }
+        all.push(item(seq,"message",message(if i%2 == 0 { "user" } else { "agent" },text)))
+    }
+    if mix%2 == 1 {
+        seq += 1
+        let edit = scope.replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"").replace("\"after\":\"1\"","\"after\":\"4\"")
+        all.push(","); all.push(item(seq,"proposal",edit))
+    }
+    deliver(mut d,seq,all)
+    d
+}
+
+test "the last thing said is wholly in sight at the end, in a window of any height" {
+    let bad = ""
+    for mix in 0..6u64 {
+        for open in [false,true] {
+            let d = mixed_desk(mix)
+            if open { if d.s.link.it.cards.is_empty() { continue }; act(mut d,.SeeItem(d.s.link.it.cards[0].seq)) }
+            for h in [560.0f32,641.0,700.0,768.0,820.0,901.0,1100.0] {
+                let p = pane_of(d.s,1280.0,h)
+                let rows = app.talk_rows(p.s,p.s.side-32.0)
+                let r = place_of(p,talk_at(rows[rows.len()-1].key))
+                let room = place_of(p,chat_of().child("talk"))
+                let box = place_of(p,chat_of().child("write"))
+                if r.h != rows[rows.len()-1].tall || (r.y+r.h-room.y-std.num.min(room.h-app.TALK_END,app.talk_height(rows))).abs() > 0.5 || room.y+room.h > box.y || box.y+box.h > h { bad.push("$mix $open $h: ${rows[rows.len()-1].key} ${r.y} ${r.h} in ${room.y} ${room.h} box ${box.y} ${box.h}\n") }
+            }
+        }
+    }
+    assert bad == ""
+}
+
+test "a card that says who is missing takes its room from the conversation, never from the box" {
+    let bad = ""
+    let install = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    for mix in [0u64,3,5] {
+        for (state,command) in [("missing",install.clone()),("out","codex login"),("offline","")] {
+            let d = mixed_desk(mix)
+            d.s.link.it.need = app.Need { state:state.clone(),say:"这台 Mac 上没有找到反重力或 Codex，画图要用其中一个。",step:"在终端运行下面这行，装好后这里会自动接上。",command:command.clone() }
+            for h in [641.0f32,700.0,820.0,1100.0] {
+                let p = pane_of(d.s,1280.0,h)
+                let rows = app.talk_rows(p.s,p.s.side-32.0)
+                let card = place_of(p,chat_of().child("need"))
+                let room = place_of(p,chat_of().child("talk"))
+                let r = place_of(p,talk_at(rows[rows.len()-1].key))
+                let box = place_of(p,chat_of().child("write"))
+                if card.h <= 0.0 || card.y+card.h > room.y || r.h <= 0.0 || room.y+room.h > box.y || box.y+box.h > h { bad.push("$mix $state $h: card ${card.y} ${card.h} room ${room.y} ${room.h} last ${r.y} ${r.h} box ${box.y} ${box.h}\n") }
+            }
+        }
+    }
+    assert bad == ""
+}
+
+test "a new card comes into sight by itself, unless the person has scrolled up" {
+    for away in [false,true] {
+        let p = pane_of(mixed_desk(3).s,1280.0,700.0)
+        let d = mixed_desk(3)
+        if away {
+            let r = place_of(p,chat_of().child("talk"))
+            input_of(mut p,.Move { x:r.x+20.0,y:r.y+100.0 })
+            input_of(mut p,.Wheel { x:r.x+20.0,y:r.y+100.0,dx:0.0,dy:-300.0,precise:true })
+            assert p.s.link.it.away
+            d.s = p.s.clone()
+        }
+        deliver(mut d,11,item(11,"screens",screens_body("scr-9",7,pages())))
+        let q = pane_of(d.s,1280.0,700.0)
+        let rows = app.talk_rows(q.s,q.s.side-32.0)
+        let last = place_of(q,talk_at(rows[rows.len()-1].key))
+        assert (last.h > 0.0) == !away
+    }
+}
+
+fn answer(run:str,text:str) -> str { std.json.encode<app.ChatMessage>(app.ChatMessage { role:"agent",text:text.clone(),run:run.clone() }) }
+
+/// Three directions, whose answers come as 1, 3, 2.
+fn answers_desk() -> Desk {
+    let d = blank_desk()
+    d.s.link.it.rich = true
+    let all = item(1,"message",message("user","做一个订场 App"))
+    let seq:u64 = 1
+    for way in [1u64,3,2] {
+        let run = run_body("r-$way",way,3,"done","方向 $way",two_screens("ready","ready"))
+        let said = answer("r-$way","方向 $way：画得很清楚。")
+        all.push(",${item(seq+1,"screens",run_screens("r-$way","scr-$way"))},${item(seq+2,"message",said)},${item(seq+3,"run",run)}")
+        seq += 3
+    }
+    deliver(mut d,seq,all)
+    d
+}
+
+fn agent_texts(s:app.State) -> Vec<str> {
+    let out:Vec<str> = []
+    for r in app.talk_rows(s,308.0) { if r.kind == .Said && s.link.it.log[r.i].role == "agent" { out.push(s.link.it.log[r.i].text.clone()) } }
+    out
+}
+
+test "answers about directions stand in their order, and only the one that was taken keeps its answer" {
+    let d = answers_desk()
+    assert agent_texts(d.s) == ["方向 1：画得很清楚。","方向 2：画得很清楚。","方向 3：画得很清楚。"]
+    let seq:u64 = 0
+    for c in d.s.link.it.cards { if c.run == "r-2" { seq = c.seq } }
+    act(mut d,.TakeItem(seq))
+    assert agent_texts(d.s) == ["方向 2：画得很清楚。"]
+    act(mut d,.Undo)
+    assert agent_texts(d.s).len() == 3
+}
+
+test "an answer without a design stays, whatever became of the others" {
+    let d = blank_desk()
+    let said = answer("r-1","这一页有三种状态。")
+    deliver(mut d,3,"${item(1,"message",message("user","有几种状态"))},${item(2,"message",said)},${item(3,"run",run_body("r-1",1,1,"done","",""))}")
+    assert agent_texts(d.s) == ["这一页有三种状态。"]
+}
+
+test "an answer does not go on asking for a decision, because the card does" {
+    let d = blank_desk()
+    deliver(mut d,3,"${item(1,"message",message("agent","放大标题。等你采用。"))},${item(2,"message",message("agent","可以让「报名」打开成功页，等你采用。"))},${item(3,"message",message("agent","图已提交，等你采用。"))}")
+    assert agent_texts(d.s) == ["放大标题。","可以让「报名」打开成功页。","图已提交。"]
+}
+
+test "with a card about the assistants the last thing said still ends above that card, and the box stays in the window" {
+    for need in [app.Need { state:"missing",say:"还没有会画图的助手。",step:"在终端运行下面这行，装好后回到这里。",command:"npm install -g @openai/codex" },app.Need { state:"signin",say:"Codex 还没有登录。",step:"在终端运行下面这行，按提示登录。",command:"codex login" }] {
+        for h in [560.0f32,700.0,820.0] {
+            let d = mixed_desk(5)
+            d.s.link.it.need = need.clone()
+            let p = pane_of(d.s,1280.0,h)
+            let rows = app.talk_rows(p.s,p.s.side-32.0)
+            let r = place_of(p,talk_at(rows[rows.len()-1].key))
+            let room = place_of(p,chat_of().child("talk"))
+            let card = place_of(p,chat_of().child("need"))
+            let box = place_of(p,chat_of().child("write"))
+            assert card.h > 40.0 && box.h > 40.0 && box.y+box.h <= h
+            assert (r.y+r.h-(room.y+room.h-app.TALK_END)).abs() < 0.6 && room.y+room.h <= box.y
+            assert card.y+card.h <= room.y || (room.y+room.h <= card.y && card.y+card.h <= box.y)
+        }
+    }
+}
+
+test "after a change was taken or refused its answer asks for nothing, however that was written" {
+    for ending in ["。等你采用。","，等你采用。","。等你采用","，等你采用！"," 等你采用。"] {
+        for take in [true,false] {
+            let d = desk()
+            let edit = connect(mut d).replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"")
+            deliver(mut d,2,"${item(1,"proposal",edit)},${item(2,"message",message("agent","放大标题$ending"))}")
+            act(mut d,if take { app.Msg.TakeItem(1) } else { app.Msg.DropItem(1) })
+            assert d.s.link.it.cards.is_empty()
+            let said = agent_texts(d.s)
+            assert said.len() == 1 && said[0].starts_with("放大标题") && !said[0].contains("采用")
+        }
+    }
+}
+
+test "what a change is about stands wholly in its column, also with a long page name and many kinds of change" {
+    let long = "本月账本与分类预算和提醒设置页面"
+    for side in [300.0f32,340.0,460.0] {
+        let d = desk()
+        d.s.doc.name = long.clone()
+        d.s.side = side
+        let edit = connect(mut d).replace("\"after\":\"ORBIT\"","\"after\":\"WAVE\"").replace("\"after\":\"1\"","\"after\":\"4\"")
+        d.s.shell.it.started = true
+        deliver(mut d,1,item(1,"proposal",edit))
+        act(mut d,.SeeItem(1))
+        let p = pane_of(d.s,1280.0,820.0)
+        let items = chat_of().child("items")
+        let whole = ""
+        for part in ["about","counts"] {
+            for i in 0..4u64 {
+                let r = p.w.rect_of(items.child(part).child("line-$i")) ?? break
+                assert r.x >= 16.0 && r.x+r.w <= side-16.0+0.5
+            }
+        }
+        for line in app.change_title(d.s,side-32.0) { assert fast.width(line,14.0) <= side-32.0; whole.push(line) }
+        assert whole.contains("修改") && whole.replace(" ","").contains(long)
+        assert place_of(p,items.child("about").child("line-0")).h > 0.0 && place_of(p,items.child("counts").child("line-0")).h > 0.0
+    }
+}
+
+fn items_after(all:Vec<(u64,str)>,at:u64) -> str {
+    let out = ""
+    for (seq,t) in all { if seq > at { if !out.is_empty() { out.push(",") }; out.push(t) } }
+    out
+}
+
+/// The app closed and opened again. `again` is what the bridge still sends.
+fn open_later(d:Desk,last:u64,again:str) -> Desk {
+    let saved = std.json.encode<app.State>(d.s)
+    let next = Desk { s:fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new(),calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut next.s,fast.Start { restored:true },mut fx)
+    hear(mut next,move fx)
+    let _ = reply(mut next,"/v1/state",HELLO.replace("\"seq\":0","\"seq\":$last"))
+    let _ = reply(mut next,"/v1/sync",DONE)
+    deliver(mut next,last,again)
+    next
+}
+
+fn opened_said(d:Desk) -> Desk {
+    let more = Desk { s:d.s.clone(),calls:[],waits:[] }
+    act(mut more,.Say("标题大一点"))
+    act(mut more,.SendChat)
+    open_later(more,11,"")
+}
+
+test "a design that was taken stays in the conversation after the app was closed and opened" {
+    for ways in [1u64,3] {
+        let d = blank_desk()
+        let sent:Vec<(u64,str)> = [(1,item(1,"message",message("user","做一个订场 App")))]
+        for n in 1..ways+1 { sent.push((n+1,item(n+1,"run",run_body("r-$n",n,ways,"done","方向名$n",two_screens("ready","ready"))))) }
+        for n in 1..ways+1 { sent.push((n+4,item(n+4,"screens",run_screens("r-$n","c-$n")))) }
+        for n in 1..ways+1 { sent.push((n+7,item(n+7,"message",message("agent","说明$n").replace("\"role\"","\"run\":\"r-$n\",\"role\"")))) }
+        deliver(mut d,11,items_after(sent,0))
+        let mine = if ways == 1 { 1u64 } else { 2 }
+        act(mut d,.TakeItem(mine+4))
+        let run = d.s.link.it.runs[mine-1].clone()
+        assert app.has_design(d.s,run) && app.batch_shown(d.s,"b-1",true)
+        let before = agent_texts(d.s)
+        let kinds:Vec<str> = []
+        for r in app.talk_rows(d.s,308.0) { kinds.push("${r.key} ${r.tall}") }
+        assert !d.s.shell.it.next.is_empty()
+        // The bridge sends only what comes after the last thing that was settled.
+        let at = d.s.inbox_at
+        let next = open_later(d,11,items_after(sent,at))
+        let i = app.run_index(next.s,run.run)
+        assert i < next.s.link.it.runs.len()
+        assert app.has_design(next.s,next.s.link.it.runs[i]) && app.batch_shown(next.s,"b-1",true)
+        assert agent_texts(next.s) == before
+        let now:Vec<str> = []
+        for r in app.talk_rows(next.s,308.0) { now.push("${r.key} ${r.tall}") }
+        assert now == kinds && next.s.shell.it.next == d.s.shell.it.next
+        // Once something was said they are gone for good.
+        let on = opened_said(next)
+        assert on.s.shell.it.next.is_empty()
+        // Taking its pages away and bringing them back offers nothing that is empty.
+        act(mut next,.RemoveBoard)
+        act(mut next,.Undo)
+        for c in next.s.link.it.cards { assert !c.pages.is_empty() }
+        assert app.has_design(next.s,next.s.link.it.runs[i])
+    }
+}
+
+test "over an open change stands the name of the page that is looked at" {
+    let d = said_desk()
+    answered(mut d)
+    let two = d.s.others[0].id
+    d.s.others[0].board.name = "概览"
+    d.s.doc.name = "密钥"
+    deliver(mut d,1,item(1,"revision",changed_pages(d.s,"r-1",[two,1])))
+    assert d.s.active == 1 && app.change_title(d.s,308.0)[0] == "修改 · 密钥"
+    act(mut d,.Focus(two))
+    assert app.change_title(d.s,308.0)[0] == "修改 · 概览"
+}
+
+fn title_now(d:Desk) -> str { let (t,_,_) = app.batch_title(d.s,"b-1"); t }
+
+test "from the moment of sending the conversation says what is being done" {
+    let d = blank_desk()
+    act(mut d,.Say("做一个订场 App"))
+    act(mut d,.Ui(.Send(1100.0,900.0)))
+    assert app.soon_words(d.s) == "正在发出"
+    let _ = reply(mut d,"/v1/chat","{\"ok\":true,\"runs\":[\"r-1\"]}")
+    assert app.soon_words(d.s) == "已收到，正在理解"
+    let told = [("working","正在理解需求","","已收到，正在理解"),
+        ("working","正在阅读现有设计","","正在阅读现有设计"),
+        ("working","正在规划，已定 2 页",two_screens("waiting","waiting"),"正在规划，已定 2 页"),
+        ("working","正在画 首页",two_screens("drawing","waiting"),"正在画第 1 页，共 2 页"),
+        ("working","正在画 完成",two_screens("ready","drawing"),"正在画第 2 页，共 2 页"),
+        ("working","正在检查跳转",two_screens("ready","ready"),"2 页都画好了，正在检查")]
+    let seq:u64 = 0
+    for (state,step,pages,want) in told {
+        seq += 1
+        deliver(mut d,seq,item(seq,"run",run_body("r-1",1,1,state,"",pages).replace("正在画 首页",step)))
+        assert title_now(d) == want
+    }
+}
+
+test "of several directions the line counts the pages that are done" {
+    let d = blank_desk()
+    three_runs(mut d)
+    assert title_now(d) == "正在画 3 个方向，好了 0/6 页"
+    deliver(mut d,4,item(4,"run",run_body("r-2",2,3,"working","方向名2",two_screens("ready","drawing"))))
+    assert title_now(d) == "正在画 3 个方向，好了 1/6 页"
+    // The whole line fits, also with the button that stops beside it.
+    let long = app.work_words(3,10,12,true)
+    assert app.cut_to(long,13.0,app.title_room(d.s,true,false,308.0)) == long && app.cut_to(long,13.0,308.0-92.0) == long
+}
+
+test "a change of a place on the page is told of in the conversation too, until it is there" {
+    let d = asked_desk()
+    d.s.doc.name = "首页"
+    let row = app.talk_rows(d.s,308.0)
+    assert row[row.len()-1].kind == .Soon && app.soon_words(d.s).starts_with("正在改「首页」")
+    beat(mut d)
+    beat(mut d)
+    beat(mut d)
+    assert app.soon_words(d.s).ends_with(" 秒")
+    deliver(mut d,2,item(2,"run",plain_run("done")))
+    for r in app.talk_rows(d.s,308.0) { assert r.kind != .Soon }
+}

@@ -1,0 +1,376 @@
+namespace app
+
+// The exchanged JSON deliberately has no board, image, comment or clipboard fields.
+@derive(std.Json)
+pub struct PropertyEdit {
+    pub node:u64
+    pub field:str
+    pub before:str
+    pub after:str
+}
+
+@derive(std.Json)
+pub struct ProposalData {
+    pub schema:u64
+    pub project:str
+    pub frame:u64
+    pub revision:u64
+    pub scope:Vec<u64>
+    pub id:str
+    pub intent:str
+    pub changes:Vec<PropertyEdit>
+}
+
+// Local session only. Retain the selected nodes and layout ancestors to detect
+// stale targets without making the receiving assistant responsible for identity.
+@derive(std.Json)
+struct ScopeCache {
+    data:ProposalData
+    width:i32
+    height:i32
+    originals:Vec<Layer>
+}
+
+pub struct Proposal {
+    pub data:ProposalData
+    pub changes:Vec<PropertyEdit>
+    pub enabled:Vec<bool>
+    pub summaries:Vec<str>
+    // The scope it was made for, and the inbox item it came from (0 when pasted by hand).
+    pub base:str = ""
+    pub from:u64 = 0
+    // The pages as they are and as they would be. A proposal without `changes` replaces them whole.
+    pub pages:Vec<Redone> = []
+}
+
+fn allowed_node(d:Board,i:u64) -> bool {
+    if i >= d.layers.len() || !layer_visible(d,i) || !layer_editable(d,i) { return false }
+    let l = d.layers[i]
+    l.id != 0 && l.kind != "image" && l.kind != "group"
+}
+
+fn suggest(mut data:ProposalData,node:u64,key:str,value:str) {
+    data.changes.push(PropertyEdit { node,field:key.clone(),before:value.clone(),after:value.clone() })
+}
+
+fn scope_data(s:State) -> ProposalData { scope_of(s,s.active,s.doc,bits(s)) }
+
+fn scope_of(s:State,frame:u64,d:Board,m:Selection) -> ProposalData {
+    let a = ProposalData { schema:1,project:s.project.clone(),frame,revision:s.revision,scope:[],
+        id:"edit-${frame}-${s.revision}-${s.serial.it}",intent:"调整选中的图层",changes:[] }
+    // A group stands for what is in it.
+    let all = descendants(d,m)
+    for i in 0..d.layers.len() {
+        if !contains_layer(all,i) || !allowed_node(d,i) { continue }
+        let l = d.layers[i]
+        a.scope.push(l.id)
+        suggest(mut a,l.id,"ink","${l.ink}")
+        suggest(mut a,l.id,"opacity","${l.opacity}")
+        if l.kind == "button" || l.kind == "text" { suggest(mut a,l.id,"text",l.text) }
+        if l.kind == "button" || l.kind == "rect" { suggest(mut a,l.id,"radius","${l.radius}") }
+        if l.kind != "text" {
+            suggest(mut a,l.id,"stroke","${l.stroke}")
+            suggest(mut a,l.id,"stroke_ink","${l.stroke_ink}")
+        }
+    }
+    a
+}
+
+pub fn scope_json(s:State) -> str {
+    let a = scope_data(s)
+    if a.scope.is_empty() { return "" }
+    std.json.encode<ProposalData>(a)
+}
+
+fn plain_value(t:str,max:u64) -> bool {
+    if t.trim().is_empty() || t.len() > max { return false }
+    for i in 0..t.len() { if t.byte(i) < 32 || t.byte(i) == 127 { return false } }
+    true
+}
+
+fn valid_after(row:PropertyEdit) -> bool {
+    if row.field == "text" { return plain_value(row.after,256) }
+    if row.after.len() > 8 { return false }
+    let n = std.num.parse_u64(row.after) ?? return false
+    if row.after != "$n" { return false }
+    match row.field {
+        "ink" | "stroke_ink" => good_ink(n)
+        "radius" => n <= 4096
+        "opacity" => n <= 100
+        "stroke" => n <= 64
+        _ => false
+    }
+}
+
+fn within_scope(data:ProposalData,node:u64) -> bool {
+    for id in data.scope { if node == id { return true } }
+    false
+}
+
+fn proposal_check(base:ProposalData,p:ProposalData) -> str {
+    if base.schema != 1 || p.schema != 1 || base.project != p.project || p.project.is_empty() || base.frame != p.frame || p.frame == 0 { return "选区与项目或画板不匹配" }
+    if base.revision != p.revision || base.id != p.id || !plain_value(p.id,128) { return "请沿用导出的版本与提案编号" }
+    if !plain_value(p.intent,256) { return "请填写简短的修改意图" }
+    if p.scope.is_empty() || p.scope.len() > 256 || p.scope.len() != base.scope.len() { return "选区范围不匹配" }
+    for i in 0..p.scope.len() { if p.scope[i] != base.scope[i] || p.scope[i] == 0 { return "不能改变选区范围" } }
+    if base.changes.len() > 1536 || p.changes.len() > base.changes.len() { return "修改项超出导出范围" }
+    let changed = false
+    for i in 0..p.changes.len() {
+        let c = p.changes[i]
+        if !within_scope(base,c.node) { return "图层 ${c.node} 不在导出范围内" }
+        for j in 0..i {
+            if p.changes[j].node == c.node && p.changes[j].field == c.field { return "同一属性只能修改一次" }
+        }
+        let matched = false
+        for src in base.changes {
+            if src.node == c.node && src.field == c.field && src.before == c.before {
+                matched = true
+                break
+            }
+        }
+        if !matched { return "图层 ${c.node} 的属性或原值不匹配" }
+        if c.before == c.after { continue }
+        if !valid_after(c) { return "图层 ${c.node} 的新值无效" }
+        changed = true
+    }
+    if !changed { return "没有需要采用的改动" }
+    ""
+}
+
+// The CLI can check a returned proposal against the shared scope without access
+// to the document. The editor additionally checks the live nodes before commit.
+pub fn validate_proposal(scope:str,candidate:str) -> str {
+    if scope.len() > MOST_MESSAGE || candidate.len() > MOST_MESSAGE { return "提案超过 1 MiB" }
+    let base = std.json.decode<ProposalData>(scope) catch { _ => return "无法解析选区" }
+    let p = std.json.decode<ProposalData>(candidate) catch { _ => return "无法解析提案" }
+    proposal_check(base,p)
+}
+
+fn export_scope(mut s:State,mut fx:fast.Fx<Msg>) {
+    if !s.pending_edits.it.is_empty() { s.note.it = "请先处理当前提案"; return }
+    s.serial.it += 1
+    let cache = scope_cache(s,scope_data(s))
+    if cache.data.scope.is_empty() { s.note.it = "请选择可见、未锁定的文字或图形"; return }
+    s.exported_scope.it = std.json.encode<ScopeCache>(cache)
+    fx.clip(std.json.encode<ProposalData>(cache.data))
+    s.note.it = "已请求复制选区 JSON"
+}
+
+fn scope_cache(s:State,move a:ProposalData) -> ScopeCache { cache_of(s.doc,move a) }
+
+fn cache_of(d:Board,move a:ProposalData) -> ScopeCache {
+    let originals:Vec<Layer> = []
+    let m = Selection {}
+    for i in 0..d.layers.len() {
+        if !within_scope(a,d.layers[i].id) { continue }
+        let j = i
+        for k in 0..d.layers.len() {
+            if j == 256 || contains_layer(m,j) { break }
+            include_layer(mut m,j)
+            originals.push(d.layers[j].clone())
+            j = parent_index(d,j)
+        }
+    }
+    ScopeCache { data:move a,width:d.w,height:d.h,originals:move originals }
+}
+
+fn current_node(d:Board,id:u64) -> u64 {
+    for i in 0..d.layers.len() { if d.layers[i].id == id { return i } }
+    256
+}
+
+fn scope_error(s:State,cache:ScopeCache) -> str {
+    let a = cache.data
+    if a.project != s.project || a.frame != s.active { return "请回到导出选区的原项目和画板" }
+    if s.revision < a.revision { return "画板已变更，请重新导出选区" }
+    layers_error(s.doc,cache)
+}
+
+fn layers_error(d:Board,cache:ScopeCache) -> str {
+    if d.w != cache.width || d.h != cache.height { return "画板已变更，请重新导出选区" }
+    for l in cache.originals {
+        let i = current_node(d,l.id)
+        if i >= d.layers.len() || !layer_visible(d,i) || !layer_editable(d,i) ||
+            std.json.encode<Layer>(d.layers[i]) != std.json.encode<Layer>(l) {
+            return "图层 ${l.id} 已变更，请重新导出选区"
+        }
+    }
+    ""
+}
+
+fn processed(s:State,p:ProposalData) -> bool {
+    let key = "${p.project}/${p.id}"
+    for id in s.applied_ids { if key == id { return true } }
+    false
+}
+
+fn change_summary(c:PropertyEdit) -> str {
+    let field = match c.field {
+        "ink" => "颜色"
+        "stroke_ink" => "描边或按钮文字色"
+        "stroke" => "描边"
+        "opacity" => "不透明度"
+        "radius" => "圆角"
+        _ => "文字"
+    }
+    if c.field == "ink" || c.field == "stroke_ink" {
+        let old = std.num.parse_u64(c.before) ?? 0
+        let next = std.num.parse_u64(c.after) ?? 0
+        return "${field}   #${hex(old)} → #${hex(next)}"
+    }
+    "${field}   ${c.before} → ${c.after}"
+}
+
+fn review_changes(mut s:State,text:str) {
+    let base = s.exported_scope.it.clone()
+    if review(mut s,text,base,0).is_empty() { s.tab.it = "ai" }
+}
+
+// Opens a proposal for review. Answers "" when it is open, "busy" when another one is, or else
+// the reason in the words of the bridge: "invalid" or "stale".
+fn review(mut s:State,text:str,base:str,from:u64) -> str {
+    if !s.pending_edits.it.is_empty() { s.note.it = "请先处理当前提案"; return "busy" }
+    if text.len() > MOST_MESSAGE { s.note.it = "提案超过 1 MiB"; return "invalid" }
+    s.note.it = "无法解析提案"
+    let p = std.json.decode<ProposalData>(text) catch { _ => return "invalid" }
+    if processed(s,p) { s.note.it = "此提案已经采用"; return "stale" }
+    s.note.it = "请先导出选区"
+    let cache = std.json.decode<ScopeCache>(base) catch { _ => return "stale" }
+    s.note.it = proposal_check(cache.data,p)
+    if !s.note.it.is_empty() { return "invalid" }
+    s.note.it = scope_error(s,cache)
+    if !s.note.it.is_empty() { return "stale" }
+    let item = Proposal { data:p.clone(),changes:[],enabled:[],summaries:[],base:base.clone(),from }
+    for c in p.changes {
+        if c.after == c.before { continue }
+        item.changes.push(c.clone())
+        item.enabled.push(true)
+        item.summaries.push(change_summary(c))
+    }
+    s.pending_edits.it.push(move item)
+    s.link.it.before = false
+    preview(mut s)
+    s.note.it = if s.revision == p.revision { "请审查提案" } else { "其他内容已更新，选区原值仍一致" }
+    ""
+}
+
+fn set_proposed(mut l:Layer,c:PropertyEdit) {
+    let n = std.num.parse_u64(c.after) ?? 0
+    match c.field {
+        "ink" => l.ink = n
+        "stroke_ink" => l.stroke_ink = n
+        "radius" => l.radius = n.to_i32()
+        "stroke" => l.stroke = n.to_i32()
+        "opacity" => l.opacity = n.to_i32()
+        "text" => l.text = c.after.clone()
+        _ => {}
+    }
+}
+
+// Answers what became of it for the bridge, or "" when it stays open.
+fn accept_changes(mut s:State) -> str {
+    if s.pending_edits.it.is_empty() { return "" }
+    if s.pending_edits.it[0].changes.is_empty() { return accept_revision(mut s) }
+    let p = s.pending_edits.it[0]
+    if processed(s,p.data) { s.note.it = "此提案已经采用"; return "stale" }
+    s.note.it = "选区已过期，请重新导出"
+    let cache = std.json.decode<ScopeCache>(p.base) catch { _ => return "stale" }
+    s.note.it = proposal_check(cache.data,p.data)
+    if !s.note.it.is_empty() { return "invalid" }
+    s.note.it = scope_error(s,cache)
+    if !s.note.it.is_empty() { return "stale" }
+    let next = s.doc.clone()
+    let count:u64 = 0
+    for i in 0..p.changes.len() {
+        if !p.enabled[i] { continue }
+        let c = p.changes[i]
+        let index = current_node(next,c.node)
+        if !allowed_node(s.doc,index) { s.note.it = "图层已移除或不可编辑"; return "stale" }
+        set_proposed(mut next.layers[index],c)
+        count += 1
+    }
+    if count == 0 { s.note.it = "请至少选择一项"; return "" }
+    if !valid(next) { s.note.it = "修改会产生无效画板"; return "invalid" }
+    let all = count == p.changes.len()
+    let manual = p.from == 0
+    let key = "${p.data.project}/${p.data.id}"
+    let before = s.doc.clone()
+    remember(mut s,move before)
+    s.doc = move next
+    s.applied_ids.push(move key)
+    s.pending_edits.it.clear()
+    if manual { s.exported_scope.it = "" }
+    s.note.it = "已采用 $count 项，可一次撤销"
+    if all { "accepted" } else { "partial" }
+}
+
+fn proposal_action(mut s:State,msg:Msg,mut fx:fast.Fx<Msg>) -> bool {
+    match msg {
+        .ExportScope => export_scope(mut s,mut fx)
+        .ReviewProposal(t) => review_changes(mut s,t)
+        .ToggleChange(i) => {
+            if !s.pending_edits.it.is_empty() && i < s.pending_edits.it[0].enabled.len() {
+                s.pending_edits.it[0].enabled[i] = !s.pending_edits.it[0].enabled[i]
+                preview(mut s)
+            }
+        }
+        .AcceptChanges => {
+            let from = open_item(s)
+            // From any page that changes, without a jump.
+            if from != 0 && !place_shown(s) { let frame = s.pending_edits.it[0].data.frame; let _ = to_frame(mut s,frame) }
+            let result = accept_changes(mut s)
+            if from != 0 && !result.is_empty() { finish_item(mut s,from,result,mut fx) }
+        }
+        .RejectChanges => {
+            let from = open_item(s)
+            s.pending_edits.it.clear()
+            if from == 0 { s.exported_scope.it = "" }
+            s.note.it = "已放弃提案"
+            if from != 0 { finish_item(mut s,from,"rejected",mut fx) }
+        }
+        _ => return false
+    }
+    true
+}
+
+fn layer_words(d:Board,id:u64) -> str { let i = layer_at(d,id); if i < 256 { short(plain_name(d.layers[i]),24) } else { "图层 $id" } }
+
+/// What the open change is about, in lines of at most `w`.
+pub fn change_title(s:State,w:f32) -> Vec<str> {
+    if s.pending_edits.it.is_empty() { return [] }
+    let p = s.pending_edits.it[0]
+    let name = frame_name(s.doc,p.data.frame)
+    if !p.pages.is_empty() {
+        // Of several pages the one that is looked at.
+        let at:u64 = 0
+        for i in 0..p.pages.len() { if p.pages[i].frame == s.active { at = i } }
+        name = frame_name(p.pages[at].before,p.pages[at].frame)
+    }
+    // The heavier letters are a little wider than what is measured.
+    wrap_lines("修改 · $name",14.0,w-12.0)
+}
+
+/// `w` is the width of the column.
+pub fn change_list(mut v:ui.View<Msg>,s:State,w:f32) {
+    if s.pending_edits.it.is_empty() { return }
+    let p = s.pending_edits.it[0]
+    let d = if p.pages.is_empty() { s.doc.clone() } else { p.pages[0].before.clone() }
+    let st = v.style(ui.Style { font:ui.Font.sized(14.0,ui.FACE_SEMIBOLD),color:tint(0x262733) })
+    let title = change_title(s,w)
+    v.col("about",ui.Box {}) { mut v => for i in 0..title.len() { v.text_box("line-$i",title[i],.Fill,.Fixed(20.0),st) } }
+    lines_of(mut v,"counts",proposal_words(p),12.0,w-4.0,MUTED)
+    paragraph(mut v,"intent",p.data.intent,0x5b677e)
+    let n:u64 = 0
+    for i in 0..p.changes.len() {
+        let c = p.changes[i]
+        let checked = p.enabled[i]
+        if checked { n += 1 }
+        let mark = if checked { "✓" } else { "○" }
+        btn(mut v,"choose-change-$i","$mark   ${layer_words(d,c.node)}",checked,.ToggleChange(i))
+        paragraph(mut v,"diff-$i",p.summaries[i],0x262733)
+    }
+    v.row("review-actions",ui.Box { gap:5.0 }) { mut v =>
+        btn(mut v,"accept-changes",if p.changes.is_empty() { "采用" } else { "采用 $n 项" },n > 0 || p.changes.is_empty(),.AcceptChanges)
+        btn(mut v,"reject-changes","放弃",false,.RejectChanges)
+    }
+}

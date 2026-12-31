@@ -1,0 +1,440 @@
+namespace diagram
+
+/// Where a new diagram goes: child `index` of `parent`, at x, y in it.
+@derive(Copy) pub struct Place { pub parent: engine.NodeId, pub index: u64, pub x: f64, pub y: f64 }
+
+/// What to do to a scene. With an error among the problems there is nothing to do.
+pub struct Change {
+    /// For `engine.commit` or a `History`.
+    pub txn: Vec<engine.Op>
+    /// The frame around the diagram.
+    pub root: Option<engine.NodeId>
+    pub problems: Vec<Problem>
+    /// The names of what someone removed by hand and the text still has. It comes back when its text changes.
+    pub kept_out: Vec<str>
+}
+
+/// What a diagram's frame remembers in its `source`, so that a changed text can be told from a hand-made change.
+/// It is saved, copied and undone with the scene.
+@derive(std.Json) priv struct Memo { format: u64, root: engine.NodeId, text: str, items: Vec<Kept> }
+
+/// A node as the diagram last wrote it. `line` is a checksum of a connector.
+@derive(std.Json) priv struct Kept { key: str, id: engine.NodeId, x: f64, y: f64, w: f64, h: f64, line: u64 = 0 }
+
+priv fn refused(move problems: Vec<Problem>) -> Change { Change { txn: [], root: .None, problems: move problems, kept_out: [] } }
+
+priv fn trouble(text: str) -> Change { refused([Problem { line: 0, level: .Error, text: text.clone() }]) }
+
+/// The text of the diagram in this frame, if it is one.
+pub fn source_of(s: engine.Scene, root: engine.NodeId) -> Option<str> {
+    let .Some(m) = memo(s, root) else { return .None }
+    .Some(m.text.clone())
+}
+
+priv fn memo(s: engine.Scene, root: engine.NodeId) -> Option<Memo> {
+    let .Some(n) = s.node(root) else { return .None }
+    if !n.source.starts_with("{\"format\":") { return .None }
+    let m: Option<Memo> = try std.json.decode<Memo>(n.source)
+    m
+}
+
+priv fn checksum(w: Option<engine.Wire>) -> u64 {
+    if w is .Some(wire) {
+        let text = std.json.encode<engine.Wire>(wire)
+        let sum: u64 = 7
+        for i in 0..text.len() { sum = (sum * 131 + text.byte(i).to_u64()) % 2147483647 }
+        return sum
+    }
+    0
+}
+
+/// The wire with real IDs in place of indexes.
+priv fn joined(w: engine.Wire, ids: Vec<engine.NodeId>) -> engine.Wire {
+    let out = w.clone()
+    out.from = real(w.from, ids)
+    out.to = real(w.to, ids)
+    out
+}
+
+priv fn real(e: engine.End, ids: Vec<engine.NodeId>) -> engine.End {
+    match e { .Node { id, side, at } => .Node { id: ids[id.value], side, at }, .Point { x, y } => .Point { x, y } }
+}
+
+/// Steps that draw `text` as a new frame. `measure` is the one for `engine.layout`.
+pub fn create(s: engine.Scene, text: str, at: Place, measure: (engine.Node, Option<f64>) -> engine.Size) -> Change {
+    let p = parse(text)
+    let .Some(d) = p.diagram else { return refused(move p.problems) }
+    let k = sketch(d)
+    place(d, mut k, Map.new(), measure)
+    let n = k.sketch.pieces.len()
+    let first = s.next_id().value
+    let ids = [engine.NodeId { value: first + i } for i in 0..n]
+    let below: Vec<Vec<u64>> = [[] for i in 0..n]
+    for layer in 0..4u64 { for i in 1..n { if k.sketch.pieces[i].layer == layer { below[k.sketch.pieces[i].parent].push(i) } } }
+    let kept = [remember(k.sketch.pieces[i], ids[i], ids) for i in 0..n]
+    let nodes: Vec<engine.Entry> = []
+    let todo: Vec<u64> = [0]
+    while todo.try_pop() is .Some(i) {
+        let node = k.sketch.pieces[i].node.clone()
+        node.id = ids[i]
+        if node.wire.clone() is .Some(w) { node.wire = .Some(joined(w, ids)) }
+        if i == 0 {
+            node.x = at.x
+            node.y = at.y
+            node.source = std.json.encode<Memo>(Memo { format: 1, root: ids[0], text: text.clone(), items: kept.clone() })
+        }
+        nodes.push(engine.Entry { parent: if i == 0 { at.parent } else { ids[k.sketch.pieces[i].parent] }, node: move node })
+        for j in 0..below[i].len() { todo.push(below[i][below[i].len() - 1 - j]) }
+    }
+    Change { txn: [.Insert { index: at.index, nodes: move nodes }], root: .Some(ids[0]), problems: move p.problems, kept_out: [] }
+}
+
+priv fn remember(p: Piece, id: engine.NodeId, ids: Vec<engine.NodeId>) -> Kept {
+    let line = if p.node.wire.clone() is .Some(w) { checksum(.Some(joined(w, ids))) } else { 0 }
+    Kept { key: p.key.clone(), id, x: p.node.x, y: p.node.y, w: p.node.w, h: p.node.h, line }
+}
+
+/// For each piece of `new`, the piece of `old` it continues.
+priv fn matched(old: Sketch, new: Sketch) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = Vec.filled(new.pieces.len(), .None)
+    let by_key: Map<str, u64> = Map.new()
+    for i in 0..old.pieces.len() { if old.pieces[i].unit == i { by_key.insert(old.pieces[i].key.clone(), i) } }
+    let used: Vec<bool> = Vec.filled(old.pieces.len(), false)
+    for i in 0..new.pieces.len() {
+        if new.pieces[i].unit != i { continue }
+        if by_key.get_view(new.pieces[i].key) is .Some(o) { out[i] = .Some(o); used[o] = true }
+    }
+    let left: Map<str, Vec<u64>> = Map.new()
+    for k in 0..old.pieces.len() {
+        // Backwards, so that the first is popped first.
+        let i = old.pieces.len() - 1 - k
+        if old.pieces[i].unit != i || used[i] || old.pieces[i].loose.is_empty() { continue }
+        let same = left.get(old.pieces[i].loose) ?? []
+        same.push(i)
+        left.insert(old.pieces[i].loose.clone(), move same)
+    }
+    let parts: Map<str, u64> = Map.new()
+    for i in 0..old.pieces.len() { if old.pieces[i].unit != i { parts.insert("${old.pieces[i].unit}/${old.pieces[i].part}", i) } }
+    for i in 0..new.pieces.len() {
+        let p = new.pieces[i]
+        if p.unit != i {
+            if out[p.unit] is .Some(o) { if parts.get_view("$o/${p.part}") is .Some(part) { out[i] = .Some(part) } }
+        } else if out[i].is_none() && !p.loose.is_empty() {
+            let same = left.get(p.loose) ?? []
+            if same.try_pop() is .Some(o) { out[i] = .Some(o); left.insert(p.loose.clone(), move same) }
+        }
+    }
+    out
+}
+
+/// How an old node and its new version differ in what the text decides.
+priv fn same_content(a: engine.Node, b: engine.Node) -> bool { a.text == b.text && a.name == b.name && a.outline == b.outline && a.radius == b.radius }
+
+/// Children as they are while the steps are made.
+priv struct Tree { children: Map<engine.NodeId, Vec<engine.NodeId>>, parent: Map<engine.NodeId, engine.NodeId> }
+
+priv fn Tree.of(mut t: Tree, s: engine.Scene, id: engine.NodeId) -> Vec<engine.NodeId> {
+    if t.children.get_view(id) is .Some(known) { return known.to_owned() }
+    s.children(id)
+}
+
+priv fn Tree.above(t: Tree, s: engine.Scene, id: engine.NodeId) -> engine.NodeId {
+    if t.parent.get_view(id) is .Some(p) { return engine.NodeId { value: p.value } }
+    s.parent(id) ?? engine.NodeId.canvas()
+}
+
+priv fn Tree.take(mut t: Tree, s: engine.Scene, id: engine.NodeId) {
+    let p = t.above(s, id)
+    let c = [x for x in t.of(s, p) if x != id]
+    t.children.insert(p, move c)
+}
+
+priv fn Tree.add(mut t: Tree, s: engine.Scene, id: engine.NodeId, parent: engine.NodeId, index: u64) {
+    let c = t.of(s, parent)
+    try c.insert(index, id)
+    t.children.insert(parent, move c)
+    t.parent.insert(id, parent)
+}
+
+/// Steps that make the diagram in frame `root` say `text`.
+///
+/// What the text still has keeps its ID. What someone moved, resized, restyled or removed by hand stays so,
+/// unless the text itself changed there. Nodes that people added stay too.
+pub fn update(s: engine.Scene, root: engine.NodeId, text: str, measure: (engine.Node, Option<f64>) -> engine.Size) -> Change {
+    let .Some(m) = memo(s, root) else { return trouble("这个框里没有由文字生成的图") }
+    if m.root != root { return trouble("这是复制出来的图，不能按文字更新。请重新生成一份") }
+    let p = parse(text)
+    let .Some(d) = p.diagram else { return refused(move p.problems) }
+    let .Some(before) = parse(m.text).diagram else { return trouble("这张图原来的文字已不能识别，请重新生成一份") }
+    let old = sketch(before).sketch
+    let k = sketch(d)
+    let n = k.sketch.pieces.len()
+    let kept: Map<str, Kept> = Map.new()
+    for i in m.items { kept.insert(i.key.clone(), i.clone()) }
+    let from = matched(old, k.sketch)
+    from[0] = .Some(0)
+
+    // Give every piece its old ID or a new one. `alive` has a node in the scene, `gone` had one.
+    let ids: Vec<engine.NodeId> = []
+    let last: Vec<Option<Kept>> = []
+    let alive: Vec<bool> = []
+    let next = s.next_id().value
+    for i in 0..n {
+        let was: Option<Kept> = .None
+        if from[i] is .Some(o) { if kept.get_view(old.pieces[o].key) is .Some(w) { was = .Some(w.to_owned()) } }
+        let lives = false
+        let id = engine.NodeId { value: next }
+        if was is .Some(w) { if s.contains(w.id) || i == 0 { id = if i == 0 { root } else { w.id }; lives = true } }
+        if !lives { next += 1 }
+        ids.push(id)
+        alive.push(lives)
+        last.push(was)
+    }
+    let skip = left_out(k.sketch, old, from, last, alive)
+    // What stays away keeps the ID it had, for lines that still name it.
+    for i in 1..n { if skip[i] { if last[i] is .Some(w) { ids[i] = w.id } } }
+    let home: Map<str, engine.NodeId> = Map.new()
+    for i in m.items { home.insert(i.key.clone(), i.id) }
+    // Someone took these out of the box they were in, or put them into another.
+    let strayed: Vec<bool> = Vec.filled(n, false)
+    // The text puts these into another box.
+    let rehomed: Vec<bool> = Vec.filled(n, false)
+    let pinned: Vec<bool> = Vec.filled(n, false)
+    let resized: Vec<bool> = Vec.filled(n, false)
+    let held: Map<u64, engine.Size> = Map.new()
+    for i in 1..n {
+        if !alive[i] { continue }
+        let .Some(o) = from[i] else { continue }
+        let .Some(w) = last[i] else { continue }
+        let .Some(node) = s.node(ids[i]) else { continue }
+        let .Some(up) = s.parent(ids[i]) else { continue }
+        let expected = if old.pieces[o].parent == 0 { root } else { home.get(old.pieces[old.pieces[o].parent].key) ?? root }
+        let target = ids[k.sketch.pieces[i].parent]
+        strayed[i] = up != expected && up != target
+        rehomed[i] = !strayed[i] && up != target
+        if node.kind is .Connector { continue }
+        pinned[i] = !strayed[i] && !rehomed[i] && (node.x != w.x || node.y != w.y)
+        resized[i] = node.w != w.w || node.h != w.h
+        if resized[i] { held.insert(i, engine.Size { w: node.w, h: node.h }) }
+    }
+    place(d, mut k, held, measure)
+    // What the layout wants, to be remembered, before it gives way to what people did.
+    let wanted = [remember(k.sketch.pieces[i], ids[i], ids) for i in 0..n]
+    for i in 1..n {
+        if !alive[i] { continue }
+        let .Some(node) = s.node(ids[i]) else { continue }
+        if pinned[i] || strayed[i] { k.sketch.pieces[i].node.x = node.x; k.sketch.pieces[i].node.y = node.y }
+        if resized[i] { resize(mut k, i, engine.Size { w: node.w, h: node.h }) }
+    }
+    if d is .Graph(g) { make_room(g, mut k, pinned, resized, strayed, skip, s.node(root)) }
+
+    let txn: Vec<engine.Op> = []
+    let tree = Tree { children: Map.new(), parent: Map.new() }
+    let layers: Map<engine.NodeId, u64> = Map.new()
+    for i in 0..n { layers.insert(ids[i], k.sketch.pieces[i].layer) }
+    for i in 1..n {
+        if skip[i] { continue }
+        let q = k.sketch.pieces[i]
+        let parent = ids[q.parent]
+        if alive[i] && !rehomed[i] { continue }
+        if alive[i] {
+            // Not into something that someone put inside it.
+            let up = parent
+            while up != engine.NodeId.canvas() && up != ids[i] { up = tree.above(s, up) }
+            if up == ids[i] { strayed[i] = true; continue }
+            tree.take(s, ids[i])
+        }
+        let siblings = tree.of(s, parent)
+        let index: u64 = 0
+        for j in 0..siblings.len() { if layers.get_view(siblings[j]) is .Some(layer) { if layer <= q.layer { index = j + 1 } } }
+        tree.add(s, ids[i], parent, index)
+        if alive[i] { txn.push(.Move { id: ids[i], parent, index }); continue }
+        let node = q.node.clone()
+        node.id = ids[i]
+        if node.wire.clone() is .Some(w) { node.wire = .Some(joined(w, ids)) }
+        txn.push(.Insert { index, nodes: [engine.Entry { parent, node: move node }] })
+    }
+    let items: Vec<Kept> = []
+    for i in 0..n {
+        let now = remember(k.sketch.pieces[i], ids[i], ids)
+        if alive[i] {
+            if last[i] is .Some(w) {
+                if from[i] is .Some(o) { if s.node(ids[i]) is .Some(node) { change(mut txn, old.pieces[o].node, k.sketch.pieces[i].node, node, w, mut now, ids, i == 0 || strayed[i] || pinned[i], resized[i]) } }
+            }
+            if pinned[i] || strayed[i] { if last[i] is .Some(w) { now.x = w.x; now.y = w.y } }
+            if resized[i] { if last[i] is .Some(w) { now.w = w.w; now.h = w.h } }
+        } else if skip[i] { if last[i] is .Some(w) { now = w.clone(); now.key = k.sketch.pieces[i].key.clone() } }
+        items.push(move now)
+    }
+    // Whatever the text no longer has. What people put inside stays, one level up.
+    let used: Set<u64> = Set.new()
+    for f in from { if f is .Some(o) { used.insert(o) } }
+    let dead: Set<engine.NodeId> = Set.new()
+    for o in 1..old.pieces.len() { if !used.contains(o) { if kept.get_view(old.pieces[o].key) is .Some(w) { if s.contains(w.id) { dead.insert(w.id) } } } }
+    if dead.len() > 0 {
+        let ends: Vec<engine.NodeId> = []
+        for e in s.entries() {
+            let id = e.node.id
+            if e.node.wire.clone() is .Some(w) {
+                let cut = false
+                for end in [w.from, w.to] { if end.node() is .Some(to) { if dead.contains(to) { cut = true } } }
+                if cut && !dead.contains(id) && !layers.contains(id) { ends.push(id) }
+            }
+        }
+        // A connector goes with its end.
+        for id in ends { dead.insert(id) }
+        for id in dead.items_view().to_vec() {
+            for c in tree.of(s, id) {
+                if dead.contains(c) { continue }
+                let (x, y): (f64, f64) = (0.0, 0.0)
+                if s.node(c) is .Some(node) { x = node.x; y = node.y }
+                let up = id
+                while dead.contains(up) {
+                    if s.node(up) is .Some(node) { x += node.x; y += node.y }
+                    up = tree.above(s, up)
+                }
+                tree.take(s, c)
+                let index = tree.of(s, up).len()
+                tree.add(s, c, up, index)
+                txn.push(.Move { id: c, parent: up, index })
+                txn.push(.Set { id: c, prop: .Position { x, y } })
+            }
+        }
+        for id in dead.items_view().to_vec() { if !dead.contains(tree.above(s, id)) { txn.push(.Remove { id }) } }
+    }
+    let source = std.json.encode<Memo>(Memo { format: 1, root, text: text.clone(), items: move items })
+    if s.node(root) is .Some(node) { if node.source != source { txn.push(.Set { id: root, prop: .Source(source) }) } }
+    let names = [k.sketch.pieces[i].node.name.clone() for i in 1..n if skip[i] && k.sketch.pieces[i].unit == i]
+    Change { txn: move txn, root: .Some(root), problems: move p.problems, kept_out: move names }
+}
+
+/// Which pieces stay away because someone removed them and their text is as it was.
+priv fn left_out(k: Sketch, old: Sketch, from: Vec<Option<u64>>, last: Vec<Option<Kept>>, alive: Vec<bool>) -> Vec<bool> {
+    let n = k.pieces.len()
+    let skip: Vec<bool> = Vec.filled(n, false)
+    for i in 1..n {
+        if alive[i] || last[i].is_none() { continue }
+        if from[i] is .Some(o) { skip[i] = same_content(old.pieces[o].node, k.pieces[i].node) }
+    }
+    // A new line brings its ends back, and anything that comes back needs its box.
+    for i in 1..n {
+        if last[i].is_some() { continue }
+        if k.pieces[i].node.wire is .Some(w) { for e in [w.from, w.to] { if e is .Node { id, .. } { skip[id.value] = false; skip[k.pieces[id.value].unit] = false } } }
+    }
+    for j in 1..n {
+        let i = n - j
+        if !skip[i] && !alive[i] { skip[k.pieces[i].parent] = false; skip[k.pieces[i].unit] = false }
+    }
+    // A line that went with its end comes back with it.
+    for i in 1..n {
+        if !skip[i] { continue }
+        if k.pieces[i].node.wire is .Some(w) {
+            for e in [w.from, w.to] { if e is .Node { id, .. } { if last[id.value].is_some() && !alive[id.value] && !skip[id.value] { skip[i] = false } } }
+        }
+    }
+    for i in 1..n {
+        let u = k.pieces[i].unit
+        if u != i && last[u].is_some() && !alive[u] { skip[i] = skip[u] }
+        if skip[k.pieces[i].parent] && !alive[i] { skip[i] = true }
+        if k.pieces[i].node.wire is .Some(w) { for e in [w.from, w.to] { if e is .Node { id, .. } { if skip[id.value] && !alive[i] { skip[i] = true } } } }
+    }
+    skip
+}
+
+/// Adds the steps that bring a node to its new version. `base` is what the old text said, `was` what was last written.
+priv fn change(mut txn: Vec<engine.Op>, base: engine.Node, new: engine.Node, now: engine.Node, was: Kept, mut kept: Kept, ids: Vec<engine.NodeId>, stays: bool, resized: bool) {
+    let id = now.id
+    if base.name != new.name && now.name != new.name { txn.push(.Set { id, prop: .Name(new.name.clone()) }) }
+    if base.text != new.text && now.text != new.text { txn.push(.Set { id, prop: .Text(new.text.clone()) }) }
+    if base.outline != new.outline && now.outline != new.outline { txn.push(.Set { id, prop: .Outline(new.outline) }) }
+    // Looks only change where nobody chose others.
+    if base.radius != new.radius && now.radius == base.radius { txn.push(.Set { id, prop: .Radius(new.radius) }) }
+    if base.fill != new.fill && now.fill == base.fill { txn.push(.Set { id, prop: .Fill(new.fill) }) }
+    if (base.stroke != new.stroke || base.stroke_width != new.stroke_width) && now.stroke == base.stroke && now.stroke_width == base.stroke_width {
+        txn.push(.Set { id, prop: .Stroke { color: new.stroke, width: new.stroke_width } })
+    }
+    if new.wire is .Some(w) {
+        let wire = joined(w, ids)
+        if checksum(now.wire) == was.line {
+            if checksum(.Some(wire.clone())) != was.line { txn.push(.Set { id, prop: .Wire(.Some(wire.clone())) }) }
+            return
+        }
+        kept.line = was.line
+        // Someone shaped this line. Only what the text says about its ends can change.
+        let (.Some(mine), .Some(b)) = (now.wire.clone(), base.wire.clone()) else { return }
+        let next = mine.clone()
+        if b.tail != w.tail { next.tail = w.tail }
+        if b.head != w.head { next.head = w.head }
+        if b.dashed != w.dashed { next.dashed = w.dashed }
+        if next != mine { txn.push(.Set { id, prop: .Wire(.Some(next)) }) }
+        return
+    }
+    if !stays && (now.x != new.x || now.y != new.y) { txn.push(.Set { id, prop: .Position { x: new.x, y: new.y } }) }
+    if !resized && (now.w != new.w || now.h != new.h) { txn.push(.Set { id, prop: .Size { w: new.w, h: new.h } }) }
+}
+
+/// Moves what the layout placed on top of something that people placed, from the innermost box outwards, lets
+/// boxes grow with it, and frees the lines that this moves from their old bends.
+priv fn make_room(g: Graph, mut k: Shown, pinned: Vec<bool>, resized: Vec<bool>, strayed: Vec<bool>, skip: Vec<bool>, root: Option<view engine.Node>) {
+    let n = k.sketch.pieces.len()
+    let moved: Vec<bool> = Vec.filled(n, false)
+    let any = false
+    for i in 1..n { if pinned[i] || resized[i] || strayed[i] { moved[i] = true; any = true } }
+    if !any { return }
+    let inside: Vec<Vec<u64>> = [[] for i in 0..n]
+    for i in k.groups { inside[k.sketch.pieces[i].parent].push(i) }
+    for i in k.dots { inside[k.sketch.pieces[i].parent].push(i) }
+    let holders: Vec<u64> = [0]
+    for i in k.groups { holders.push(i) }
+    let sideways = g.dir is .Right | .Left
+    for j in 0..holders.len() {
+        let c = holders[holders.len() - 1 - j]
+        let here = [i for i in inside[c] if !strayed[i] && !skip[i]]
+        if !here.any({ i => moved[i] }) { continue }
+        let set: Vec<engine.Rect> = [box_at(k, i) for i in here if pinned[i]]
+        let loose = [i for i in here if !pinned[i]]
+        loose.sort_by { a, b =>
+            let (p, q) = (box_at(k, a), box_at(k, b))
+            if sideways { if p.x == q.x { rising(p.y, q.y) } else { rising(p.x, q.x) } } else if p.y == q.y { rising(p.x, q.x) } else { rising(p.y, q.y) }
+        }
+        for i in loose {
+            let r = box_at(k, i)
+            let at: u64 = 0
+            while at < set.len() {
+                if !set[at].touches(r) { at += 1; continue }
+                if sideways { r.x = set[at].right() + 24.0 } else { r.y = set[at].bottom() + 24.0 }
+                moved[i] = true
+                at = 0
+            }
+            put(mut k, i, r)
+            set.push(r)
+        }
+        if resized[c] { continue }
+        let pad = if c == 0 { MARGIN } else { 20.0 }
+        let (w, h) = (k.sketch.pieces[c].node.w, k.sketch.pieces[c].node.h)
+        for r in set { w = std.f64.max(w, r.right() + pad); h = std.f64.max(h, r.bottom() + pad) }
+        if w != k.sketch.pieces[c].node.w || h != k.sketch.pieces[c].node.h { moved[c] = true; resize(mut k, c, engine.Size { w, h }) }
+    }
+    for at in k.edges {
+        if at == 0 { continue }
+        let .Some(w) = k.sketch.pieces[at].node.wire.clone() else { continue }
+        let free = false
+        for e in [w.from, w.to] {
+            if e is .Node { id, .. } {
+                let up = id.value
+                while up != 0 && up != k.sketch.pieces[at].parent { if moved[up] { free = true }; up = k.sketch.pieces[up].parent }
+            }
+        }
+        if !free || w.from.node() == w.to.node() { continue }
+        w.from = set_end(w.from, .Auto, 0.5)
+        w.to = set_end(w.to, .Auto, 0.5)
+        w.bends = []
+        w.label_at = 0.5
+        k.sketch.pieces[at].node.wire = .Some(w)
+    }
+}
+
+fn box_at(k: Shown, i: u64) -> engine.Rect {
+    let q = k.sketch.pieces[i].node
+    engine.Rect { x: q.x, y: q.y, w: q.w, h: q.h }
+}

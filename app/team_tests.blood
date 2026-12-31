@@ -1,0 +1,383 @@
+namespace app.tests
+
+// The team server's side, played by the test: every change in the order it came.
+struct Hub { log:Vec<app.Shared> }
+
+@derive(std.Json)
+struct SentTeam { room:str,seat:u64,changes:Vec<app.Shared> }
+
+fn hub() -> Hub { Hub { log:[] } }
+
+fn joins(mut h:Hub,name:str,seat:u64,move s:app.State) -> Desk {
+    let d = Desk { s:move s,calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut d.s,fast.Start { restored:true },mut fx)
+    hear(mut d,move fx)
+    let _ = connect(mut d)
+    enter(mut d,h,name,seat)
+    settle(mut d,mut h)
+    d
+}
+
+fn enter(mut d:Desk,h:Hub,name:str,seat:u64) {
+    act(mut d,.Log(.Code("http://127.0.0.1:47900/j/abc")))
+    act(mut d,.Log(.Join))
+    let _ = reply(mut d,"/v1/team/join","{\"ok\":true,\"room\":\"t-1\",\"title\":\"订单 App\",\"name\":\"$name\",\"seat\":$seat,\"seq\":${h.log.len()}}")
+}
+
+fn receives(mut d:Desk,mut h:Hub) -> bool {
+    if waiting(d,"/v1/team/send") == 0 { return false }
+    let c = take_call(mut d,"/v1/team/send")
+    let sent = std.json.decode<SentTeam>(c.body) catch { _ => return false }
+    for x in sent.changes {
+        let known = false
+        for y in h.log { if y.id == x.id { known = true } }
+        if known { continue }
+        let y = x.clone()
+        y.seq = h.log.len()+1
+        y.at = 1000*y.seq
+        h.log.push(move y)
+    }
+    act(mut d,.Device(.Http { id:c.id.clone(),status:200,body:std.bytes.of_str(DONE) }))
+    true
+}
+
+fn tells(mut d:Desk,h:Hub) -> bool {
+    if waiting(d,"/v1/team?") == 0 { return false }
+    let from = d.s.team.seq
+    let news:Vec<app.Shared> = []
+    for x in h.log { if x.seq > from { news.push(x.clone()) } }
+    // An answer without news would only come after a while.
+    if news.is_empty() && !d.s.team_view.it.online.is_empty() { return false }
+    let _ = reply(mut d,"/v1/team?","{\"ok\":true,\"room\":\"t-1\",\"title\":\"订单 App\",\"last\":${h.log.len()},\"online\":[\"小林\",\"小周\"],\"changes\":${std.json.encode<Vec<app.Shared>>(news)}}")
+    true
+}
+
+fn settle(mut d:Desk,mut h:Hub) {
+    for _ in 0..4 {
+        beat(mut d)
+        for _ in 0..20 {
+            let a = receives(mut d,mut h)
+            let b = tells(mut d,h)
+            if !a && !b { break }
+        }
+    }
+}
+
+fn art(d:Desk) -> str { app.art_text(app.project_data(d.s)) }
+
+fn pair(mut h:Hub) -> (Desk,Desk) {
+    let a = joins(mut h,"小林",1,scoped_document())
+    let b = joins(mut h,"小周",2,app.State.new())
+    (move a,move b)
+}
+
+fn team_title(d:Desk) -> str { d.s.doc.layers[2].text.clone() }
+
+test "the first one shares the project, the next one opens it, and nothing private goes along" {
+    let h = hub()
+    let a = joins(mut h,"小林",1,scoped_document())
+    assert h.log.len() == 1 && h.log[0].first && h.log[0].by.name == "小林" && a.s.project == "t-1" && a.s.title == "订单 App" && a.s.team.out.is_empty()
+    assert !std.json.encode<Vec<app.Shared>>(h.log).contains("private")
+    let mine = app.State.new()
+    send(mut mine,.Sample(false))
+    let b = joins(mut h,"小周",2,move mine)
+    assert art(a) == art(b) && b.s.project == "t-1" && b.s.me == "小周" && b.s.title == "订单 App"
+    // What was there before is a version now.
+    assert b.s.versions.len() == 1 && b.s.versions[0].name == "加入团队前"
+    assert app.team_words(b.s).contains("小林、小周在线")
+}
+
+test "an edit here shows there, with its author, and does not disturb the selection" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut b,.Select(1))
+    act(mut a,.Select(2))
+    act(mut a,.Edit("去支付"))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert team_title(b) == "去支付" && art(a) == art(b) && b.s.pick == 1
+    let e = b.s.log[b.s.log.len()-1].clone()
+    assert app.who_text(e.by) == "小林" && e.at > 0 && e.label.contains("去支付")
+    assert a.s.log[a.s.log.len()-1].at == b.s.log[b.s.log.len()-1].at
+}
+
+test "work without a connection is sent later, once, and both sides keep everything" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut a,.Select(2))
+    act(mut a,.Edit("离线"))
+    for _ in 0..3 { beat(mut a) }
+    // The server took it, but the answer was lost.
+    let c = take_call(mut a,"/v1/team/send")
+    let sent = std.json.decode<SentTeam>(c.body)?
+    let x = sent.changes[0].clone()
+    x.seq = h.log.len()+1
+    h.log.push(move x)
+    act(mut a,.Device(.No { name:c.id.clone(),why:.Offline }))
+    lose(mut a,"/v1/team?")
+    act(mut a,.Paper(3))
+    for _ in 0..3 { beat(mut a) }
+    assert app.team_words(a.s).contains("离线，2 处")
+    act(mut b,.Select(0))
+    act(mut b,.Paint(5))
+    settle(mut b,mut h)
+    // Closed and opened again in between.
+    let kept = std.json.decode<app.State>(std.json.encode<app.State>(a.s))?
+    let d = Desk { s:move kept,calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut d.s,fast.Start { restored:true },mut fx)
+    hear(mut d,move fx)
+    let _ = connect(mut d)
+    for _ in 0..8 { settle(mut d,mut h) }
+    settle(mut b,mut h)
+    assert art(d) == art(b) && team_title(d) == "离线" && d.s.doc.paper == 3 && d.s.doc.layers[0].ink == 5
+    assert h.log.len() == 4 && d.s.team.out.is_empty()
+}
+
+test "a change that comes back before the server said it has it does not hold up the next one" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut a,.Paper(3))
+    for _ in 0..3 { beat(mut a) }
+    let c = take_call(mut a,"/v1/team/send")
+    let x = std.json.decode<SentTeam>(c.body)?.changes[0].clone()
+    x.seq = h.log.len()+1
+    h.log.push(move x)
+    assert tells(mut a,h) && a.s.team.out.is_empty()
+    act(mut a,.Device(.Http { id:c.id.clone(),status:200,body:std.bytes.of_str(DONE) }))
+    act(mut a,.Paper(4))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert b.s.doc.paper == 4 && a.s.team.out.is_empty() && art(a) == art(b)
+}
+
+test "two people who add at the same time get two layers, not one" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    let n = a.s.doc.layers.len()
+    act(mut a,.Add("button"))
+    act(mut a,.Edit("甲"))
+    act(mut b,.Add("text"))
+    act(mut b,.Edit("乙"))
+    act(mut b,.NewBoard(true))
+    act(mut a,.NewBoard(false))
+    for _ in 0..2 { settle(mut a,mut h); settle(mut b,mut h) }
+    assert art(a) == art(b) && a.s.others.len() == 2
+    let text = art(a)
+    assert text.contains("甲") && text.contains("乙") && app.valid_project(app.project_data(a.s))
+    for f in app.project_data(a.s).frames { if f.id == 1 { assert f.board.layers.len() == n+2 } }
+}
+
+test "undo takes back only one's own work, and only where it still holds" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    let was = team_title(a)
+    act(mut a,.Select(2))
+    act(mut a,.Edit("甲"))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    act(mut b,.Paper(4))
+    settle(mut b,mut h)
+    settle(mut a,mut h)
+    act(mut a,.Undo)
+    assert team_title(a) == was && a.s.doc.paper == 4 && app.can_redo(a.s)
+    act(mut a,.Redo)
+    assert team_title(a) == "甲" && a.s.doc.paper == 4
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    act(mut b,.Select(2))
+    act(mut b,.Edit("乙"))
+    settle(mut b,mut h)
+    settle(mut a,mut h)
+    act(mut a,.Undo)
+    assert team_title(a) == "乙"
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert art(a) == art(b)
+}
+
+fn opened_again(d:Desk) -> Desk {
+    let kept = std.json.decode<app.State>(std.json.encode<app.State>(d.s)) catch { _ => app.State.new() }
+    let n = Desk { s:move kept,calls:[],waits:[] }
+    let fx = fast.Fx.new<app.Msg>()
+    app.begin(mut n.s,fast.Start { restored:true },mut fx)
+    hear(mut n,move fx)
+    let _ = connect(mut n)
+    n
+}
+
+test "what was done before the app was closed can still be undone, and done again" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    let was = team_title(a)
+    act(mut a,.Select(2))
+    act(mut a,.Edit("甲"))
+    settle(mut a,mut h)
+    act(mut a,.Paper(5))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    act(mut b,.Select(0))
+    act(mut b,.Paint(6))
+    settle(mut b,mut h)
+    let c = opened_again(a)
+    settle(mut c,mut h)
+    assert app.can_undo(c.s) && c.s.doc.paper == 5
+    act(mut c,.Undo)
+    assert c.s.doc.paper != 5 && team_title(c) == "甲"
+    act(mut c,.Undo)
+    assert team_title(c) == was && c.s.doc.layers[0].ink == 6
+    let again = opened_again(c)
+    act(mut again,.Redo)
+    assert team_title(again) == "甲"
+    settle(mut again,mut h)
+    settle(mut b,mut h)
+    assert art(again) == art(b)
+}
+
+test "undo leaves a place alone that somebody else worked on since, even when it looks the same" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut a,.Paper(3))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    for c in [5u64,3] { act(mut b,.Paper(c)); settle(mut b,mut h) }
+    settle(mut a,mut h)
+    assert a.s.doc.paper == 3
+    act(mut a,.Undo)
+    assert a.s.doc.paper == 3
+}
+
+test "undo says that it is one, so that the server can keep what others did meanwhile" {
+    let h = hub()
+    let (a,_) = pair(mut h)
+    act(mut a,.Paper(3))
+    settle(mut a,mut h)
+    act(mut a,.Undo)
+    settle(mut a,mut h)
+    let n = h.log.len()
+    assert h.log[n-1].undo && !h.log[n-2].undo
+}
+
+test "what the server held back of an assistant's work is held back everywhere and shown" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    let _ = act(mut a,.Select(2))
+    act(mut a,.Edit("人写的"))
+    settle(mut a,mut h)
+    let at = h.log.len()
+    let ops = h.log[at-1].ops.clone()
+    ops[0].from = ops[0].from.clone()
+    ops[0].to = "机器写的"
+    h.log.push(app.Shared { id:"s9-1",seq:at+1,at:5,by:app.Who { kind:"ai",name:"Codex",r#for:"小周" },label:"改文字",ops:move ops,held:[0] })
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert team_title(a) == "人写的" && art(a) == art(b)
+    assert a.s.log[a.s.log.len()-1].held == 1 && app.who_text(a.s.log[a.s.log.len()-1].by).contains("Codex")
+}
+
+test "a person in the middle of a gesture is not interrupted" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut a,.Select(2))
+    act(mut a,.Edit("新的"))
+    settle(mut a,mut h)
+    act(mut b,.Generate)
+    settle(mut b,mut h)
+    assert team_title(b) != "新的"
+    act(mut b,.Cancel)
+    act(mut b,.Device(.No { name:"local-design",why:.Offline }))
+    for _ in 0..8 { settle(mut b,mut h) }
+    assert team_title(b) == "新的"
+}
+
+test "leaving keeps the canvas, and what others do no longer arrives" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut b,.Log(.Leave))
+    let before = art(b)
+    act(mut a,.Paper(6))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert art(b) == before && app.team_words(b.s).is_empty()
+}
+
+test "however the changes cross, everyone ends with the same bytes" (seed:u64) {
+    let r = std.rand.seeded(seed)
+    let h = hub()
+    let (a,b) = pair(mut h)
+    let c = joins(mut h,"小吴",3,app.State.new())
+    for _ in 0..40 {
+        match r.below(3) { 0 => fiddle(mut a,mut r), 1 => fiddle(mut b,mut r), _ => fiddle(mut c,mut r) }
+        match r.below(6) { 0 => settle(mut a,mut h), 1 => settle(mut b,mut h), 2 => settle(mut c,mut h), 3 => beat(mut a), 4 => beat(mut b), _ => beat(mut c) }
+    }
+    for _ in 0..3 { settle(mut a,mut h); settle(mut b,mut h); settle(mut c,mut h) }
+    assert a.s.team.out.is_empty() && b.s.team.out.is_empty() && c.s.team.out.is_empty()
+    assert art(a) == art(b)
+    assert art(b) == art(c)
+    let p = app.stub()
+    for x in h.log { let _ = app.merge_change(mut p,x); assert !x.by.name.is_empty() }
+    assert app.art_text(p) == art(a)
+}
+
+fn fiddle(mut d:Desk,mut r:std.rand.Rng) {
+    let n = d.s.doc.layers.len()
+    if n > 0 { act(mut d,.Select(r.below(n))) }
+    let m:app.Msg = match r.below(12) {
+        0 => .Add(pick(mut r,["rect","text","button"]))
+        1 => .Delete
+        2 => .Raise
+        3 => .Lower
+        4 => .Paint(r.below(8))
+        5 => .Paper(r.below(8))
+        6 => .Nudge(r.below(9).to_i32()-4,3)
+        7 => .Undo
+        8 => .Redo
+        9 => .NewBoard(r.below(2) == 0)
+        10 => .Duplicate
+        _ => .Edit(pick(mut r,["甲","乙","去支付"]))
+    }
+    act(mut d,move m)
+    if !d.s.others.is_empty() && r.below(6) == 0 { let id = d.s.others[r.below(d.s.others.len())].id; act(mut d,.Focus(id)) }
+    if !d.s.others.is_empty() && r.below(15) == 0 { act(mut d,.RemoveBoard) }
+}
+
+test "whoever joins at the same moment as somebody else gets the team's project, without asking again" {
+    let h = hub()
+    let a = desk()
+    let _ = connect(mut a)
+    enter(mut a,h,"小林",1)
+    let b = desk()
+    let _ = connect(mut b)
+    enter(mut b,h,"小周",2)
+    settle(mut a,mut h)
+    // The server took the other project first.
+    let _ = reply(mut b,"/v1/team/send","{\"error\":\"NOT_EMPTY\"}")
+    assert waiting(b,"/v1/team/join") == 1 && b.s.team_view.it.trouble.is_empty()
+    let c = reply(mut b,"/v1/team/join","{\"ok\":true,\"room\":\"t-1\",\"title\":\"订单 App\",\"name\":\"小周\",\"seat\":3,\"seq\":${h.log.len()}}")
+    assert c.body.contains("/j/abc")
+    settle(mut b,mut h)
+    assert art(a) == art(b) && h.log.len() == 1 && app.team_words(b.s).contains("已同步")
+    // Nothing was shared, so the log does not say so.
+    for e in b.s.log { assert !e.label.contains("分享给") }
+    // The secret is gone once it was used.
+    assert !std.json.encode<app.State>(b.s).contains("/j/abc")
+}
+
+test "an invitation in the box for wishes joins the team and never goes to an assistant" {
+    let d = desk()
+    let _ = connect(mut d)
+    act(mut d,.Say(" http://127.0.0.1:47900/j/abc "))
+    act(mut d,.SendChat)
+    assert waiting(d,"/v1/team/join") == 1 && d.s.link.it.queue.is_empty() && d.s.link.it.text.is_empty()
+    for c in d.calls { assert !c.url.contains("/chat") }
+    act(mut d,.Say("参考 https://example.com/j/abc 做一个首页"))
+    act(mut d,.SendChat)
+    assert waiting(d,"/v1/team/join") == 1
+}
+
+test "the start page leads to the place for an invitation" {
+    let d = desk()
+    act(mut d,.Log(.Invite))
+    assert d.s.shell.it.started && d.s.log_view.it.open && d.s.log_view.it.page == "team"
+}

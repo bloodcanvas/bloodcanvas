@@ -1,0 +1,304 @@
+namespace app.tests
+
+const PNG1:str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+fn picture_json(w:i32,h:i32) -> str {
+    let dots = "4278190335"
+    for i in 0..1088 { dots.push(if i%33 < 16 { ",4278190335" } else { ",1723203583" }) }
+    "{\"w\":$w,\"h\":$h,\"image\":\"$PNG1\",\"preview\":[$dots]}"
+}
+
+@derive(std.Json)
+struct SaidPicture { w:i32,h:i32,image:str }
+
+@derive(std.Json)
+struct Said { text:str,directions:u64,session:str = "",style:str = "",reference:Option<SaidPicture> = .None }
+
+// Codex sees pictures up to `most` bytes, the others none.
+fn seeing(mut s:app.State,most:u64) {
+    s.link.it.helpers[0].reference = most
+    app.read_powers(mut s,std.bytes.of_str("{\"api\":1,\"style\":true}"))
+}
+
+// An assistant that says it can do both.
+fn able_desk() -> Desk {
+    let d = blank_desk()
+    d.s.link.it.helpers = rich_desk().s.link.it.helpers.clone()
+    d.s.link.it.rich = true
+    seeing(mut d.s,8388608)
+    d
+}
+
+fn attach(mut d:Desk) {
+    act(mut d,.Ui(.Picture("file")))
+    act(mut d,.Device(.Asset { name:"bc-import/image",bytes:std.bytes.of_str(picture_json(120,240)) }))
+}
+
+fn box_of(place:str) -> ui.Id { app.compose_at(place).child("composer") }
+
+fn under_of(place:str) -> ui.Id { app.compose_at(place).child("under") }
+
+fn run_with(more:str) -> str { run_body("r-1",1,1,"working","方向名",two_screens("drawing","waiting")).replace("\"error\":\"\"","\"error\":\"\"$more") }
+
+test "nothing chosen sends exactly what was sent before" {
+    let d = able_desk()
+    act(mut d,.Say("做一个小店"))
+    act(mut d,.SendChat)
+    let body = reply(mut d,"/v1/chat",DONE).body
+    assert !body.contains("style") && !body.contains("reference")
+}
+
+test "a style goes with every request for new pages, and not with a change to what is selected" {
+    let d = able_desk()
+    act(mut d,.Ui(.Style("clay")))
+    act(mut d,.Say("做一个小店"))
+    act(mut d,.SendChat)
+    let body = reply(mut d,"/v1/chat",DONE).body
+    assert body.contains("\"style\":\"clay\"") && fast.load<Said>(std.bytes.of_str(body)) is .Some(_)
+    act(mut d,.Ui(.Style("")))
+    act(mut d,.Say("再加一屏"))
+    act(mut d,.SendChat)
+    assert !reply(mut d,"/v1/chat",DONE).body.contains("style")
+    act(mut d,.Ui(.Style("nobody")))
+    assert d.s.style.is_empty()
+    let w = app.Wish { text:"大一点",ways:1,about:app.About { frame:1 } }
+    d.s.style = "clay"
+    app.address(d.s,mut w)
+    assert w.style.is_empty()
+}
+
+test "the menu of styles is inside the window, and arrows, Enter and Esc work" {
+    for size in [(1440.0f32,900.0f32),(1040.0,720.0),(500.0,700.0)] {
+        let (w,h) = size
+        let place = if w < app.WIDE { "first" } else { "start" }
+        let p = pane_of(able_desk().s,w,h)
+        press_id(mut p,under_of(place).child("style"))
+        assert p.s.shell.it.menu == "styles-$place"
+        let card = app.styles_id(place).child("at").child("card")
+        let r = p.w.rect_of(card) ?? ui.Rect.new(-1.0,0.0,0.0,0.0)
+        assert r.x >= 8.0 && r.y >= 8.0 && r.x+r.w <= w-8.0 && r.y+r.h <= h-8.0
+        assert p.s.shell.it.row == 0
+        input_of(mut p,.Key { key:.Down })
+        input_of(mut p,.Key { key:.Right })
+        input_of(mut p,.Key { key:.Down })
+        assert p.s.shell.it.row == 4 && p.s.style.is_empty()
+        input_of(mut p,.Key { key:.Enter })
+        assert p.s.style == "amber" && p.s.shell.it.menu.is_empty()
+        press_id(mut p,under_of(place).child("style"))
+        assert p.s.shell.it.row == 4
+        input_of(mut p,.Key { key:.Escape })
+        assert p.s.shell.it.menu.is_empty() && p.s.style == "amber"
+    }
+}
+
+test "a picture is one thumb, goes once, and comes back when the words did not go out" {
+    let d = able_desk()
+    attach(mut d)
+    assert d.s.link.it.picture.w == 120 && d.s.doc.layers.is_empty()
+    act(mut d,.Say("照这个做"))
+    act(mut d,.SendChat)
+    assert d.s.link.it.picture.w == 0
+    let body = reply(mut d,"/v1/chat","{\"ok\":false,\"error\":\"忙\"}").body
+    assert body.contains("\"reference\":{\"w\":120,\"h\":240,\"image\":\"data:image/png") && !body.contains("preview")
+    assert fast.load<Said>(std.bytes.of_str(body)) is .Some(_)
+    assert d.s.link.it.picture.w == 120 && d.s.link.it.text == "照这个做"
+    act(mut d,.SendChat)
+    let _ = reply(mut d,"/v1/chat",DONE)
+    act(mut d,.Say("再加一屏"))
+    act(mut d,.SendChat)
+    assert !reply(mut d,"/v1/chat",DONE).body.contains("reference")
+    attach(mut d)
+    act(mut d,.Ui(.Picture("")))
+    assert d.s.link.it.picture.w == 0
+    // It is for the assistant only: nothing of it is in what is saved.
+    attach(mut d)
+    assert !std.json.encode<app.State>(d.s).contains("iVBORw0KGgo")
+}
+
+test "an assistant that can't look at pictures gets none, and the person is told" {
+    let d = able_desk()
+    seeing(mut d.s,0)
+    act(mut d,.Ui(.Menu("picture-start",0.0,0.0)))
+    assert d.s.shell.it.menu.is_empty() && d.s.note.it.contains("不能看图")
+    act(mut d,.Ui(.Picture("file")))
+    assert d.s.import_kind.it.is_empty() && d.s.note.it.contains("不能看图")
+    seeing(mut d.s,8388608)
+    attach(mut d)
+    // Another assistant tool took over in between.
+    seeing(mut d.s,0)
+    act(mut d,.Say("照这个做"))
+    act(mut d,.SendChat)
+    assert waiting(d,"/v1/chat") == 0 && d.s.link.it.text == "照这个做" && d.s.link.it.picture.w == 120
+    seeing(mut d.s,60)
+    act(mut d,.Ui(.Picture("")))
+    attach(mut d)
+    assert d.s.link.it.picture.w == 0 && d.s.note.it.contains("太大")
+}
+
+test "pasting takes a picture from the clipboard, or what the picture helper copied" {
+    let d = able_desk()
+    act(mut d,.Ui(.Picture("clip")))
+    act(mut d,.Device(.Asset { name:"bc-import/clip",bytes:std.bytes.of_str(picture_json(50,50)) }))
+    assert d.s.link.it.picture.w == 50
+    act(mut d,.Ui(.Picture("")))
+    act(mut d,.Ui(.Picture("clip")))
+    // Such a host only knows text.
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut d.s,.Device(.No { name:"bc-import/clip",why:.Missing }),mut fx)
+    assert fx.asks[0] is .Paste
+    act(mut d,.Device(.Pasted { text:picture_json(60,50) }))
+    assert d.s.link.it.picture.w == 60
+    act(mut d,.Ui(.Picture("clip")))
+    act(mut d,.Device(.Pasted { text:"hello" }))
+    assert d.s.link.it.picture.w == 60 && d.s.note.it == "剪贴板里没有图片"
+    act(mut d,.Ui(.Picture("file")))
+    act(mut d,.Device(.No { name:"bc-import/image",why:.Missing }))
+    assert d.s.link.it.picture.w == 60 && d.s.import_kind.it.is_empty()
+}
+
+test "the card of a run says only what the assistant tool said was used" {
+    let d = able_desk()
+    d.s.style = "clay"
+    deliver(mut d,1,item(1,"run",run_with("")))
+    assert app.run_used(d.s.link.it.runs[0]).is_empty()
+    deliver(mut d,2,item(2,"run",run_with(",\"style\":\"nobody\"")))
+    assert app.run_used(d.s.link.it.runs[0]).is_empty()
+    deliver(mut d,3,item(3,"run",run_with(",\"style\":\"clay\",\"reference\":true")))
+    assert app.run_used(d.s.link.it.runs[0]) == "风格 陶土 · 参考了图片"
+    let p = pane_of(d.s,1440.0,900.0)
+    let at = ui.key("studio").child("desk").child("side").child("chat")
+    assert p.w.rect_of(at) is .Some(_)
+}
+
+test "what stands in the box for words fits, whatever is chosen" {
+    for size in [(1440.0f32,900.0f32),(1040.0,720.0),(500.0,700.0),(375.0,700.0)] {
+        let (w,h) = size
+        let place = if w < app.WIDE { "first" } else { "start" }
+        for full in [false,true] {
+            let d = able_desk()
+            d.s.link.it.helpers = rich_desk().s.link.it.helpers.clone()
+            d.s.link.it.rich = true
+            act(mut d,.Ui(.Model("agy","neon")))
+            if full { d.s.style = "court"; attach(mut d) }
+            let p = pane_of(d.s,w,h)
+            let foot = p.w.rect_of(box_of(place).child("foot")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+            let send = p.w.rect_of(box_of(place).child("foot").child("send")) ?? ui.Rect.new(0.0,0.0,999.0,0.0)
+            let whole = p.w.rect_of(box_of(place)) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+            assert send.x+send.w <= foot.x+foot.w+0.5 && foot.y+foot.h <= whole.y+whole.h && send.w == app.FOOT
+            assert (p.w.rect_of(box_of(place).child("picture")) is .Some(_)) == full
+            // Below it a row of plain words. Where there is no room the style moves behind the plus.
+            let row = p.w.rect_of(under_of(place)) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+            assert row.y >= whole.y+whole.h && row.w == whole.w && p.w.rect_of(box_of(place).child("foot").child("plus")) is .Some(_)
+            let end = 0.0f32
+            for name in ["style","ways","model","level"] {
+                if w <= 432.0 && (name == "style" || name == "ways") { continue }
+                let r = p.w.rect_of(under_of(place).child(name)) ?? ui.Rect.new(-9.0,0.0,0.0,0.0)
+                assert r.x >= end && r.x+r.w <= row.x+row.w+0.5
+                end = r.x+r.w
+            }
+            assert (p.w.rect_of(under_of(place).child("style")) is .Some(_)) == (w > 432.0)
+        }
+    }
+}
+
+test "the bridge says what it can do, and an older one says nothing" {
+    let d = able_desk()
+    let _ = d
+    let e = desk()
+    let _ = reply(mut e,"/v1/state",HELLO.replace("\"busy\":false","\"busy\":false,\"style\":true,\"reference\":1000,${TWO.replace("\"name\":\"Codex\"","\"name\":\"Codex\",\"reference\":1000")}"))
+    assert e.s.link.it.styled && e.s.link.it.sees == 1000 && e.s.link.it.helpers[1].reference == 0
+    d.s.link.it.helpers.clear()
+    app.read_powers(mut d.s,std.bytes.of_str("{\"api\":1}"))
+    assert !d.s.link.it.styled && d.s.link.it.sees == 0
+}
+
+test "the line beside the picture names who gets it, and that one is asked" {
+    let d = able_desk()
+    attach(mut d)
+    assert app.picture_goes_to(d.s) == "这张图会发给 Codex，这次由它来画"
+    let body = said(mut d,"照这个做")
+    assert body.contains("\"with\":[{\"agent\":\"codex\"") && body.contains("\"reference\":{") && body.contains("\"directions\":0")
+    let d = able_desk()
+    act(mut d,.Ui(.Model("codex","c-max")))
+    attach(mut d)
+    assert app.picture_goes_to(d.s) == "这张图会发给 Codex"
+    assert said(mut d,"照这个做").contains("\"model\":\"c-max\"")
+}
+
+test "an assistant that can't see is never replaced silently" {
+    let d = able_desk()
+    act(mut d,.Ui(.Model("agy","neon")))
+    attach(mut d)
+    assert app.picture_goes_to(d.s) == "反重力不能看图"
+    act(mut d,.Say("照这个做"))
+    act(mut d,.SendChat)
+    assert waiting(d,"/v1/chat") == 0 && waiting(d,"/v1/sync") == 0 && d.s.link.it.text == "照这个做" && d.s.link.it.picture.w == 120
+    let p = pane_of(d.s,1440.0,900.0)
+    press_id(mut p,box_of("start").child("picture").child("use"))
+    assert app.picture_goes_to(p.s) == "这张图会发给 Codex，这次由它来画"
+    assert p.w.rect_of(box_of("start").child("picture").child("use")) is .None
+    // Only this request. The choice itself is untouched.
+    assert app.with_now(p.s)[0].agent == "agy" && app.with_sent(p.s)[0].agent == "codex"
+    act(mut d,.Ui(.Picture("use")))
+    act(mut d,.Ui(.Picture("")))
+    assert app.with_sent(d.s)[0].agent == "agy"
+    attach(mut d)
+    assert app.picture_goes_to(d.s) == "反重力不能看图"
+    act(mut d,.Ui(.Picture("use")))
+    attach(mut d)
+    assert app.picture_goes_to(d.s) == "反重力不能看图"
+    act(mut d,.Ui(.Picture("use")))
+    act(mut d,.SendChat)
+    let body = reply(mut d,"/v1/chat","{\"ok\":false,\"error\":\"忙\"}").body
+    assert body.contains("\"with\":[{\"agent\":\"codex\"") && !body.contains("agy")
+    // What was agreed to comes back with the words.
+    assert d.s.link.it.picture.w == 120 && app.with_sent(d.s)[0].agent == "codex"
+    act(mut d,.SendChat)
+    let sent = reply(mut d,"/v1/chat",DONE).body
+    assert sent.contains("\"with\":[{\"agent\":\"codex\"") && sent.contains("\"reference\":{")
+    act(mut d,.Say("再加一屏"))
+    act(mut d,.SendChat)
+    let next = reply(mut d,"/v1/chat",DONE).body
+    assert next.contains("\"agent\":\"agy\"") && !next.contains("reference")
+}
+
+test "when models are compared the line says which of them see the picture" {
+    let d = able_desk()
+    act(mut d,.Ui(.Versus(true)))
+    act(mut d,.Ui(.Model("agy","neon")))
+    act(mut d,.Ui(.Model("codex","c-max")))
+    attach(mut d)
+    assert app.picture_goes_to(d.s) == "只有 Codex 会看这张图"
+    act(mut d,.Say("照这个做"))
+    act(mut d,.SendChat)
+    let body = reply(mut d,"/v1/chat",DONE).body
+    assert body.contains("\"directions\":2") && body.contains("agy") && body.contains("codex")
+    let d = able_desk()
+    act(mut d,.Ui(.Versus(true)))
+    act(mut d,.Ui(.Model("agy","neon")))
+    act(mut d,.Ui(.Model("agy","pro")))
+    attach(mut d)
+    assert app.picture_goes_to(d.s) == "反重力不能看图"
+    act(mut d,.Ui(.Picture("use")))
+    act(mut d,.Say("照这个做"))
+    act(mut d,.SendChat)
+    let body = reply(mut d,"/v1/chat",DONE).body
+    assert !body.contains("agy") && body.contains("\"directions\":0")
+}
+
+test "the answer about the picture is there in every width" {
+    for size in [(1440.0f32,900.0f32),(500.0,700.0),(375.0,700.0)] {
+        let (w,h) = size
+        let place = if w < app.WIDE { "first" } else { "start" }
+        let d = able_desk()
+        act(mut d,.Ui(.Model("agy","neon")))
+        attach(mut d)
+        let p = pane_of(d.s,w,h)
+        let row = p.w.rect_of(box_of(place).child("picture")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        let use = p.w.rect_of(box_of(place).child("picture").child("use")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        let drop = p.w.rect_of(box_of(place).child("picture").child("drop")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+        assert use.w > 80.0 && use.x+use.w <= drop.x && drop.w == 28.0 && drop.x+drop.w <= row.x+row.w+0.5
+    }
+    // In the narrowest side panel the whole sentence fits in its two lines.
+    assert app.wrap_lines("这张图会发给 Codex，这次由它来画",11.0,300.0-32.0-24.0-app.PICTURE_BESIDE).len() <= 2
+}

@@ -1,0 +1,80 @@
+namespace app.tests
+
+// What the server says about who is there, apart from any change.
+fn who_is_here(mut d:Desk,turn:u64,here:str) {
+    let _ = reply(mut d,"/v1/team?","{\"ok\":true,\"room\":\"t-1\",\"title\":\"订单 App\",\"last\":${d.s.team.seq},\"turn\":$turn,\"here\":$here,\"online\":[],\"changes\":[]}")
+}
+
+fn seat_two(frame:u64,layers:str) -> str { "{\"seat\":2,\"name\":\"小周\",\"frame\":$frame,\"layers\":$layers,\"helpers\":[]}" }
+
+test "a teammate has a frame at what they chose, only a name at a page, and one mark at the top" {
+    let h = hub()
+    let (a,_) = pair(mut h)
+    let l = a.s.doc.layers[2].clone()
+    who_is_here(mut a,5,"[{\"seat\":1,\"name\":\"小林\",\"frame\":1,\"layers\":[],\"helpers\":[]},${seat_two(a.s.active,"[${l.id}]")}]")
+    let all = app.presences(a.s,app.ghost_rows(a.s))
+    assert all.len() == 1 && all[0].who.name == "小周" && !all[0].quiet && all[0].at.x == a.s.bx+l.x && all[0].at.y == a.s.by+l.y
+    let c = app.crew(a.s)
+    assert c.len() == 1 && c[0].who.id == "seat-2" && c[0].state == "here"
+    who_is_here(mut a,6,"[${seat_two(a.s.active,"[]")}]")
+    assert app.presences(a.s,app.ghost_rows(a.s))[0].quiet
+    // A page that has not arrived yet has no tag, and nobody else changes.
+    who_is_here(mut a,7,"[${seat_two(99,"[]")}]")
+    assert app.presences(a.s,app.ghost_rows(a.s)).is_empty() && app.crew(a.s).len() == 1
+    who_is_here(mut a,8,"[]")
+    assert app.crew(a.s).is_empty()
+}
+
+test "a teammate's assistants have their own tag, and a person with two windows is there once" {
+    let h = hub()
+    let (a,_) = pair(mut h)
+    let two = seat_two(a.s.active,"[]").replace("\"helpers\":[]","\"helpers\":[{\"agent\":\"codex\",\"name\":\"GPT\",\"frame\":${a.s.active},\"layers\":[${a.s.doc.layers[1].id}]}]")
+    who_is_here(mut a,5,"[$two,${seat_two(a.s.active,"[]").replace("\"seat\":2","\"seat\":3")}]")
+    let all = app.presences(a.s,app.ghost_rows(a.s))
+    assert all.len() == 3 && all[1].who.name == "小周的 GPT" && all[1].doing == "正在改"
+    assert app.crew(a.s).len() == 1
+}
+
+test "where this window is goes out at once when it moves, else every two seconds, and never into the file" {
+    let h = hub()
+    let (a,_) = pair(mut h)
+    while waiting(a,"/v1/team/here") > 0 { let _ = reply(mut a,"/v1/team/here","{\"ok\":true}") }
+    let before = waiting(a,"/v1/team/here")
+    act(mut a,.Select(1))
+    beat(mut a)
+    assert before == 0 && waiting(a,"/v1/team/here") == 1
+    let c = take_call(mut a,"/v1/team/here")
+    assert c.body.contains("\"layers\":[${a.s.doc.layers[1].id}]") && c.body.contains("\"seat\":1")
+    act(mut a,.Device(.Http { id:c.id.clone(),status:200,body:std.bytes.of_str("{\"ok\":true}") }))
+    beat(mut a)
+    assert waiting(a,"/v1/team/here") == 0
+    beat(mut a)
+    assert waiting(a,"/v1/team/here") == 1
+    who_is_here(mut a,5,"[${seat_two(1,"[]")}]")
+    assert !std.json.encode<app.State>(a.s).contains("seat-2") && !std.json.encode<app.State>(a.s).contains("小周")
+}
+
+test "without a connection nobody is shown, and leaving says goodbye" {
+    let h = hub()
+    let (a,_) = pair(mut h)
+    who_is_here(mut a,5,"[${seat_two(1,"[]")}]")
+    lose(mut a,"/v1/team?")
+    assert app.crew(a.s).is_empty()
+    act(mut a,.Log(.Leave))
+    let bye = false
+    while waiting(a,"/v1/team/here") > 0 { if take_call(mut a,"/v1/team/here").body.contains("\"gone\":true") { bye = true } }
+    assert bye
+}
+
+test "a press on a teammate goes to the page they are on" {
+    let h = hub()
+    let (a,_) = pair(mut h)
+    act(mut a,.NewBoard(false))
+    let first = a.s.others[0].id
+    who_is_here(mut a,5,"[${seat_two(first,"[]")}]")
+    act(mut a,.Ui(.Visit("seat-2",1100.0,900.0)))
+    assert a.s.active == first
+    who_is_here(mut a,6,"[${seat_two(77,"[]")}]")
+    act(mut a,.Ui(.Visit("seat-2",1100.0,900.0)))
+    assert a.s.active == first && a.s.note.it.contains("还没有同步")
+}

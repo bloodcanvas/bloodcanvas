@@ -1,0 +1,151 @@
+namespace app.tests
+
+// What a person made is never lost or changed without a word. Found by random steps.
+
+test "arrow keys after a pause are told to the team in words" {
+    let h = hub()
+    let (a,b) = pair(mut h)
+    act(mut a,.Select(2))
+    act(mut a,.Nudge(5,0))
+    settle(mut a,mut h)
+    act(mut a,.Nudge(5,0))
+    settle(mut a,mut h)
+    settle(mut b,mut h)
+    assert art(a) == art(b) && h.log[h.log.len()-1].label != "其他修改"
+}
+
+test "arrow keys on another page are an undo step of their own" {
+    // 999 selects nothing, so the arrows move the board itself.
+    for pick in [999u64,3] {
+        let s = app.State.new()
+        send(mut s,.NewBoard(true))
+        send(mut s,.Select(pick))
+        send(mut s,.Nudge(5,0))
+        send(mut s,.Focus(1))
+        send(mut s,.Select(pick))
+        let was = done(s)
+        send(mut s,.Nudge(5,0))
+        send(mut s,.Nudge(5,0))
+        assert done(s) != was
+        send(mut s,.Undo)
+        assert done(s) == was
+    }
+}
+
+fn chord_of(mut p:Pane,ch:u32,shift:bool) { input_of(mut p,.Key { key:.Char { ch },mods:ui.Mods { cmd:true,shift } }) }
+
+// Keys that change the design when the canvas has the keyboard.
+fn design_keys(mut p:Pane) {
+    for ch in [100u32,103,120,114] { chord_of(mut p,ch,false) }
+    for ch in [103u32,104,108] { chord_of(mut p,ch,true) }
+}
+
+fn key_rig() -> Rig {
+    let g = rig([boxed(100,100,80,40),app.shape("text",100,300,200,24,1),boxed(250,100,60,60)])
+    tell(mut g.p,.Select(0))
+    g
+}
+
+test "the words beside the selection keep their keys to themselves" {
+    let g = key_rig()
+    let was = art_of(g.p)
+    press_id(mut g.p,app.quick_id())
+    assert g.p.w.focused() == app.quick_id()
+    design_keys(mut g.p)
+    assert art_of(g.p) == was && g.p.w.focused() == app.quick_id()
+    input_of(mut g.p,.Commit { text:"大一点" })
+    design_keys(mut g.p)
+    assert art_of(g.p) == was && g.p.s.shell.it.quick == "大一点"
+    // Back on the canvas they are its keys again.
+    input_of(mut g.p,.Key { key:.Escape })
+    chord_of(mut g.p,100,false)
+    assert g.p.s.doc.layers.len() == 4
+}
+
+fn art_of(p:Pane) -> str { done(p.s) }
+
+test "the title, a value and the words on the canvas keep their keys to themselves" {
+    let g = key_rig()
+    tell(mut g.p,.Ui(.Props(true)))
+    let was = art_of(g.p)
+    let at = ui.key("studio").child("desk").child("side").child("title").child("name").child("input")
+    assert found_at(g.p,at).w > 0.0
+    press_id(mut g.p,at)
+    assert g.p.w.focused() == at
+    design_keys(mut g.p)
+    assert art_of(g.p) == was
+    tell(mut g.p,.Select(1))
+    let x = panes_id().child("place").child("right").child("body").child("words").child("content").child("input")
+    press_id(mut g.p,x)
+    assert g.p.w.focused() == x
+    design_keys(mut g.p)
+    assert art_of(g.p) == was
+    // A key of the canvas works again once something on the canvas is pressed.
+    press_layer(mut g.p,2)
+    chord_of(mut g.p,100,false)
+    assert g.p.s.doc.layers.len() == 4
+    tell(mut g.p,.Select(1))
+    canvas_key(mut g.p,.Enter,false)
+    assert app.typing_layer(g.p.s) == 1
+    let now = art_of(g.p)
+    design_keys(mut g.p)
+    assert art_of(g.p) == now
+}
+
+test "a field that goes away with the keyboard gives the canvas its keys back" {
+    let g = key_rig()
+    tell(mut g.p,.Ui(.Menu("ask",0.0,0.0)))
+    press_id(mut g.p,ui.key("studio").child("ask").child("box").child("query"))
+    design_keys(mut g.p)
+    assert g.p.s.doc.layers.len() == 3
+    tell(mut g.p,.Ui(.CloseMenu))
+    chord_of(mut g.p,100,false)
+    assert g.p.s.doc.layers.len() == 4
+}
+
+test "a name that is too long is shortened, and that is said" {
+    let s = app.State.new()
+    let long = "甲".repeat(100)
+    for i in 0..3 {
+        send(mut s,if i == 0 { app.Msg.Ui(.Type("title",long.clone())) } else if i == 1 { app.Msg.Ui(.Type("board-name",long.clone())) } else { app.Msg.Rename(long.clone()) })
+        if i < 2 { send(mut s,.Ui(.Enter("x"))) }
+        let name = if i == 0 { s.title.clone() } else { s.doc.name.clone() }
+        assert name.starts_with("甲甲甲") && name.ends_with("…") && s.note.it.contains("太长")
+        s.doc.name = ""
+        s.note.it = ""
+    }
+}
+
+test "words of a layer that are too long are shortened, and that is said" {
+    let s = app.State.new()
+    send(mut s,.Add("text"))
+    let long = "乙".repeat(100)
+    send(mut s,.Ui(.Type("content",long.clone())))
+    send(mut s,.Ui(.Enter("content")))
+    assert s.doc.layers[s.pick].text == "乙".repeat(85) && s.note.it.contains("没有写入")
+    s.note.it = ""
+    send(mut s,.Edit("丙".repeat(100)))
+    assert s.doc.layers[s.pick].text == "丙".repeat(85) && s.note.it.contains("没有写入")
+}
+
+test "a removed page does not stop the export, and its link is left out and named" {
+    let s = app.State.new()
+    send(mut s,.NewBoard(false))
+    let two = s.active
+    send(mut s,.Focus(1))
+    send(mut s,.Rename("首页"))
+    send(mut s,.Add("button"))
+    send(mut s,.Edit("去支付"))
+    send(mut s,.Link("navigate",two))
+    assert app.dead_links(s).is_empty() && app.html(s).contains("data-target=\"s$two\"")
+    send(mut s,.Focus(two))
+    send(mut s,.RemoveBoard)
+    let was = done(s)
+    let file = app.html(s)
+    assert file.contains("去支付") && !file.contains("data-target=\"s$two\"") && !file.contains("\"s$two\"")
+    assert app.dead_links(s).contains("首页「去支付」")
+    send(mut s,.Publish)
+    assert s.note.it.contains("首页「去支付」") && s.note.it.contains("HTML")
+    // The design keeps the link, so the page can come back to it.
+    assert done(s) == was
+}

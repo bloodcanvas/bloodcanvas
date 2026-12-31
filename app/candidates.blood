@@ -1,0 +1,201 @@
+namespace app
+
+pub struct Candidate {
+    pub plan:Vec<PlannedPage> = []
+    pub start:u64 = 0
+    pub id:str
+    pub web:bool
+    pub source:str
+    pub first:u64
+    pub brief:str
+    pub status:str = "等待模型"
+    pub pending:bool = true
+    pub intent:str = ""
+    pub pages:Vec<Board> = []
+}
+
+@derive(std.Json)
+struct Change { ink:u64,radius:i32 }
+
+pub struct Patch {
+    pub request:str
+    pub frame:u64
+    pub before:Layer
+    pub ready:bool = false
+    pub pending:bool = true
+    pub ink:u64 = 0
+    pub radius:i32 = 0
+}
+
+// Insert the proposal as a separate flow. Existing drafts and the author's work stay intact.
+fn add_flow(mut s:State,pages:Vec<Board>,first:u64,start:u64) {
+    if pages.len() > 8 { return }
+    let ids:Vec<u64> = []
+    for i in 0..pages.len() { ids.push(first+i) }
+    if add_group(mut s,pages,ids,start) {
+        s.tab.it = "prototype"
+        s.note.it = "已加入 ${pages.len()} 屏，可直接播放"
+    }
+}
+
+// `ids` are the pages' own ids. Links to them follow the pages to their new ids.
+fn add_group(mut s:State,pages:Vec<Board>,ids:Vec<u64>,start:u64) -> bool { add_linked(mut s,pages,ids,start,[],0) }
+
+/// `links` lead from the new pages to those that are there. One whose end is missing is left out.
+/// `beside` is a page of the design they are added to, which keeps its start, or 0 for a design of its own.
+fn add_linked(mut s:State,pages:Vec<Board>,ids:Vec<u64>,start:u64,links:Vec<PageLink>,beside:u64) -> bool {
+    if pages.is_empty() || pages.len() != ids.len() || start >= pages.len() { return false }
+    for d in pages { if !valid(d) { s.note.it = "方案尺寸无效"; return false } }
+    let old = checkpoint(s)
+    // The first pages take the place of a blank board nobody used.
+    let blank = untouched(s)
+    let (x,_) = ghost_corner(s)
+    let base = s.next_id
+    let sizes:Vec<(i32,i32)> = []
+    for d in pages { sizes.push((d.w,d.h)) }
+    let at = spots(sizes)
+    for i in 0..pages.len() {
+        let (dx,dy) = at[i]
+        let d = pages[i].clone()
+        identify(mut d)
+        for k in 0..d.layers.len() {
+            let t = d.layers[k].target
+            for j in 0..ids.len() { if ids[j] == t { d.layers[k].target = base+j; break } }
+        }
+        for l in links {
+            let k = if l.layer == 0 { 256 } else { layer_at(d,l.layer) }
+            // Pages added just now stand in `others` too, but nobody could have named them.
+            if l.frame != ids[i] || k == 256 || !d.layers[k].action.is_empty() || blank || l.to >= base || !has_frame(s,l.to) { continue }
+            d.layers[k].action = "navigate"
+            d.layers[k].target = l.to
+        }
+        let f = Frame { id:base+i,x:x+dx,y:s.by+dy,board:move d }
+        s.others.push(move f)
+    }
+    s.next_id += pages.len()
+    if blank || beside == 0 { s.start_id = base+start }
+    if blank { drop_board(mut s,base+start) } else { activate(mut s,base+start) }
+    center(mut s)
+    s.zoom = if s.doc.w > 800 { 42 } else { 70 }
+    record(mut s,move old)
+    s.panel.it = ""
+    s.compare.it = false
+    true
+}
+
+fn launch(mut s:State,index:u64,mut fx:fast.Fx<Msg>) {
+    let c = s.jobs.it[index]
+    let id = "plan-${s.serial.it}-${index}"
+    if c.plan.is_empty() { fx.http(model_call(c.brief,c.web,c.source,index,id)) }
+    else { fx.http(planned_call(c.brief,c.plan,c.start,c.web,c.source,index,id)) }
+    s.jobs.it[index].id = id.clone()
+    s.jobs.it[index].pending = true
+    s.jobs.it[index].status = "生成中…"
+}
+
+fn plans(mut s:State,web:bool,mut fx:fast.Fx<Msg>) {
+    if s.brief.trim().is_empty() || s.brief.len() > MOST_BRIEF { s.note.it = "请输入简短需求"; return }
+    s.serial.it += 1
+    s.jobs.it.clear()
+    for i in 0..2 {
+        s.jobs.it.push(Candidate { id:"",web,source:if i == 0 { "qwen2.5:1.5b" } else { "translategemma:4b" },first:s.next_id,brief:s.brief.clone() })
+        launch(mut s,i,mut fx)
+    }
+}
+
+fn refine(mut s:State,mut fx:fast.Fx<Msg>) {
+    if count(s) != 1 || s.pick >= s.doc.layers.len() || !layer_editable(s.doc,s.pick) { s.note.it = "请选择一个可编辑图层"; return }
+    if s.brief.trim().is_empty() || s.brief.len() > MOST_BRIEF { s.note.it = "请输入简短需求"; return }
+    let l = s.doc.layers[s.pick]
+    if l.kind == "image" || l.kind == "group" { s.note.it = "请选择图形、按钮或文字"; return }
+    s.serial.it += 1
+    let id = "refine-${s.serial.it}"
+    let prompt = "只修改选中对象的颜色与圆角，未指定的值保持原样。kind=${l.kind}, ink=${l.ink}, radius=${l.radius}。颜色依次为 0黑 1米白 2蓝 3荧光黄 4橙红 5粉 6深绿 7冰蓝 8白 9灰白 10浅灰 11灰 12深灰 13银灰 14淡蓝 15亮绿。需求：${s.brief}"
+    let schema = "{\"type\":\"object\",\"properties\":{\"ink\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":15},\"radius\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100}},\"required\":[\"ink\",\"radius\"]}"
+    let body = "{\"model\":\"qwen2.5:1.5b\",\"stream\":false,\"options\":{\"num_ctx\":2048,\"num_predict\":64},\"format\":$schema,\"prompt\":${std.json.encode<str>(prompt)}}"
+    s.changes.it.clear()
+    s.changes.it.push(Patch { request:id.clone(),frame:s.active,before:l.clone() })
+    let call = fast.Call.post(id,"http://127.0.0.1:11434/api/generate",body)
+    call.timeout_ms = 60000
+    fx.http(move call)
+}
+
+fn apply_patch(mut s:State) {
+    if s.changes.it.is_empty() || !s.changes.it[0].ready { return }
+    let p = s.changes.it[0].clone()
+    s.note.it = "选区已变更，请在原画板重新生成"
+    if s.active != p.frame { return }
+    for i in 0..s.doc.layers.len() {
+        let l = s.doc.layers[i].clone()
+        if l.id != p.before.id { continue }
+        if !layer_editable(s.doc,i) || std.json.encode<Layer>(l) != std.json.encode<Layer>(p.before) { return }
+        let old = s.doc.clone()
+        s.doc.layers[i].ink = p.ink
+        if l.kind == "button" || l.kind == "rect" { s.doc.layers[i].radius = p.radius }
+        remember(mut s,move old)
+        choose(mut s,i)
+        s.changes.it.clear()
+        s.note.it = "已应用到原选区"
+        return
+    }
+}
+
+fn response(mut s:State,id:str,bytes:[u8]) -> bool {
+    if !s.changes.it.is_empty() && s.changes.it[0].request == id && s.changes.it[0].pending {
+        s.changes.it[0].pending = false
+        if bytes.len() > 8192 { return true }
+        let envelope = fast.load<ResultBody>(bytes) ?? return true
+        let patch = std.json.decode<Change>(envelope.response) catch { _ => return true }
+        if good_ink(patch.ink) && patch.radius >= 0 && patch.radius <= 100 {
+            s.changes.it[0].ready = true
+            s.changes.it[0].ink = patch.ink
+            s.changes.it[0].radius = patch.radius
+        }
+        return true
+    }
+    for i in 0..s.jobs.it.len() {
+        let c = s.jobs.it[i]
+        if c.id != id || !c.pending { continue }
+        let pages = if c.plan.is_empty() { generated(bytes,c.web,c.first) } else { planned_generated(bytes,c.plan,c.start,c.web,c.first) }
+        let summary = if c.plan.is_empty() { plan_summary(bytes) } else { planned_summary(c.plan,c.start) }
+        s.jobs.it[i].pending = false
+        if !pages.is_empty() {
+            s.jobs.it[i].status = move summary
+            s.jobs.it[i].intent = plan_intent(bytes)
+            s.jobs.it[i].pages = move pages
+        } else { s.jobs.it[i].status = "离线、超时或格式不符" }
+        return true
+    }
+    id.starts_with("plan-") || id.starts_with("refine-")
+}
+
+fn model_answer(mut s:State,msg:Msg) -> bool {
+    match msg {
+        .Device(.Http { id,status,body }) if status == 200 => response(mut s,id,body)
+        .Device(.Http { id,.. }) | .Device(.No { name:id,.. }) => response(mut s,id,std.bytes.of_str(""))
+        _ => false
+    }
+}
+
+fn model_action(mut s:State,msg:Msg,mut fx:fast.Fx<Msg>) -> bool {
+    match msg {
+        .Sample(web) => {
+            let first = s.next_id
+            let d = screens(if web { "订单管理" } else { "夜跑报名" },web,0,first)
+            add_flow(mut s,d,first,0)
+        }
+        .Design(web) => plans(mut s,web,mut fx)
+        .Retry(i) => if i < s.jobs.it.len() { s.serial.it += 1; launch(mut s,i,mut fx) }
+        .StopModels => { s.jobs.it.clear(); s.compare.it = false }
+        .Compare(open) => s.compare.it = open
+        .Adopt(i) => if i < s.jobs.it.len() {
+            let c = s.jobs.it[i].clone()
+            add_flow(mut s,c.pages,c.first,c.start)
+        }
+        .Refine => refine(mut s,mut fx)
+        .ApplyPatch => apply_patch(mut s)
+        .DropPatch => s.changes.it.clear()
+        _ => return false
+    }
+    true
+}

@@ -1,0 +1,15 @@
+{"case": "20x100 project", "round": 0, "project_mb": 13.2, "peak_mb": 13.2, "edit_ms": [0.53, 0.59], "undo_ms": [0.78, 1.03]}
+{"case": "20x100 project", "round": 1, "project_mb": 13.2, "peak_mb": 13.2, "edit_ms": [0.53, 0.58], "undo_ms": [0.77, 1.05]}
+{"case": "20x100 project", "round": 2, "project_mb": 13.2, "peak_mb": 13.2, "edit_ms": [0.55, 0.61], "undo_ms": [0.78, 1.03]}
+{"case": "100x100 project", "round": 0, "project_mb": 13.2, "peak_mb": 37.0, "edit_ms": [4.14, 4.77], "undo_ms": [5.76, 8.72]}
+{"case": "100x100 project", "round": 1, "project_mb": 13.2, "peak_mb": 37.2, "edit_ms": [3.61, 4.04], "undo_ms": [5.2, 7.95]}
+{"case": "100x100 project", "round": 2, "project_mb": 13.2, "peak_mb": 37.0, "edit_ms": [4.04, 4.88], "undo_ms": [5.5, 8.23]}
+{"case": "300x250 project", "round": 0, "project_mb": 34.0, "peak_mb": 219.2, "edit_ms": [41.39, 43.02], "undo_ms": [62.34, 89.69]}
+{"case": "300x250 project", "round": 1, "project_mb": 34.0, "peak_mb": 219.2, "edit_ms": [42.56, 44.38], "undo_ms": [64.99, 93.79]}
+{"case": "300x250 project", "round": 2, "project_mb": 34.0, "peak_mb": 219.3, "edit_ms": [43.46, 45.65], "undo_ms": [67.57, 99.63]}
+{"case": "3x40 + 1 MB picture", "round": 0, "project_mb": 13.3, "peak_mb": 13.5, "edit_ms": [0.6, 0.92], "undo_ms": [0.83, 1.02]}
+{"case": "3x40 + 1 MB picture", "round": 1, "project_mb": 13.3, "peak_mb": 13.6, "edit_ms": [0.55, 0.61], "undo_ms": [0.66, 0.75]}
+{"case": "3x40 + 1 MB picture", "round": 2, "project_mb": 13.3, "peak_mb": 13.7, "edit_ms": [0.66, 0.83], "undo_ms": [0.74, 0.91]}
+{"case": "3x40 + 1 MB picture, project", "round": 0, "project_mb": 13.2, "peak_mb": 20.6, "edit_ms": [1.73, 2.42], "undo_ms": [2.04, 2.46]}
+{"case": "3x40 + 1 MB picture, project", "round": 1, "project_mb": 13.2, "peak_mb": 20.8, "edit_ms": [1.67, 2.03], "undo_ms": [1.88, 2.67]}
+{"case": "3x40 + 1 MB picture, project", "round": 2, "project_mb": 13.2, "peak_mb": 20.9, "edit_ms": [1.67, 2.0], "undo_ms": [1.9, 2.49]}

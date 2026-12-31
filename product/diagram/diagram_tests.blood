@@ -1,0 +1,343 @@
+namespace diagram
+
+/// Chinese characters are as wide as the font, others take a bit more than half.
+fn ruler(n: engine.Node, wrap: Option<f64>) -> engine.Size {
+    let widest = 0.0
+    let lines = 0.0
+    for line in n.text.split("\n") {
+        let w = 0.0
+        for i in 0..line.len() { let b = line.byte(i); w += if b >= 192 { n.font.size } else if b >= 128 { 0.0 } else { n.font.size * 0.56 } }
+        let rows = if wrap is .Some(m) { std.f64.max(std.f64.ceil((w - 0.01) / m), 1.0) } else { 1.0 }
+        lines += rows
+        widest = std.f64.max(widest, if wrap is .Some(m) { std.f64.min(w, m) } else { w })
+    }
+    engine.Size { w: widest, h: lines * std.f64.round(n.font.size * 1.4) }
+}
+
+struct Board { scene: engine.Scene, history: engine.History, root: engine.NodeId }
+
+fn board(text: str) -> Board fails { engine.Refusal } {
+    let b = Board { scene: engine.Scene.new(), history: engine.History.new(), root: engine.NodeId.canvas() }
+    let c = create(b.scene, text, Place { parent: engine.NodeId.canvas(), index: 0, x: 100.0, y: 50.0 }, ruler)
+    for p in c.problems { assert p.level is .Warning }
+    b.root = c.root ?? b.root
+    b.history.apply(mut b.scene, move c.txn, "")?
+    b
+}
+
+fn rewrite(mut b: Board, text: str) -> Vec<str> fails { engine.Refusal } {
+    let c = update(b.scene, b.root, text, ruler)
+    for p in c.problems { assert p.level is .Warning }
+    if c.txn.len() > 0 { b.history.apply(mut b.scene, move c.txn, "")? }
+    c.kept_out
+}
+
+fn act(mut b: Board, move op: engine.Op) fails { engine.Refusal } { let _ = b.history.apply(mut b.scene, [move op], "")? }
+
+/// The first node of a kind with this name.
+fn named(s: engine.Scene, name: str) -> engine.NodeId {
+    for e in s.entries() { if e.node.name == name { return e.node.id } }
+    engine.NodeId.canvas()
+}
+
+fn node(s: engine.Scene, id: engine.NodeId) -> engine.Node {
+    if s.node(id) is .Some(n) { return n.to_owned() }
+    assert false
+    engine.Node { id }
+}
+
+/// Checks what every drawn diagram must be: boxes in their box, none on another, lines from border to border.
+fn sound(s: engine.Scene, root: engine.NodeId) {
+    let l = engine.layout(s, ruler)
+    let all = s.entries()
+    for e in all {
+        let n = e.node
+        if n.kind is .Connector {
+            let line = l.line(s, n.id)
+            assert line.len() >= 2
+            let .Some(w) = n.wire.clone() else { continue }
+            for i in 1..line.len() { if w.route is .Orthogonal { assert std.f64.abs(line[i].x - line[i - 1].x) < 0.1 || std.f64.abs(line[i].y - line[i - 1].y) < 0.1 } }
+            let ends = [w.from, w.to]
+            for i in 0..2u64 {
+                let .Some(to) = ends[i].node() else { continue }
+                let .Some(at) = l.find(s, to) else { assert false; continue }
+                let p = line[if i == 0 { 0 } else { line.len() - 1 }]
+                let r = at.bounds
+                assert p.x >= r.x - 0.1 && p.x <= r.right() + 0.1 && p.y >= r.y - 0.1 && p.y <= r.bottom() + 0.1
+                let form = node(s, to)
+                if form.outline is .Box && form.radius == 4.0 {
+                    let off = std.f64.min(std.f64.min(p.x - r.x, r.right() - p.x), std.f64.min(p.y - r.y, r.bottom() - p.y))
+                    assert off < 2.0
+                }
+            }
+            continue
+        }
+        if !(n.kind is .Frame | .Group) || !(n.layout.flow is .Free) { continue }
+        let boxes: Vec<engine.Rect> = []
+        for c in s.children(n.id) { if l.find(s, c) is .Some(p) { if !(node(s, c).kind is .Connector) { boxes.push(p.bounds) } } }
+        let .Some(own) = l.find(s, n.id) else { continue }
+        for i in 0..boxes.len() {
+            assert boxes[i].x >= own.bounds.x - 0.1 && boxes[i].right() <= own.bounds.right() + 0.1
+            assert boxes[i].y >= own.bounds.y - 0.1 && boxes[i].bottom() <= own.bounds.bottom() + 0.1
+        }
+    }
+    let _ = root
+}
+
+fn apart_all(s: engine.Scene, holder: engine.NodeId) {
+    let l = engine.layout(s, ruler)
+    let boxes: Vec<engine.Rect> = []
+    for c in s.children(holder) { if l.find(s, c) is .Some(p) { if !(node(s, c).kind is .Connector) { boxes.push(p.rect) } } }
+    for i in 0..boxes.len() { for j in 0..i { assert !boxes[i].touches(boxes[j]) } }
+}
+
+/// No line runs over a node that isn't one of its ends.
+fn lines_clear(s: engine.Scene) {
+    let l = engine.layout(s, ruler)
+    let boxes: Vec<(engine.NodeId, engine.Rect)> = []
+    for e in s.entries() { if e.node.kind is .Frame && e.node.layout.flow is .Column { if l.find(s, e.node.id) is .Some(p) { boxes.push((e.node.id, p.bounds)) } } }
+    for e in s.entries() {
+        let .Some(w) = e.node.wire.clone() else { continue }
+        let line = l.line(s, e.node.id)
+        for i in 1..line.len() {
+            let (p, q) = (line[i - 1], line[i])
+            for (id, r) in boxes {
+                if w.from.node() == .Some(id) || w.to.node() == .Some(id) { continue }
+                assert std.f64.max(p.x, q.x) < r.x + 1.0 || std.f64.min(p.x, q.x) > r.right() - 1.0 || std.f64.max(p.y, q.y) < r.y + 1.0 || std.f64.min(p.y, q.y) > r.bottom() - 1.0
+            }
+        }
+    }
+}
+
+/// A random flowchart, sometimes with nested subgraphs.
+fn random_flow(mut r: std.rand.Rng, n: u64, links: u64) -> str {
+    let dirs = ["TD", "LR", "BT", "RL"]
+    let shapes = ["[节点 #]", "(圆角#)", "{判断#}", "((#))", "[(库#)]", "{{六#}}", "[/入#/]", "([胶囊#])", "[[模#]]"]
+    let arrows = ["-->", "---", "-.->", "==>", "-->|是|", "-- 一段比较长的说明 -->", "<-->", "--->"]
+    let out = "flowchart ${dirs[r.below(4)]}\n"
+    let open: u64 = 0
+    for i in 0..n {
+        if r.below(6) == 0 && open < 3 { out.push("subgraph G$i [分组 $i]\n"); open += 1 }
+        out.push("N$i${shapes[r.below(shapes.len())].replace("#", "$i")}\n")
+        if open > 0 && r.below(4) == 0 { out.push("end\n"); open -= 1 }
+    }
+    for i in 0..open { out.push("end\n") }
+    for i in 0..links { out.push("N${r.below(n)} ${arrows[r.below(arrows.len())]} N${r.below(n)}\n") }
+    out
+}
+
+test "random flowcharts keep nodes apart, lines on borders and results the same" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for i in 0..25u64 {
+        let n = 1 + r.below(24)
+        let text = random_flow(mut r, n, r.below(n * 2))
+        let b = board(text)?
+        sound(b.scene, b.root)
+        for e in b.scene.entries() { if e.node.kind is .Frame && e.node.layout.flow is .Free { apart_all(b.scene, e.node.id) } }
+        lines_clear(b.scene)
+        assert board(text)?.scene.encode() == b.scene.encode()
+    }
+}
+
+fn random_talk(mut r: std.rand.Rng) -> str {
+    let n = 1 + r.below(6)
+    let text = "sequenceDiagram\n"
+    if r.below(3) == 0 { text.push("title 标题\n") }
+    let open: u64 = 0
+    for k in 0..r.below(20) {
+        let (a, b) = (r.below(n), r.below(n))
+        match r.below(8) {
+            0 => { text.push("loop 每次重试\n"); open += 1 }
+            1 => { text.push("alt 成功\n P$a->>P$b: 好\nelse 失败\n"); open += 1 }
+            2 => if open > 0 { text.push("end\n"); open -= 1 }
+            3 => text.push("Note over P$a,P$b: 说明文字 $k\n")
+            4 => text.push("Note left of P$a: 旁注\n")
+            _ => text.push("P$a-->>P$b: 消息内容 $k\n")
+        }
+    }
+    for k in 0..open { text.push("end\n") }
+    text.push("P0->>P0: 结束\n")
+    text
+}
+
+fn random_entities(mut r: std.rand.Rng) -> str {
+    let n = 1 + r.below(6)
+    let text = "erDiagram\n"
+    for i in 0..n {
+        text.push("E$i {\n")
+        for k in 0..r.below(5) { text.push(" int c${r.below(9)} FK\n") }
+        text.push("}\n")
+    }
+    for i in 0..r.below(8) { text.push("E${r.below(n)} ||--o{ E${r.below(n)} : 关系$i\n") }
+    text
+}
+
+fn random_text(mut r: std.rand.Rng) -> str {
+    match r.below(4) { 0 => random_talk(mut r), 1 => random_entities(mut r), _ => { let n = 1 + r.below(12); random_flow(mut r, n, r.below(14)) } }
+}
+
+test "random sequences and entities are sound" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for i in 0..60u64 {
+        let text = if i % 2 == 0 { random_talk(mut r) } else { random_entities(mut r) }
+        let b = board(text)?
+        sound(b.scene, b.root)
+        if i % 2 == 1 { apart_all(b.scene, b.root); lines_clear(b.scene) }
+        assert board(text)?.scene.encode() == b.scene.encode()
+    }
+}
+
+test "a line of nodes runs in the direction asked for" {
+    let ways: Vec<(str, f64, f64)> = [("TD", 0.0, 1.0), ("BT", 0.0, -1.0), ("LR", 1.0, 0.0), ("RL", -1.0, 0.0)]
+    for (dir, x, y) in ways {
+        let b = board("flowchart $dir\nA --> B --> C")?
+        let (p, q) = (node(b.scene, named(b.scene, "A")), node(b.scene, named(b.scene, "B")))
+        assert (q.x + q.w / 2.0 - p.x - p.w / 2.0) * x > 0.0 || x == 0.0 && q.x == p.x
+        assert (q.y - p.y) * y > 0.0 || y == 0.0 && q.y == p.y
+    }
+}
+
+const SHOP: str = "flowchart TD\nA[下单] --> B{有货?}\nB -->|有| C[发货]\nB -->|没有| D[退款]\nsubgraph S [仓库]\nC --> E[出库]\nend"
+
+test "the same text changes nothing" {
+    for text in [SHOP, "sequenceDiagram\nautonumber\nA->>B: x\nloop y\nB->>A: z\nend\nNote over A: n", "erDiagram\nA ||--o{ B : c\nA {\n int id PK\n}"] {
+        let b = board(text)?
+        settled(b, text)?
+        assert source_of(b.scene, b.root) == .Some(text.clone())
+        let back = engine.Scene.decode(b.scene.encode())?
+        assert update(back, b.root, text, ruler).txn.is_empty()
+    }
+}
+
+test "changed text keeps IDs, places, looks and what people added" {
+    let b = board(SHOP)?
+    let start = b.scene.encode()
+    let (a, c, d) = (named(b.scene, "下单"), named(b.scene, "发货"), named(b.scene, "退款"))
+    act(mut b, .Set { id: a, prop: .Position { x: 700.0, y: 400.0 } })?
+    act(mut b, .Set { id: d, prop: .Fill(rgb(0xFF0000)) })?
+    let mine = b.scene.next_id()
+    act(mut b, .Insert { index: 0, nodes: [engine.Entry { parent: named(b.scene, "仓库"), node: engine.Node { id: mine, name: "便签", x: 5.0, y: 6.0, w: 10.0, h: 10.0 } }] })?
+    let before = b.scene.encode()
+    // One node is renamed, one added, one link reworded, and the subgraph is gone.
+    let out = rewrite(mut b, "flowchart TD\nA[下单] --> B{还有货吗?}\nB -->|有| C[发货]\nB -->|缺货| D[退款]\nC --> E[出库]\nE --> F[签收]")?
+    assert out.is_empty()
+    let s = b.scene
+    assert named(s, "下单") == a && named(s, "发货") == c && named(s, "退款") == d
+    assert node(s, a).x == 700.0 && node(s, a).y == 400.0
+    assert node(s, d).fill == rgb(0xFF0000)
+    assert s.contains(mine) && s.parent(mine) == .Some(b.root)
+    assert named(s, "仓库") == engine.NodeId.canvas()
+    assert named(s, "签收") != engine.NodeId.canvas()
+    assert s.parent(named(s, "出库")) == .Some(b.root)
+    assert named(s, "缺货") != engine.NodeId.canvas()
+    for e in s.entries() { if e.node.kind is .Connector { if e.node.wire.clone() is .Some(w) { for end in [w.from, w.to] { assert s.contains(end.node() ?? mine) } } } }
+    // The place stays after another change.
+    rewrite(mut b, "flowchart TD\nA[下单了] --> B")?
+    assert node(b.scene, a).x == 700.0 && node(b.scene, a).name == "下单了"
+    b.history.undo(mut b.scene)?
+    b.history.undo(mut b.scene)?
+    assert b.scene.encode() == before
+    for i in 0..3 { b.history.undo(mut b.scene)? }
+    assert b.scene.encode() == start
+}
+
+test "a reworded link keeps its ID" {
+    let b = board(SHOP)?
+    let id = named(b.scene, "没有")
+    rewrite(mut b, SHOP.replace("没有", "缺货"))?
+    assert named(b.scene, "缺货") == id
+}
+
+test "what was removed by hand stays away until its text changes" {
+    let b = board(SHOP)?
+    for op in engine.removal(b.scene, named(b.scene, "退款")) { act(mut b, op.clone())? }
+    let out = rewrite(mut b, "$SHOP\nA --> G[新]")?
+    assert out == ["退款", "没有"]
+    assert named(b.scene, "退款") == engine.NodeId.canvas() && named(b.scene, "新") != engine.NodeId.canvas()
+    assert rewrite(mut b, SHOP.replace("退款", "全额退款"))?.is_empty()
+    assert named(b.scene, "全额退款") != engine.NodeId.canvas()
+    sound(b.scene, b.root)
+}
+
+test "new nodes avoid the ones that were moved" {
+    let b = board("flowchart TD\nA --> B")?
+    let c = board("flowchart TD\nA --> B\nB --> C")?
+    let there = node(c.scene, named(c.scene, "C"))
+    act(mut b, .Set { id: named(b.scene, "A"), prop: .Position { x: there.x, y: there.y } })?
+    rewrite(mut b, "flowchart TD\nA --> B\nB --> C")?
+    apart_all(b.scene, b.root)
+    sound(b.scene, b.root)
+}
+
+test "an error or a foreign frame changes nothing" {
+    let b = board(SHOP)?
+    let c = update(b.scene, b.root, "flowchart TD\nA[", ruler)
+    assert c.txn.is_empty() && c.problems[0].line == 2
+    let d = update(b.scene, named(b.scene, "下单"), SHOP, ruler)
+    assert d.txn.is_empty() && d.problems.len() == 1
+}
+
+/// Every edit by hand and every new text must commit, and undoing all of it must lead back.
+test "random edits and texts commit and undo" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for i in 0..12u64 {
+        let b = board(random_text(mut r))?
+        let start = b.scene.encode()
+        for k in 0..14u64 {
+            let all = b.scene.entries()
+            let pick = all[r.below(all.len())].node.clone()
+            match r.below(5) {
+                0 => act(mut b, .Set { id: pick.id, prop: .Position { x: r.unit() * 600.0, y: r.unit() * 600.0 } })?
+                1 => if pick.id != b.root { act(mut b, .Remove { id: pick.id })? }
+                2 => if pick.id != b.root && !(pick.kind is .Connector) { act(mut b, .Move { id: pick.id, parent: b.root, index: 0 })? }
+                3 => act(mut b, .Set { id: pick.id, prop: .Size { w: 20.0 + r.unit() * 300.0, h: 20.0 + r.unit() * 200.0 } })?
+                _ => {
+                    let text = random_text(mut r)
+                    rewrite(mut b, text)?
+                    settled(b, text)?
+                    assert engine.Scene.decode(b.scene.encode())?.encode() == b.scene.encode()
+                }
+            }
+        }
+        while b.history.can_undo() { b.history.undo(mut b.scene)? }
+        assert b.scene.len() == 0
+        b.history.redo(mut b.scene)?
+        assert b.scene.encode() == start
+    }
+}
+
+/// Applying the text that is there already asks for nothing.
+fn settled(b: Board, text: str) fails { engine.Refusal } {
+    for op in update(b.scene, b.root, text, ruler).txn {
+        let what = if op is .Set { id, prop } { "${node(b.scene, id).name} is ${std.json.encode<engine.Node>(node(b.scene, id)).trim()} gets ${std.json.encode<engine.Prop>(prop)}" } else { std.json.encode<engine.Op>(op) }
+        dbg(what); assert false
+    }
+}
+
+test "no text and no font measure traps the drawing" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let drawn: u64 = 0
+    for i in 0..1500u64 {
+        let text = if i % 3 == 0 { random_text(mut r) } else { noise(mut r, i) }
+        let odd = [std.f64.INFINITY, 0.0, -5.0, 1000000000.0, 12.5][i % 5]
+        let s = engine.Scene.new()
+        let c = create(s, text, Place { parent: engine.NodeId.canvas(), index: 0, x: 0.0, y: 0.0 }, { n, w => engine.Size { w: odd, h: odd - odd } })
+        if c.root.is_none() { assert c.problems.any({ p => p.level is .Error }); continue }
+        engine.commit(mut s, move c.txn)?
+        drawn += 1
+    }
+    assert drawn >= 500
+}
+
+test "a pasted copy is told apart and its original left alone" {
+    let b = board("flowchart TD\nA")?
+    let nodes: Vec<engine.Entry> = []
+    for e in b.scene.entries() {
+        let n = e.node.clone()
+        n.id = engine.NodeId { value: n.id.value + 100 }
+        nodes.push(engine.Entry { parent: if e.parent == engine.NodeId.canvas() { e.parent } else { engine.NodeId { value: e.parent.value + 100 } }, node: move n })
+    }
+    act(mut b, .Insert { index: 1, nodes: move nodes })?
+    let c = update(b.scene, engine.NodeId { value: b.root.value + 100 }, "flowchart TD\nB", ruler)
+    assert c.txn.is_empty() && c.problems.len() == 1
+}

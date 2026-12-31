@@ -1,0 +1,239 @@
+namespace engine
+
+fn on(n: u64, side: Side) -> End { .Node { id: id(n), side, at: 0.5 } }
+
+fn link(n: u64, a: u64, b: u64) -> Node {
+    Node { id: id(n), kind: .Connector, stroke: red(), stroke_width: 2.0, wire: .Some(Wire { from: on(a, .Auto), to: on(b, .Auto) }) }
+}
+
+/// Frame 1 at 100,100 holds boxes 2 and 3, 40 by 20, 3 below and to the right of 2, and connector 4 between them.
+fn pair() -> Scene {
+    let s = Scene.new()
+    put(mut s, 0, frame(1, 100.0, 100.0, 400.0, 400.0))
+    put(mut s, 1, box(2, 0.0, 0.0, 40.0, 20.0))
+    put(mut s, 1, box(3, 100.0, 120.0, 40.0, 20.0))
+    put(mut s, 1, link(4, 2, 3))
+    s
+}
+
+fn at(x: f64, y: f64) -> Point { Point { x, y } }
+
+fn line(s: Scene, n: u64) -> Vec<Point> { laid(s).line(s, id(n)) }
+
+fn rewire(mut s: Scene, n: u64, wire: Wire) { set(mut s, n, .Wire(.Some(wire.clone()))) }
+
+test "a connector runs between the facing sides and follows its ends" {
+    let s = pair()
+    assert line(s, 4) == [at(120.0, 120.0), at(120.0, 170.0), at(220.0, 170.0), at(220.0, 220.0)]
+    set(mut s, 3, .Position { x: 0.0, y: 120.0 })
+    assert line(s, 4) == [at(120.0, 120.0), at(120.0, 220.0)]
+    set(mut s, 3, .Position { x: 100.0, y: 10.0 })
+    assert line(s, 4) == [at(140.0, 110.0), at(170.0, 110.0), at(170.0, 120.0), at(200.0, 120.0)]
+    // In another frame.
+    put(mut s, 0, frame(6, 1000.0, 0.0, 100.0, 100.0))
+    commit(mut s, [.Move { id: id(3), parent: id(6), index: 0 }])?
+    let l = line(s, 4)
+    assert l[l.len() - 1] == at(1100.0, 20.0)
+}
+
+test "undo brings a moved end and its line back" {
+    let s = pair()
+    let h = History.new()
+    let before = (s.encode(), line(s, 4))
+    h.apply(mut s, [.Set { id: id(3), prop: .Position { x: 9.0, y: 9.0 } }, .Set { id: id(4), prop: .Wire(.None) }], "")?
+    assert line(s, 4).is_empty()
+    h.undo(mut s)?
+    assert (s.encode(), line(s, 4)) == before
+}
+
+test "a connector without one of its ends is kept but not seen" {
+    let s = pair()
+    let done = commit(mut s, [.Remove { id: id(3) }])?
+    let l = laid(s)
+    assert s.contains(id(4))
+    assert l.find(s, id(4)).is_none()
+    assert hit_test(s, l, at(120.0, 150.0)) == .Some(id(1))
+    assert marquee(s, l, Rect { x: 0.0, y: 0.0, w: 300.0, h: 160.0 }) == [id(2)]
+    assert drawn(s, 1).items.is_empty()
+    commit(mut s, move done.inverse)?
+    assert line(s, 4).len() == 4
+    set(mut s, 2, .Hidden(true))
+    assert line(s, 4).is_empty()
+}
+
+test "a removal takes the connectors along" {
+    let s = pair()
+    put(mut s, 1, link(5, 4, 2))
+    assert wires_on(s, [id(3)]) == [id(4)]
+    assert wires_on(s, [id(1)]) == [id(4), id(5)]
+    assert wires_on(s, [id(99)]).is_empty()
+    let before = s.encode()
+    let done = commit(mut s, removal(s, id(3)))?
+    assert !s.contains(id(4)) && !s.contains(id(3)) && s.contains(id(2))
+    commit(mut s, move done.inverse)?
+    assert s.encode() == before
+    commit(mut s, removal(s, id(1)))?
+    assert s.len() == 0
+}
+
+test "sides, free points, bends and straight lines" {
+    let s = pair()
+    let base = Wire { from: on(2, .Right), to: on(3, .Left) }
+    rewire(mut s, 4, base)
+    assert line(s, 4) == [at(140.0, 110.0), at(170.0, 110.0), at(170.0, 230.0), at(200.0, 230.0)]
+    rewire(mut s, 4, Wire { route: .Straight, ..base.clone() })
+    assert line(s, 4) == [at(140.0, 110.0), at(200.0, 230.0)]
+    rewire(mut s, 4, Wire { bends: [at(60.0, 10.0), at(60.0, 90.0)], ..base.clone() })
+    assert line(s, 4) == [at(140.0, 110.0), at(160.0, 110.0), at(160.0, 230.0), at(200.0, 230.0)]
+    // Back to where it came from.
+    rewire(mut s, 4, Wire { from: on(2, .Right), to: on(2, .Bottom) })
+    let loop_ = line(s, 4)
+    assert loop_[0] == at(140.0, 110.0) && loop_[loop_.len() - 1] == at(120.0, 120.0)
+    rewire(mut s, 4, Wire { from: .Point { x: 0.0, y: 200.0 }, to: .Point { x: 50.0, y: 200.0 } })
+    assert line(s, 4) == [at(100.0, 300.0), at(150.0, 300.0)]
+    rewire(mut s, 4, Wire { from: on(2, .Top), to: on(3, .Top) })
+    assert line(s, 4) == [at(120.0, 100.0), at(120.0, 80.0), at(220.0, 80.0), at(220.0, 220.0)]
+}
+
+test "ends lie on the outline" {
+    let s = pair()
+    for o in [Outline.Diamond, .Hexagon, .Slant, .Cylinder, .Module] {
+        set(mut s, 2, .Outline(o))
+        set(mut s, 2, .Size { w: 100.0, h: 60.0 })
+        for side in [Side.Top, .Right, .Bottom, .Left] {
+            rewire(mut s, 4, Wire { from: on(2, side), to: on(3, .Auto) })
+            let p = line(s, 4)[0]
+            let middle = match side { .Top => at(150.0, 100.0), .Right => at(200.0, 130.0), .Bottom | .Auto => at(150.0, 160.0), .Left => at(100.0, 130.0) }
+            let near = std.f64.abs(p.x - middle.x) + std.f64.abs(p.y - middle.y)
+            assert near <= if o is .Slant { 12.6 } else { 0.0 }
+        }
+    }
+    set(mut s, 2, .Outline(.Diamond))
+    rewire(mut s, 4, Wire { from: .Node { id: id(2), side: .Right, at: 0.25 }, to: on(3, .Auto) })
+    assert line(s, 4)[0] == at(175.0, 115.0)
+    set(mut s, 2, .Outline(.Box))
+    set(mut s, 2, .Radius(30.0))
+    rewire(mut s, 4, Wire { from: .Node { id: id(2), side: .Top, at: 0.0 }, to: on(3, .Auto) })
+    assert line(s, 4)[0] == at(100.0, 130.0)
+}
+
+test "a connector takes no room in a row" {
+    let s = pair()
+    set(mut s, 1, .Layout(AutoLayout { flow: .Row, gap: 10.0, main: .End }))
+    set(mut s, 1, .Sizing { width: .Hug, height: .Fixed })
+    commit(mut s, [.Move { id: id(4), parent: id(1), index: 0 }])?
+    let l = laid(s)
+    assert (l.find(s, id(1)) ?? l.items[0]).rect.w == 90.0
+    assert l.line(s, id(4)) == [at(140.0, 110.0), at(150.0, 110.0)]
+    commit(mut s, [.Move { id: id(2), parent: NodeId.canvas(), index: 0 }, .Remove { id: id(3) }])?
+    assert laid(s).line(s, id(4)).is_empty()
+}
+
+test "a line is hit near it, on its label, and under what covers it" {
+    let s = pair()
+    let l = laid(s)
+    assert hit_test(s, l, at(180.0, 173.0)) == .Some(id(4))
+    assert hit_test(s, l, at(180.0, 176.0)) == .Some(id(1))
+    assert hit_near(s, l, at(180.0, 185.0), 20.0) == .Some(id(4))
+    assert marquee(s, l, Rect { x: 170.0, y: 160.0, w: 10.0, h: 20.0 }) == [id(4)]
+    assert marquee(s, l, Rect { x: 180.0, y: 120.0, w: 30.0, h: 30.0 }).is_empty()
+    set(mut s, 4, .Text("yes"))
+    let named = laid(s)
+    let .Some(tag) = named.label(s, id(4)) else { assert false; return }
+    assert tag.x + tag.w / 2.0 == 170.0 && tag.y + tag.h / 2.0 == 170.0
+    assert hit_test(s, named, at(tag.x + 1.0, tag.y + 1.0)) == .Some(id(4))
+    set(mut s, 4, .Locked(true))
+    assert hit_test(s, laid(s), at(180.0, 170.0)) == .Some(id(1))
+}
+
+test "the display list has the line, the mark and the label" {
+    let s = pair()
+    set(mut s, 4, .Text("yes"))
+    set(mut s, 4, .Fill(red()))
+    let l = drawn(s, 1)
+    assert [i.id.value for i in l.items] == [4, 4, 4]
+    let .Path { data: strokes } = l.items[0].shape else { assert false; return }
+    // The label parts the line.
+    assert strokes.split("M").len() == 3
+    assert l.items[0].fill.a == 0 && l.items[0].stroke == red()
+    let .Path { data: mark } = l.items[1].shape else { assert false; return }
+    assert mark.ends_with("Z") && l.items[1].fill == red()
+    assert l.items[2].shape is .Text { .. }
+    for head in [Head.Nothing, .Arrow, .Cross, .Circle, .One, .ZeroOne, .Many, .ZeroMany] {
+        rewire(mut s, 4, Wire { from: on(2, .Auto), to: on(3, .Auto), tail: head, head, dashed: true })
+        assert drawn(s, 1).items.len() == 2
+    }
+    set(mut s, 2, .Fill(red()))
+    set(mut s, 2, .Outline(.Cylinder))
+    assert drawn(s, 1).items[0].shape is .Path { .. }
+}
+
+test "bad connectors are refused" {
+    let s = pair()
+    let good = Wire { from: on(2, .Auto), to: on(3, .Auto) }
+    let bad: Vec<Wire> = [
+        Wire { from: on(4, .Auto), ..good.clone() }, Wire { to: on(0, .Auto), ..good.clone() },
+        Wire { from: .Node { id: id(2), side: .Top, at: 1.5 }, ..good.clone() }, Wire { to: .Point { x: std.f64.NAN, y: 0.0 }, ..good.clone() },
+        Wire { label_at: -0.1, ..good.clone() }, Wire { bends: [at(0.0, std.f64.INFINITY)], ..good.clone() },
+        Wire { bends: Vec.filled(257, at(0.0, 0.0)), ..good.clone() },
+    ]
+    for w in bad { assert refused(mut s, [.Set { id: id(4), prop: .Wire(.Some(w.clone())) }]).is_some() }
+}
+
+test "scenes saved before connectors still open" {
+    let old = r#"[{"parent":{"value":0},"node":{"id":{"value":1},"kind":"Frame","name":"","x":1.0,"y":2.0,"w":3.0,"h":4.0,"link":"Nothing"}}]"#
+    let s = Scene.decode(old)?
+    let .Some(n) = s.node(id(1)) else { assert false; return }
+    assert n.wire.is_none() && n.outline is .Box
+    let p = pair()
+    rewire(mut p, 4, Wire { from: on(2, .Left), to: .Point { x: 1.0, y: 2.0 }, bends: [at(3.0, 4.0)], tail: .Many })
+    assert Scene.decode(p.encode())?.encode() == p.encode()
+    assert !old.contains("wire") && !sample().encode().contains("wire")
+}
+
+test "no connector traps, and its ends stay on its nodes" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let sides: Vec<Side> = [.Auto, .Top, .Right, .Bottom, .Left]
+    let heads: Vec<Head> = [.Nothing, .Arrow, .Triangle, .Cross, .Circle, .One, .ZeroOne, .Many, .ZeroMany]
+    let outlines: Vec<Outline> = [.Box, .Diamond, .Hexagon, .Slant, .Cylinder, .Module]
+    for i in 0..300 {
+        let s = pair()
+        for n in [2u64, 3] {
+            set(mut s, n, .Position { x: near_grid(mut r), y: near_grid(mut r) })
+            set(mut s, n, .Size { w: r.below(5).to_f64() * 20.0, h: r.below(5).to_f64() * 20.0 })
+            set(mut s, n, .Outline(outlines[r.below(6)]))
+            set(mut s, n, .Radius(r.below(3).to_f64() * 10.0))
+            if r.below(4) == 0 { set(mut s, n, .Rotation(r.unit() * 360.0)) }
+        }
+        if r.below(3) == 0 { set(mut s, 1, .Rotation(r.unit() * 360.0)) }
+        if r.below(2) == 0 { set(mut s, 4, .Text("yes")) }
+        set(mut s, 4, .Fill(red()))
+        let ends: Vec<End> = []
+        for k in 0..2 {
+            ends.push(if r.below(4) == 0 { .Point { x: near_grid(mut r), y: near_grid(mut r) } }
+                else { .Node { id: id(2 + r.below(2)), side: sides[r.below(5)], at: r.below(5).to_f64() / 4.0 } })
+        }
+        let bends: Vec<Point> = [at(near_grid(mut r), near_grid(mut r)) for k in 0..r.below(3)]
+        rewire(mut s, 4, Wire {
+            from: ends[0], to: ends[1], route: if r.below(3) == 0 { .Straight } else { .Orthogonal }, tail: heads[r.below(9)], head: heads[r.below(9)]
+            dashed: r.below(2) == 0, bends, label_at: r.unit(), label: if r.below(2) == 0 { .On } else { .Above }
+        })
+        let l = laid(s)
+        let points = l.line(s, id(4))
+        assert points.len() > 1
+        for k in 0..2u64 {
+            if ends[k].node() is .Some(to) {
+                let .Some(p) = l.find(s, to) else { assert false; return }
+                let b = p.bounds
+                let q = points[if k == 0 { 0 } else { points.len() - 1 }]
+                assert Rect { x: b.x - 0.001, y: b.y - 0.001, w: b.w + 0.002, h: b.h + 0.002 }.contains(q)
+            }
+        }
+        assert drawn(s, 1).items.len() > 0
+        hit_test(s, l, points[0])
+        assert marquee(s, l, Rect { x: -5000.0, y: -5000.0, w: 10000.0, h: 10000.0 }).len() == 1
+    }
+}
+
+/// Often lines up with another one.
+fn near_grid(mut r: std.rand.Rng) -> f64 { if r.below(2) == 0 { r.below(8).to_f64() * 20.0 - 60.0 } else { r.unit() * 300.0 - 100.0 } }

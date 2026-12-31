@@ -1,0 +1,40 @@
+namespace engine.tests
+
+fn at(x: f64, y: f64) -> engine.Point { engine.Point { x, y } }
+
+test "a soft chart line goes through its values and never past them" {
+    let p: Vec<engine.Point> = [at(0.0, 80.0), at(10.0, 20.0), at(20.0, 20.0), at(50.0, 95.0), at(50.0, 40.0), at(90.0, 0.0)]
+    let c = engine.curve(p)
+    assert c.len() == 16
+    for i in 0..p.len() { assert c[3 * i] == p[i] }
+    for i in 1..p.len() {
+        let low = std.f64.min(p[i - 1].y, p[i].y) - 0.001
+        let high = std.f64.max(p[i - 1].y, p[i].y) + 0.001
+        for k in 0..21 {
+            let q = engine.curve_point(c, 3 * i - 3, k.to_f64() / 20.0)
+            assert q.y >= low && q.y <= high && q.x >= p[i - 1].x - 0.001 && q.x <= p[i].x + 0.001
+        }
+    }
+}
+
+test "a soft route turns without corners or loops" {
+    let p: Vec<engine.Point> = [at(0.0, 0.0), at(100.0, 0.0), at(101.0, 40.0), at(20.0, 60.0)]
+    let c = engine.curve(p)
+    // Both handles of a point lie on one line with it.
+    for i in [3u64, 6] {
+        let (x, y, u, v) = (c[i].x - c[i - 1].x, c[i].y - c[i - 1].y, c[i + 1].x - c[i].x, c[i + 1].y - c[i].y)
+        assert (x * v - y * u).abs() < 0.001 && x * u + y * v > 0.0
+    }
+    let fine = engine.curve_steps(c, 0.1)
+    assert fine.len() > 12 && fine.len() < 60 && fine[0] == p[0] && fine[fine.len() - 1] == p[3]
+}
+
+test "very short lines are lines too" {
+    let none: Vec<engine.Point> = []
+    assert engine.curve(none).is_empty() && engine.curve_steps(none, 0.1).is_empty()
+    assert engine.curve([at(1.0, 2.0)]).len() == 1
+    let c = engine.curve([at(0.0, 0.0), at(30.0, 60.0)])
+    assert engine.curve_steps(c, 0.1).len() == 2
+    // Two points in one place.
+    for q in engine.curve([at(5.0, 5.0), at(5.0, 5.0), at(3.0, 9.0), at(3.0, 9.0)]) { assert q.x == q.x && q.y == q.y }
+}

@@ -1,0 +1,7 @@
+/// The project file: its format, and how projects from the first editor become one.
+Package {
+    name: "project"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "engine", caps: [] }]
+}

@@ -1,0 +1,757 @@
+namespace diagram
+
+pub struct Parsed {
+    /// `.None` when there is an error.
+    pub diagram: Option<Diagram>
+    pub problems: Vec<Problem>
+}
+
+priv struct Bad { text: str }
+
+/// Reads a diagram. Anything it can't draw is told with its line, never dropped in silence.
+pub fn parse(text: str) -> Parsed {
+    let r = Reader { problems: [], line: 0 }
+    if text.len() > MAX_TEXT { r.error("文字超过 ${MAX_TEXT / 1024} KiB"); return Parsed { diagram: .None, problems: move r.problems } }
+    let found = r.read(text)
+    let ok = r.fine()
+    if r.problems.len() > MAX_PROBLEMS {
+        r.problems.sort_by { a, b => if a.level == b.level { .Equal } else if a.level is .Error { .Less } else { .Greater } }
+        let more = r.problems.len() - MAX_PROBLEMS
+        r.problems.truncate(MAX_PROBLEMS)
+        r.problems.push(Problem { line: 0, level: if ok { .Warning } else { .Error }, text: "还有 $more 个问题没有列出" })
+    }
+    Parsed { diagram: if ok { move found } else { .None }, problems: move r.problems }
+}
+
+priv struct Reader { problems: Vec<Problem>, line: u64 }
+
+priv fn Reader.error(mut r: Reader, text: str) { r.problems.push(Problem { line: r.line, level: .Error, text: text.clone() }) }
+
+/// Whether there is no error yet.
+priv fn Reader.fine(r: Reader) -> bool { r.problems.all { p => p.level is .Warning } }
+
+priv fn Reader.warn(mut r: Reader, text: str) { r.problems.push(Problem { line: r.line, level: .Warning, text: text.clone() }) }
+
+priv fn Reader.read(mut r: Reader, text: str) -> Option<Diagram> {
+    let lines = text.replace("\r\n", "\n").split("\n")
+    let at: u64 = 0
+    let title = ""
+    // Front matter.
+    while at < lines.len() && lines[at].trim_view().is_empty() { at += 1 }
+    if at < lines.len() && lines[at].trim_view() == "---" {
+        at += 1
+        while at < lines.len() && lines[at].trim_view() != "---" {
+            r.line = at + 1
+            let t = lines[at].trim()
+            if t.starts_with("title:") { title = t[6..t.len()].trim() } else if !t.is_empty() { r.warn("不支持的配置，已忽略：${brief(t)}") }
+            at += 1
+        }
+        if at >= lines.len() { r.error("开头的 --- 没有结束"); return .None }
+        at += 1
+    }
+    while at < lines.len() && skip_line(mut r, lines, at) { at += 1 }
+    if at >= lines.len() { r.line = 0; r.error("没有内容。第一行写 flowchart TD、sequenceDiagram 或 erDiagram"); return .None }
+    r.line = at + 1
+    let head = lines[at].trim()
+    if head.ends_with(";") { head = head[0..head.len() - 1].trim() }
+    let word = first_word(head)
+    let rest = head[word.len()..head.len()].trim()
+    let body = Body { lines: move lines, at: at + 1 }
+    match word {
+        "flowchart" | "graph" => {
+            if !title.is_empty() { r.warn("流程图不显示标题，已忽略") }
+            let more = ""
+            if rest.contains(";") {
+                let cut = rest.find(";") ?? 0
+                more = rest[cut + 1..rest.len()].clone()
+                rest = rest[0..cut].trim()
+            }
+            let g = Graph { dir: read_dir(mut r, rest) }
+            .Some(.Graph(read_flow(mut r, move g, body, more)))
+        }
+        "sequenceDiagram" => {
+            if !rest.is_empty() { r.error("sequenceDiagram 后面不能有内容") }
+            .Some(.Talk(read_talk(mut r, body, title)))
+        }
+        "erDiagram" => {
+            if !title.is_empty() { r.warn("ER 图不显示标题，已忽略") }
+            if !rest.is_empty() { r.error("erDiagram 后面不能有内容") }
+            .Some(.Graph(read_entities(mut r, body)))
+        }
+        _ => {
+            r.error("不支持的图：${brief(word)}。可用 flowchart、sequenceDiagram、erDiagram")
+            .None
+        }
+    }
+}
+
+priv struct Body { lines: Vec<str>, at: u64 }
+
+/// Whether a line has nothing to draw. A directive is told as ignored.
+priv fn skip_line(mut r: Reader, lines: Vec<str>, at: u64) -> bool {
+    let t = lines[at].trim_view()
+    if t.starts_with("%%{") { r.line = at + 1; r.warn("不支持 %%{…}%% 配置，已忽略") }
+    t.is_empty() || t.starts_with("%%")
+}
+
+priv fn read_dir(mut r: Reader, t: str) -> Dir {
+    match t {
+        "" | "TD" | "TB" => .Down
+        "LR" => .Right
+        "BT" => .Up
+        "RL" => .Left
+        _ => { r.error("未知方向 ${brief(t)}，可用 TD、TB、BT、LR、RL"); .Down }
+    }
+}
+
+/// The start of a text, to show in a message.
+priv fn brief(t: str) -> str {
+    if t.len() <= 40 { return t.clone() }
+    "${t[0..t.floor_char_boundary(40)]}…"
+}
+
+priv fn space(b: u8) -> bool { b == 32 || b == 9 }
+
+priv fn first_word(t: str) -> str {
+    let end: u64 = 0
+    while end < t.len() && !space(t.byte(end)) { end += 1 }
+    t[0..end].clone()
+}
+
+/// A letter, digit or underscore, or any part of a character beyond ASCII.
+priv fn letter(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }
+
+/// A place in one line.
+priv struct Scan { text: str, at: u64 = 0 }
+
+priv fn Scan.done(s: Scan) -> bool { s.at >= s.text.len() }
+
+/// The byte `n` places on, or 0 past the end.
+priv fn Scan.peek(s: Scan, n: u64) -> u8 { if s.at + n < s.text.len() { s.text.byte(s.at + n) } else { 0 } }
+
+priv fn Scan.skip(mut s: Scan) { while !s.done() && space(s.peek(0)) { s.at += 1 } }
+
+/// Steps over `t` if it is next.
+priv fn Scan.eat(mut s: Scan, t: str) -> bool {
+    if s.text.len() - s.at < t.len() || !s.sees(t) { return false }
+    s.at += t.len()
+    true
+}
+
+priv fn Scan.sees(s: Scan, t: str) -> bool {
+    if s.text.len() - s.at < t.len() { return false }
+    for i in 0..t.len() { if s.text.byte(s.at + i) != t.byte(i) { return false } }
+    true
+}
+
+/// Counts and steps over a run of one byte.
+priv fn Scan.run(mut s: Scan, b: u8) -> u64 {
+    let from = s.at
+    while s.peek(0) == b { s.at += 1 }
+    s.at - from
+}
+
+priv fn Scan.rest(s: Scan) -> str { s.text[s.at..s.text.len()].clone() }
+
+/// The text up to `end`, which it steps over.
+priv fn Scan.until(mut s: Scan, end: str) -> Option<str> {
+    let k = s.at
+    while k + end.len() <= s.text.len() {
+        let same = true
+        for i in 0..end.len() { if s.text.byte(k + i) != end.byte(i) { same = false; break } }
+        if same {
+            let out = s.text[s.at..k].clone()
+            s.at = k + end.len()
+            return .Some(out)
+        }
+        k += 1
+    }
+    .None
+}
+
+/// A label as shown: without quotes, with line breaks and character codes turned into what they mean.
+priv fn clean(raw: str) -> str fails { Bad } {
+    let t = raw.trim()
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { t = t[1..t.len() - 1].clone() }
+    if t.len() >= 2 && t.starts_with("`") && t.ends_with("`") { t = t[1..t.len() - 1].clone() }
+    for tag in ["<br/>", "<br />", "<br>", "<BR/>", "<BR>", "\\n"] { if t.contains(tag) { t = t.replace(tag, "\n") } }
+    if t.contains("#") && t.contains(";") { t = decode_codes(t) }
+    let out = std.bytes.Bytes.new()
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        out.push_byte(if b < 32 && b != 10 || b == 127 { 32 } else { b })
+    }
+    let text = (out.to_str() ?? "").trim()
+    if text.len() > MAX_LABEL { fail Bad { text: "一段文字超过 $MAX_LABEL 字节" } }
+    text
+}
+
+/// `#quot;` and `#9829;`.
+priv fn decode_codes(t: str) -> str {
+    let out = ""
+    let s = Scan { text: t.clone() }
+    while !s.done() {
+        let from = s.at
+        while !s.done() && s.peek(0) != 35 { s.at += 1 }
+        out.push(s.text[from..s.at])
+        if s.done() { break }
+        let at = s.at
+        s.at += 1
+        let name = s.until(";") ?? ""
+        let known = match name { "quot" => "\"", "amp" => "&", "lt" => "<", "gt" => ">", "nbsp" => " ", _ => "" }
+        if known.is_empty() && name.len() > 0 && name.len() < 8 {
+            let code: Option<u64> = try std.num.parse_u64(name)
+            if code is .Some(n) {
+                if n >= 32 && n < 1114112 && (n < 55296 || n > 57343) { known = character(n.to_u32()) }
+            }
+        }
+        if known.is_empty() { out.push("#"); s.at = at + 1 } else { out.push(known) }
+    }
+    out
+}
+
+priv fn character(c: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    if c < 128 { b.push_byte(c.to_u8()) }
+    else if c < 2048 { b.push_byte((192 + c / 64).to_u8()); b.push_byte((128 + c % 64).to_u8()) }
+    else if c < 65536 { b.push_byte((224 + c / 4096).to_u8()); b.push_byte((128 + c / 64 % 64).to_u8()); b.push_byte((128 + c % 64).to_u8()) }
+    else { b.push_byte((240 + c / 262144).to_u8()); b.push_byte((128 + c / 4096 % 64).to_u8()); b.push_byte((128 + c / 64 % 64).to_u8()); b.push_byte((128 + c % 64).to_u8()) }
+    b.to_str() ?? ""
+}
+
+/// A flowchart as it is read.
+priv struct Flow {
+    g: Graph
+    dots: Map<str, u64> = Map.new()
+    groups: Map<str, u64> = Map.new()
+    /// The subgraphs that are open, outermost first, and the lines they start on.
+    open: Vec<u64> = []
+    starts: Vec<u64> = []
+}
+
+priv fn read_flow(mut r: Reader, move g: Graph, body: Body, first: str) -> Graph {
+    let f = Flow { g: move g }
+    if !first.is_empty() { read_flow_line(mut r, mut f, first) }
+    for i in body.at..body.lines.len() {
+        if skip_line(mut r, body.lines, i) { continue }
+        r.line = i + 1
+        read_flow_line(mut r, mut f, body.lines[i])
+    }
+    if f.starts.len() > 0 { r.line = f.starts[f.starts.len() - 1]; r.error("subgraph 没有对应的 end") }
+    finish_flow(mut r, move f)
+}
+
+priv fn read_flow_line(mut r: Reader, mut f: Flow, line: str) {
+    let t = line.trim()
+    let word = first_word(t)
+    if word.ends_with(";") { word = word[0..word.len() - 1].clone() }
+    let rest = if word.len() < t.len() { t[word.len()..t.len()].trim() } else { "" }
+    match word {
+        "subgraph" => { open_group(mut r, mut f, rest); return }
+        "end" => if rest.is_empty() || rest == ";" {
+            if f.open.try_pop().is_none() { r.error("多余的 end") }
+            f.starts.try_pop()
+            return
+        }
+        "direction" => if !rest.is_empty() { r.warn("子图不能单独设置方向，已忽略"); return }
+        "classDef" | "class" | "style" | "linkStyle" | "click" | "accTitle:" | "accDescr:" => if !rest.is_empty() {
+            r.warn("不支持 $word，已忽略")
+            return
+        }
+        _ => {}
+    }
+    let s = Scan { text: move t }
+    while true {
+        s.skip()
+        if s.done() { return }
+        if s.eat(";") { continue }
+        match try read_chain(mut r, mut f, mut s) { .Ok(_) => {}, .Err(e) => { r.error(e.text); return } }
+        s.skip()
+        if !s.done() && !s.eat(";") { r.error("看不懂：${brief(s.rest())}"); return }
+    }
+}
+
+priv fn open_group(mut r: Reader, mut f: Flow, rest: str) {
+    if f.open.len() >= MAX_DEPTH { r.error("子图最多嵌套 $MAX_DEPTH 层") }
+    if f.g.groups.len() >= MAX_NODES { r.error("子图超过 $MAX_NODES 个"); return }
+    let key = rest.trim()
+    if key.ends_with(";") { key = key[0..key.len() - 1].trim() }
+    let label = key.clone()
+    if key.ends_with("]") && !key.starts_with("\"") && key.contains("[") {
+        let cut = key.find("[") ?? 0
+        label = key[cut + 1..key.len() - 1].clone()
+        key = key[0..cut].trim()
+    }
+    let text = match try clean(label) { .Ok(t) => t, .Err(e) => { r.error(e.text); "" } }
+    if key.starts_with("\"") || key.is_empty() { key = if text.is_empty() { "subgraph ${f.g.groups.len() + 1}" } else { text.clone() } }
+    let parent: Option<u64> = if f.open.is_empty() { .None } else { .Some(f.open[f.open.len() - 1]) }
+    let at = f.g.groups.len()
+    if f.groups.contains(key) { r.error("子图 ${brief(key)} 重复") } else { f.groups.insert(key.clone(), at) }
+    f.g.groups.push(Group { key: move key, label: move text, parent })
+    f.open.push(at)
+    f.starts.push(r.line)
+}
+
+/// `A & B --> C -- text --> D`
+priv fn read_chain(mut r: Reader, mut f: Flow, mut s: Scan) fails { Bad } {
+    let from = read_dots(mut r, mut f, mut s)?
+    while true {
+        s.skip()
+        let .Some(link) = read_link(mut s)? else { return }
+        let to = read_dots(mut r, mut f, mut s)?
+        for a in from {
+            for b in to {
+                if f.g.edges.len() >= MAX_EDGES { fail Bad { text: "连线超过 $MAX_EDGES 条" } }
+                f.g.edges.push(Edge { from: .Dot(a), to: .Dot(b), label: link.label.clone(), ..link })
+            }
+        }
+        from = move to
+    }
+}
+
+priv fn read_dots(mut r: Reader, mut f: Flow, mut s: Scan) -> Vec<u64> fails { Bad } {
+    let out: Vec<u64> = []
+    while true {
+        s.skip()
+        out.push(read_dot(mut r, mut f, mut s)?)
+        s.skip()
+        if !s.eat("&") { return out }
+    }
+    out
+}
+
+/// Whether a link starts here, as the letters of a name may include single dashes.
+priv fn at_link(s: Scan) -> bool { s.sees("--") || s.sees("-.") || s.sees("==") || s.sees("->") }
+
+priv fn read_dot(mut r: Reader, mut f: Flow, mut s: Scan) -> u64 fails { Bad } {
+    let from = s.at
+    while !s.done() && (letter(s.peek(0)) || (s.peek(0) == 45 || s.peek(0) == 46) && s.at > from && letter(s.peek(1)) && !at_link(s)) { s.at += 1 }
+    if s.at == from { fail Bad { text: if s.done() { "这里缺少节点" } else { "这里应该是节点：${brief(s.rest())}" } } }
+    let key = s.text[from..s.at].clone()
+    if key.len() > 256 { fail Bad { text: "节点名称过长" } }
+    let shape = read_shape(mut r, mut s)?
+    if s.sees("@{") { fail Bad { text: "不支持 @{…} 写法，请用 ${brief(key)}[文字]" } }
+    if s.eat(":::") {
+        while letter(s.peek(0)) || s.peek(0) == 45 && letter(s.peek(1)) { s.at += 1 }
+        r.warn("不支持 ::: 样式，已忽略")
+    }
+    let at = f.g.dots.len()
+    if f.dots.get_view(key) is .Some(known) { at = known } else {
+        if at >= MAX_NODES { fail Bad { text: "节点超过 $MAX_NODES 个" } }
+        f.dots.insert(key.clone(), at)
+        f.g.dots.push(Dot { key: key.clone(), label: key.clone() })
+    }
+    if shape is .Some(given) {
+        f.g.dots[at].form = given.0
+        if !given.1.is_empty() { f.g.dots[at].label = given.1.clone() }
+    }
+    if f.g.dots[at].group.is_none() && f.open.len() > 0 { f.g.dots[at].group = .Some(f.open[f.open.len() - 1]) }
+    at
+}
+
+/// The shape and text after a name, such as `[text]`.
+priv fn read_shape(mut r: Reader, mut s: Scan) -> Option<(Form, str)> fails { Bad } {
+    // Longer openings first.
+    let (form, open, close, odd): (Form, str, str, str) =
+        if s.sees("(((") { (.Circle, "(((", ")))", "双圈按单圈画") }
+        else if s.sees("((") { (.Circle, "((", "))", "") }
+        else if s.sees("([") { (.Pill, "([", "])", "") }
+        else if s.sees("(") { (.Round, "(", ")", "") }
+        else if s.sees("[[") { (.Module, "[[", "]]", "") }
+        else if s.sees("[(") { (.Cylinder, "[(", ")]", "") }
+        else if s.sees("[/") { (.Slant, "[/", "]", "") }
+        else if s.sees("[\\") { (.Slant, "[\\", "]", "反向斜边按平行四边形画") }
+        else if s.sees("[") { (.Box, "[", "]", "") }
+        else if s.sees("{{") { (.Hexagon, "{{", "}}", "") }
+        else if s.sees("{") { (.Diamond, "{", "}", "") }
+        else if s.sees(">") { (.Box, ">", "]", "旗形按矩形画") }
+        else { return .None }
+    s.at += open.len()
+    let raw = ""
+    s.skip()
+    if s.peek(0) == 34 {
+        s.at += 1
+        let .Some(quoted) = s.until("\"") else { fail Bad { text: "引号没有结束" } }
+        raw = "\"$quoted\""
+        s.skip()
+        if form is .Slant && (s.peek(0) == 47 || s.peek(0) == 92) { raw.push(if s.peek(0) == 47 { "/" } else { "\\" }); s.at += 1 }
+        if !s.eat(close) { fail Bad { text: "这里应该是 $close" } }
+    } else {
+        let .Some(plain) = s.until(close) else { fail Bad { text: "缺少 $close" } }
+        raw = plain
+    }
+    if form is .Slant {
+        if raw.ends_with("/") || raw.ends_with("\\") {
+            if raw.ends_with("/") == (open == "[\\") { odd = "梯形按平行四边形画" }
+            raw = raw[0..raw.len() - 1].clone()
+        } else { form = .Box; odd = ""; raw = "${open[1..2]}$raw" }
+    }
+    if !odd.is_empty() { r.warn(odd) }
+    .Some((form, clean(raw)?))
+}
+
+/// An arrow with its text. `.None` when there is no arrow here.
+priv fn read_link(mut s: Scan) -> Option<Edge> fails { Bad } {
+    let e = Edge { from: .Dot(0), to: .Dot(0) }
+    if s.eat("~~~") {
+        s.run(126)
+        return .Some(Edge { hidden: true, ..e })
+    }
+    if (s.peek(0) == 60 || s.peek(0) == 120 || s.peek(0) == 111) && (s.peek(1) == 45 || s.peek(1) == 61) {
+        e.tail = if s.peek(0) == 60 { .Triangle } else if s.peek(0) == 120 { .Cross } else { .Circle }
+        s.at += 1
+    }
+    let mark = s.peek(0)
+    if s.sees("-.") {
+        s.at += 1
+        e.dashed = true
+        e.span = s.run(46)
+        if !s.eat("-") {
+            let .Some(text) = s.until(".-") else { fail Bad { text: "虚线缺少 .-> 结尾" } }
+            e.label = clean(text)?
+        }
+        e.head = read_head(mut s)
+    } else if (mark == 45 || mark == 61) && s.peek(1) == mark {
+        e.thick = mark == 61
+        let n = s.run(mark)
+        e.head = read_head(mut s)
+        if e.head is .Nothing && n == 2 {
+            let end: str = if e.thick { "==" } else { "--" }
+            let .Some(text) = s.until(end) else { fail Bad { text: "连线缺少 ${if e.thick { "==>" } else { "-->" }} 结尾" } }
+            e.label = clean(text)?
+            n = 2 + s.run(mark)
+            e.head = read_head(mut s)
+        }
+        e.span = if e.head is .Nothing { std.num.max(n, 3) - 2 } else { n - 1 }
+    } else {
+        if !(e.tail is .Nothing) || mark == 45 || mark == 61 { fail Bad { text: "不支持的连线：${brief(s.rest())}。可用 -->、---、-.->、==>" } }
+        return .None
+    }
+    e.span = std.num.min(e.span, 20)
+    s.skip()
+    if s.eat("|") {
+        let .Some(text) = s.until("|") else { fail Bad { text: "连线文字缺少结尾的 |" } }
+        e.label = clean(text)?
+    }
+    .Some(e)
+}
+
+priv fn read_head(mut s: Scan) -> engine.Head {
+    if s.eat(">") { .Triangle } else if s.eat("x") { .Cross } else if s.eat("o") { .Circle } else { .Nothing }
+}
+
+/// Turns names of subgraphs into subgraphs and drops what can't be drawn.
+priv fn finish_flow(mut r: Reader, move f: Flow) -> Graph {
+    r.line = 0
+    let g = move f.g
+    // Where each dot went, once the ones that name a subgraph are gone.
+    let refs: Vec<Ref> = []
+    let dots: Vec<Dot> = []
+    for d in move g.dots {
+        if f.groups.get_view(d.key) is .Some(at) { refs.push(.Group(at)) } else { refs.push(.Dot(dots.len())); dots.push(move d) }
+    }
+    g.dots = move dots
+    let edges: Vec<Edge> = []
+    let old = std.mem.take(mut g.edges)
+    for one in move old {
+        let e = move one
+        if e.from is .Dot(a) { e.from = refs[a] }
+        if e.to is .Dot(b) { e.to = refs[b] }
+        if holds(g, e.from, e.to) || holds(g, e.to, e.from) { r.warn("子图和它里面的内容之间不能连线，已忽略"); continue }
+        edges.push(move e)
+    }
+    g.edges = move edges
+    if g.dots.is_empty() && g.groups.is_empty() && r.fine() { r.error("图里没有节点") }
+    g
+}
+
+/// Whether `b` is inside subgraph `a`, or is that subgraph.
+priv fn holds(g: Graph, a: Ref, b: Ref) -> bool {
+    let .Group(outer) = a else { return false }
+    let at: Option<u64> = match b { .Dot(d) => g.dots[d].group, .Group(x) => .Some(x) }
+    while at is .Some(x) {
+        if x == outer { return true }
+        at = g.groups[x].parent
+    }
+    false
+}
+
+priv fn read_talk(mut r: Reader, body: Body, title: str) -> Talk {
+    let t = Talk { title: title.clone() }
+    let known: Map<str, u64> = Map.new()
+    // For each open block, its word and line. An empty word is a block that isn't drawn.
+    let open: Vec<(str, u64)> = []
+    let number: Option<u64> = .None
+    for i in body.at..body.lines.len() {
+        if skip_line(mut r, body.lines, i) { continue }
+        r.line = i + 1
+        let line = body.lines[i].trim()
+        if line.ends_with(";") { line = line[0..line.len() - 1].trim() }
+        let word = first_word(line)
+        let rest = line[word.len()..line.len()].trim()
+        if t.events.len() > MAX_EDGES { r.error("内容超过 $MAX_EDGES 条"); break }
+        match word {
+            "participant" | "actor" if !rest.is_empty() => {
+                let key = rest.clone()
+                let label = rest.clone()
+                if rest.contains(" as ") {
+                    let at = rest.find(" as ") ?? 0
+                    key = rest[0..at].trim()
+                    label = rest[at + 4..rest.len()].trim()
+                }
+                if key.contains("@{") { r.error("不支持 @{…} 写法"); continue }
+                let text = match try clean(label) { .Ok(x) => x, .Err(e) => { r.error(e.text); continue } }
+                let had = t.people.len()
+                let .Some(at) = person(mut r, mut t, mut known, key) else { continue }
+                if at < had { r.warn("${brief(key)} 已经出现过，位置不变") }
+                t.people[at].label = move text
+                t.people[at].actor = word == "actor"
+                continue
+            }
+            "autonumber" => {
+                if !rest.is_empty() { r.warn("autonumber 只支持从 1 开始") }
+                number = .Some(1)
+                continue
+            }
+            "title" | "title:" if !rest.is_empty() => {
+                match try clean(if rest.starts_with(":") { rest[1..rest.len()].clone() } else { rest.clone() }) { .Ok(x) => t.title = x, .Err(e) => r.error(e.text) }
+                continue
+            }
+            "alt" | "loop" | "opt" | "par" | "critical" | "break" | "rect" | "box" => if !line.contains("->") && !line.contains("-)") && !line.contains("-x") {
+                if open.len() >= MAX_DEPTH { r.error("最多嵌套 $MAX_DEPTH 层"); break }
+                if word == "rect" || word == "box" { r.warn("不画 $word 的底色，里面的内容照常画"); open.push(("", r.line)); continue }
+                match try clean(rest) { .Ok(text) => t.events.push(.Open { word: word.clone(), text }), .Err(e) => r.error(e.text) }
+                open.push((word, r.line))
+                continue
+            }
+            "else" | "and" | "option" => if !line.contains("->") && !line.contains("-)") && !line.contains("-x") {
+                let owner: str = match word { "else" => "alt", "and" => "par", _ => "critical" }
+                if open.is_empty() || open[open.len() - 1].0 != owner { r.error("$word 要写在 $owner 里"); continue }
+                match try clean(rest) { .Ok(text) => t.events.push(.Part { word, text }), .Err(e) => r.error(e.text) }
+                continue
+            }
+            "end" if rest.is_empty() => {
+                match open.try_pop() {
+                    .Some(b) => if !b.0.is_empty() { t.events.push(.Close) }
+                    .None => r.error("多余的 end")
+                }
+                continue
+            }
+            "Note" | "note" => { read_note(mut r, mut t, mut known, rest); continue }
+            "activate" | "deactivate" | "create" | "destroy" | "links" | "link" | "accTitle:" | "accDescr:" if !rest.is_empty() && !line.contains("->") => {
+                if word == "create" { r.error("不支持 create，请改用 participant"); continue }
+                r.warn("不支持 $word，已忽略")
+                continue
+            }
+            _ => {}
+        }
+        read_message(mut r, mut t, mut known, mut number, line)
+    }
+    if open.len() > 0 { r.line = open[open.len() - 1].1; r.error("这个区块没有对应的 end") }
+    if t.people.is_empty() && r.fine() { r.line = 0; r.error("图里没有参与者") }
+    t
+}
+
+/// The place of a participant, who joins on first mention.
+priv fn person(mut r: Reader, mut t: Talk, mut known: Map<str, u64>, key: str) -> Option<u64> {
+    if key.is_empty() || key.len() > 256 { r.error(if key.is_empty() { "缺少参与者" } else { "参与者名称过长" }); return .None }
+    if known.get_view(key) is .Some(at) { return .Some(at) }
+    if t.people.len() >= 100 { r.error("参与者超过 100 个"); return .None }
+    known.insert(key.clone(), t.people.len())
+    t.people.push(Person { key: key.clone(), label: key.clone() })
+    .Some(t.people.len() - 1)
+}
+
+/// `Note over A,B: text`
+priv fn read_note(mut r: Reader, mut t: Talk, mut known: Map<str, u64>, rest: str) {
+    let (side, skip): (engine.Side, u64) = if rest.starts_with("left of ") { (.Left, 8) } else if rest.starts_with("right of ") { (.Right, 9) }
+        else if rest.starts_with("over ") { (.Top, 5) } else { r.error("Note 后面应该是 left of、right of 或 over"); return }
+    let colon = rest.find(":") ?? rest.len()
+    if colon == rest.len() || colon < skip { r.error("Note 缺少冒号和文字"); return }
+    let names = rest[skip..colon].clone().split(",")
+    if names.len() > 2 || names.len() == 2 && !(side is .Top) { r.error("Note over 最多写两个参与者，其他只写一个"); return }
+    let .Some(a) = person(mut r, mut t, mut known, names[0].trim()) else { return }
+    let b = a
+    if names.len() == 2 {
+        let .Some(second) = person(mut r, mut t, mut known, names[1].trim()) else { return }
+        b = second
+    }
+    match try clean(rest[colon + 1..rest.len()].clone()) {
+        .Ok(text) => t.events.push(.Note { side, first: std.num.min(a, b), last: std.num.max(a, b), text })
+        .Err(e) => r.error(e.text)
+    }
+}
+
+/// `A->>B: text`
+priv fn read_message(mut r: Reader, mut t: Talk, mut known: Map<str, u64>, mut number: Option<u64>, line: str) {
+    let colon = line.find(":") ?? line.len()
+    let s = Scan { text: line[0..colon].clone() }
+    let from = 0u64
+    while !s.done() && !s.sees("-") && !s.sees("<<-") { s.at += 1 }
+    // A dash that doesn't start an arrow is part of the name.
+    while !s.done() && !arrow_here(s) { s.at += 1 }
+    if s.done() { r.error("看不懂：${brief(line)}"); return }
+    let first = s.text[from..s.at].trim()
+    let tail: engine.Head = if s.eat("<<") { .Triangle } else { .Nothing }
+    let dashed = s.eat("--") || !s.eat("-")
+    let head: engine.Head = if s.eat(">>") { .Triangle } else if s.eat(">") { .Nothing } else if s.eat("x") { .Cross } else { s.at += 1; .Arrow }
+    s.skip()
+    if s.eat("+") || s.eat("-") { r.warn("不画激活条，已忽略 + 或 -") }
+    let second = s.rest().trim()
+    if arrow_in(second) { r.error("一行只能写一条消息"); return }
+    if colon == line.len() {
+        r.error(if line.contains("：") { "请用半角冒号 : 分隔文字" } else { "消息缺少冒号和文字" })
+        return
+    }
+    let .Some(a) = person(mut r, mut t, mut known, first) else { return }
+    let .Some(b) = person(mut r, mut t, mut known, second) else { return }
+    let text = match try clean(line[colon + 1..line.len()].clone()) { .Ok(x) => x, .Err(e) => { r.error(e.text); return } }
+    if number is .Some(n) { text = "$n. $text"; number = .Some(n + 1) }
+    t.events.push(.Say { from: a, to: b, text, dashed, tail, head })
+}
+
+priv fn arrow_here(s: Scan) -> bool {
+    for a in ["<<->>", "<<-->>", "->", "-->", "-x", "--x", "-)", "--)"] { if s.sees(a) { return true } }
+    false
+}
+
+priv fn arrow_in(t: str) -> bool { t.contains("->") || t.contains("-)") || t.contains("<<") }
+
+priv fn read_entities(mut r: Reader, body: Body) -> Graph {
+    let g = Graph { entities: true }
+    let known: Map<str, u64> = Map.new()
+    // The entity whose block is open, and the line it starts on.
+    let open: Option<(u64, u64)> = .None
+    for i in body.at..body.lines.len() {
+        if skip_line(mut r, body.lines, i) { continue }
+        r.line = i + 1
+        let s = Scan { text: body.lines[i].trim() }
+        if open.is_none() {
+            let word = first_word(s.text)
+            let rest = s.text[word.len()..s.text.len()].trim()
+            match word {
+                "direction" if !rest.is_empty() => { g.dir = read_dir(mut r, rest); continue }
+                "classDef" | "class" | "style" | "accTitle:" | "accDescr:" if !rest.is_empty() => { r.warn("不支持 $word，已忽略"); continue }
+                "title" if !rest.is_empty() && !rest.contains("--") && !rest.contains("..") && !rest.starts_with("{") => { r.warn("ER 图不显示标题，已忽略"); continue }
+                _ => {}
+            }
+            match try read_entity_line(mut r, mut g, mut known, mut s) {
+                .Ok(at) => if at is .Some(entity) { open = .Some((entity, r.line)) }
+                .Err(e) => { r.error(e.text); continue }
+            }
+        }
+        if open is .Some(o) {
+            s.skip()
+            if s.done() { continue }
+            if !s.sees("}") {
+                match try read_row(mut s) {
+                    .Ok(row) => if g.dots[o.0].rows.len() >= 200 { r.error("一个实体最多 200 个属性") } else { g.dots[o.0].rows.push(row) }
+                    .Err(e) => { r.error(e.text); continue }
+                }
+            }
+            s.skip()
+            if s.eat("}") {
+                open = .None
+                s.skip()
+            }
+            if !s.done() { r.error("看不懂：${brief(s.rest())}") }
+        }
+    }
+    if open is .Some(o) { r.line = o.1; r.error("实体缺少结尾的 }") }
+    if g.dots.is_empty() && r.fine() { r.line = 0; r.error("图里没有实体") }
+    g
+}
+
+priv fn read_name(mut s: Scan) -> str fails { Bad } {
+    s.skip()
+    if s.eat("\"") {
+        let .Some(name) = s.until("\"") else { fail Bad { text: "引号没有结束" } }
+        return name.trim()
+    }
+    let from = s.at
+    while letter(s.peek(0)) || s.peek(0) == 45 && s.at > from { s.at += 1 }
+    s.text[from..s.at].clone()
+}
+
+/// One entity or one relationship. Tells the entity when its block starts here.
+priv fn read_entity_line(mut r: Reader, mut g: Graph, mut known: Map<str, u64>, mut s: Scan) -> Option<u64> fails { Bad } {
+    let a = entity(mut g, mut known, mut s)?
+    s.skip()
+    if s.done() { return .None }
+    if s.eat("{") { return .Some(a) }
+    let tail = read_count(mut s, true)?
+    let dashed = s.eat("..")
+    if !dashed && !s.eat("--") { fail Bad { text: "关系中间应该是 -- 或 .." } }
+    let head = read_count(mut s, false)?
+    let b = entity(mut g, mut known, mut s)?
+    s.skip()
+    let label = ""
+    if s.eat(":") { label = clean(s.rest())?; s.at = s.text.len() }
+    if !s.done() { fail Bad { text: "看不懂：${brief(s.rest())}" } }
+    if g.edges.len() >= MAX_EDGES { fail Bad { text: "关系超过 $MAX_EDGES 条" } }
+    g.edges.push(Edge { from: .Dot(a), to: .Dot(b), label, tail, head, dashed })
+    .None
+}
+
+priv fn entity(mut g: Graph, mut known: Map<str, u64>, mut s: Scan) -> u64 fails { Bad } {
+    let key = read_name(mut s)?
+    if key.is_empty() { fail Bad { text: if s.done() { "这里缺少实体" } else { "这里应该是实体：${brief(s.rest())}" } } }
+    if key.len() > 256 { fail Bad { text: "实体名称过长" } }
+    let at = g.dots.len()
+    if known.get_view(key) is .Some(k) { at = k } else {
+        if at >= MAX_NODES { fail Bad { text: "实体超过 $MAX_NODES 个" } }
+        known.insert(key.clone(), at)
+        g.dots.push(Dot { key: key.clone(), label: key.clone() })
+    }
+    if s.eat("[") {
+        let .Some(text) = s.until("]") else { fail Bad { text: "缺少 ]" } }
+        let label = clean(text)?
+        if !label.is_empty() { g.dots[at].label = label }
+    }
+    if s.sees(":::") { fail Bad { text: "不支持 ::: 样式" } }
+    at
+}
+
+/// How many take part, as `||`, `|o`, `}|` and `}o` on the left and mirrored on the right.
+priv fn read_count(mut s: Scan, left: bool) -> engine.Head fails { Bad } {
+    s.skip()
+    if s.eat("||") { return .One }
+    if s.eat(if left { "|o" } else { "o|" }) { return .ZeroOne }
+    if s.eat(if left { "}|" } else { "|{" }) { return .Many }
+    if s.eat(if left { "}o" } else { "o{" }) { return .ZeroMany }
+    fail Bad { text: "看不懂的数量关系：${brief(s.rest())}。可用 ||、|o、}|、}o" }
+}
+
+/// `string name PK, FK "note"`
+priv fn read_row(mut s: Scan) -> Row fails { Bad } {
+    let kind = read_word(mut s)
+    let name = read_word(mut s)
+    if kind.is_empty() || name.is_empty() { fail Bad { text: "属性写成：类型 名称 PK \"说明\"" } }
+    let note = ""
+    while true {
+        s.skip()
+        if s.peek(0) == 34 {
+            s.at += 1
+            let .Some(text) = s.until("\"") else { fail Bad { text: "引号没有结束" } }
+            let more = clean(text)?
+            if !note.is_empty() && !more.is_empty() { note.push("  ") }
+            note.push(more)
+            break
+        }
+        let key: str = if s.eat("PK") { "PK" } else if s.eat("FK") { "FK" } else if s.eat("UK") { "UK" } else { break }
+        if letter(s.peek(0)) { fail Bad { text: "未知的键，可用 PK、FK、UK" } }
+        if !note.is_empty() { note.push(", ") }
+        note.push(key)
+        s.skip()
+        s.eat(",")
+    }
+    Row { kind, name, note }
+}
+
+priv fn read_word(mut s: Scan) -> str {
+    s.skip()
+    let from = s.at
+    if s.peek(0) == 42 { s.at += 1 }
+    while letter(s.peek(0)) || s.at > from && (s.peek(0) == 45 || s.peek(0) == 46 || s.peek(0) == 40 || s.peek(0) == 41 || s.peek(0) == 91 || s.peek(0) == 93 || s.peek(0) == 44 && letter(s.peek(1))) { s.at += 1 }
+    s.text[from..s.at].clone()
+}

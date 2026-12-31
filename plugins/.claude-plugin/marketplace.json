@@ -1,0 +1,15 @@
+{
+  "name": "blood-canvas",
+  "owner": {
+    "name": "FastAGI"
+  },
+  "description": "Blood Canvas 的本地插件目录",
+  "plugins": [
+    {
+      "name": "blood-canvas",
+      "source": "./blood-canvas",
+      "description": "在对话里设计手机 App 和网页：提交可编辑的页面，由你在 Blood Canvas 编辑器里决定是否采用",
+      "category": "design"
+    }
+  ]
+}

@@ -1,0 +1,950 @@
+{
+  "id": "web-admin", "title": "网页后台：设备报修", "when": "处理大量同类事项：先在表格里比较，再进详情做决定。", "character": "深蓝侧栏加浅灰底，表格是一整块白色面板；颜色只用来区分状态。",
+  "palette": [
+    "#14213A",
+    "#FFFFFF",
+    "#F4F6FA",
+    "#E3E8F0",
+    "#52607A",
+    "#A9B4C8",
+    "#2459C4",
+    "#E8EFFB",
+    "#CF4530",
+    "#FBE3DE",
+    "#1E7552",
+    "#C3D8F5",
+    "#FBEAC0",
+    "#8FD6B4",
+    "#22314F"
+  ],
+  "submit": {
+    "intent": "物业设备报修后台，三屏",
+    "screens": [
+      {
+        "name": "全部工单", "background": "#F4F6FA", "width": 1440, "height": 900, "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "align": "stretch", "width": "fill", "height": "fill", "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": 224, "height": "fill", "fill": "#14213A", "gap": 4, "padding": [32, 12, 24, 12],
+                "children": [
+                  {
+                    "type": "column", "gap": 12, "padding": [0, 16, 32, 16],
+                    "children": [
+                      {"type": "text", "text": "云栖物业", "size": 20},
+                      {"type": "text", "text": "设备报修", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "fill": "#22314F", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "list", "size": 20, "color": "#FFFFFF"},
+                      {"type": "text", "text": "全部工单", "size": 16, "color": "#FFFFFF", "width": "fill", "weight": 600},
+                      {"type": "text", "text": "23", "size": 14, "color": "#FFFFFF"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "clock", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "待派单", "size": 16, "color": "#A9B4C8", "width": "fill"},
+                      {"type": "text", "text": "5", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "user", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "我负责的", "size": 16, "color": "#A9B4C8", "width": "fill"},
+                      {"type": "text", "text": "4", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "calendar", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "巡检计划", "size": 16, "color": "#A9B4C8", "width": "fill"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "package", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "备件库存", "size": 16, "color": "#A9B4C8", "width": "fill"}
+                    ]
+                  },
+                  {"type": "spacer"},
+                  {
+                    "type": "row", "gap": 12, "padding": [0, 16],
+                    "children": [
+                      {
+                        "type": "column", "width": 32, "height": 32, "radius": 16, "fill": "#FBE3DE", "align": "center",
+                        "justify": "center", "gap": 0, "children": [{"type": "text", "text": "赵", "size": 14, "color": "#14213A"}]
+                      },
+                      {
+                        "type": "column", "gap": 4,
+                        "children": [
+                          {"type": "text", "text": "赵敏", "size": 14},
+                          {"type": "text", "text": "调度员", "size": 13, "color": "#A9B4C8"}
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": "fill", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "gap": 16, "padding": [32, 48, 24, 48], "width": "fill",
+                    "children": [
+                      {
+                        "type": "column", "gap": 12, "width": "fill",
+                        "children": [
+                          {"type": "text", "text": "全部工单", "size": 28, "color": "#14213A"},
+                          {"type": "text", "text": "5 单等待派出，另有 1 单已超时", "size": 14, "color": "#52607A"}
+                        ]
+                      },
+                      {
+                        "type": "row", "width": 280, "height": 44, "padding": [0, 16], "fill": "#FFFFFF", "stroke": "#A9B4C8",
+                        "radius": 10, "gap": 8,
+                        "children": [
+                          {"type": "icon", "icon": "search", "size": 20, "color": "#52607A"},
+                          {"type": "text", "text": "搜索编号、位置或报修人", "size": 14, "color": "#52607A"}
+                        ]
+                      },
+                      {
+                        "type": "button", "text": "登记报修", "width": 136, "height": 44, "fill": "#2459C4", "color": "#FFFFFF",
+                        "radius": 10, "icon": "plus"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "row", "gap": 8, "padding": [0, 48, 16, 48], "width": "fill",
+                    "children": [
+                      {"type": "button", "text": "全部 23", "height": 44, "fill": "#14213A", "color": "#FFFFFF", "radius": 10},
+                      {"type": "button", "text": "待派单 5", "height": 44, "fill": "#FFFFFF", "color": "#14213A", "radius": 10},
+                      {"type": "button", "text": "处理中 11", "height": 44, "fill": "#FFFFFF", "color": "#14213A", "radius": 10},
+                      {"type": "button", "text": "待验收 7", "height": 44, "fill": "#FFFFFF", "color": "#14213A", "radius": 10},
+                      {"type": "spacer"},
+                      {"type": "text", "text": "按上报时间，从新到旧", "size": 14, "color": "#52607A"}
+                    ]
+                  },
+                  {
+                    "type": "column", "padding": [0, 48], "width": "fill", "gap": 0,
+                    "children": [
+                      {
+                        "type": "column", "width": "fill", "fill": "#FFFFFF", "gap": 0,
+                        "children": [
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 48, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "编号", "size": 13, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "问题", "size": 13, "color": "#52607A", "width": "fill"},
+                              {"type": "text", "text": "位置", "size": 13, "color": "#52607A", "width": 216},
+                              {"type": "text", "text": "上报时间", "size": 13, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "负责人", "size": 13, "color": "#52607A", "width": 112},
+                              {"type": "text", "text": "状态", "size": 13, "color": "#52607A", "width": 112}
+                            ]
+                          },
+                          {"type": "line", "fill": "#A9B4C8"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill", "fill": "#E8EFFB",
+                            "link": "工单 3107",
+                            "children": [
+                              {"type": "text", "text": "3107", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "3 号楼东侧电梯运行时有异响", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "3 号楼 · 东侧电梯", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "今天 09:12", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "未指派", "size": 14, "color": "#52607A", "width": 112},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FBEAC0",
+                                    "children": [{"type": "text", "text": "待派单", "size": 13, "color": "#14213A"}]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#E3E8F0"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "3106", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "地下车库 B2 排水泵不启动", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "地库 B2 · 泵房", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "今天 08:40", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "周建国", "size": 14, "width": 112, "color": "#14213A"},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FBE3DE",
+                                    "children": [
+                                      {"type": "circle", "size": 8, "fill": "#CF4530"},
+                                      {"type": "text", "text": "已超时", "size": 13, "color": "#14213A"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#E3E8F0"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "3105", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "1201 室空调漏水", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "1 号楼 · 1201", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "今天 08:05", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "何晓峰", "size": 14, "width": 112, "color": "#14213A"},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E8EFFB",
+                                    "children": [
+                                      {"type": "circle", "size": 8, "fill": "#2459C4"},
+                                      {"type": "text", "text": "处理中", "size": 13, "color": "#2459C4"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#E3E8F0"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "3104", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "大堂旋转门卡住", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "2 号楼 · 大堂", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "昨天 17:50", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "何晓峰", "size": 14, "width": 112, "color": "#14213A"},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E8EFFB",
+                                    "children": [
+                                      {"type": "circle", "size": 8, "fill": "#2459C4"},
+                                      {"type": "text", "text": "处理中", "size": 13, "color": "#2459C4"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#E3E8F0"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "3101", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "消防通道应急灯不亮", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "5 号楼 · 4–6 层", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "昨天 15:22", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "吴桐", "size": 14, "width": 112, "color": "#14213A"},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E8EFFB",
+                                    "children": [
+                                      {"type": "circle", "size": 8, "fill": "#2459C4"},
+                                      {"type": "text", "text": "处理中", "size": 13, "color": "#2459C4"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#E3E8F0"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "3098", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "门禁读卡器没有反应", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "4 号楼 · 北门", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "昨天 11:03", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "周建国", "size": 14, "width": 112, "color": "#14213A"},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E8EFFB",
+                                    "children": [
+                                      {"type": "circle", "size": 8, "fill": "#1E7552"},
+                                      {"type": "text", "text": "待验收", "size": 13, "color": "#1E7552"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#E3E8F0"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "3095", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "屋顶水箱液位报警", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "1 号楼 · 屋顶", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "3 月 9 日", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "吴桐", "size": 14, "width": 112, "color": "#14213A"},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E8EFFB",
+                                    "children": [
+                                      {"type": "circle", "size": 8, "fill": "#1E7552"},
+                                      {"type": "text", "text": "待验收", "size": 13, "color": "#1E7552"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#E3E8F0"},
+                          {
+                            "type": "row", "gap": 16, "padding": [0, 24], "height": 64, "width": "fill",
+                            "children": [
+                              {"type": "text", "text": "3092", "size": 14, "color": "#52607A", "width": 104},
+                              {"type": "text", "text": "会议室投影没有信号", "size": 16, "width": "fill", "color": "#14213A"},
+                              {"type": "text", "text": "2 号楼 · 305", "size": 14, "width": 216, "color": "#14213A"},
+                              {"type": "text", "text": "3 月 9 日", "size": 14, "color": "#52607A", "width": 136},
+                              {"type": "text", "text": "何晓峰", "size": 14, "width": 112, "color": "#14213A"},
+                              {
+                                "type": "column", "width": 112, "align": "start", "gap": 0,
+                                "children": [
+                                  {
+                                    "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E8EFFB",
+                                    "children": [
+                                      {"type": "circle", "size": 8, "fill": "#1E7552"},
+                                      {"type": "text", "text": "待验收", "size": 13, "color": "#1E7552"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ],
+                        "radius": 16, "shadow": 1, "padding": [0, 0, 8, 0]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "row", "gap": 8, "padding": [16, 48], "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "第 1–8 条，共 23 条", "size": 14, "color": "#52607A"},
+                      {"type": "spacer"},
+                      {
+                        "type": "button", "text": "上一页", "width": 96, "height": 44, "fill": "#FFFFFF", "color": "#14213A",
+                        "radius": 10, "opacity": 40
+                      },
+                      {
+                        "type": "button", "text": "下一页", "width": 96, "height": 44, "fill": "#FFFFFF", "color": "#14213A",
+                        "radius": 10
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "工单 3107", "background": "#F4F6FA", "width": 1440, "height": 900, "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "align": "stretch", "width": "fill", "height": "fill", "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": 224, "height": "fill", "fill": "#14213A", "gap": 4, "padding": [32, 12, 24, 12],
+                "children": [
+                  {
+                    "type": "column", "gap": 12, "padding": [0, 16, 32, 16],
+                    "children": [
+                      {"type": "text", "text": "云栖物业", "size": 20},
+                      {"type": "text", "text": "设备报修", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "fill": "#22314F", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "list", "size": 20, "color": "#FFFFFF"},
+                      {"type": "text", "text": "全部工单", "size": 16, "color": "#FFFFFF", "width": "fill", "weight": 600},
+                      {"type": "text", "text": "23", "size": 14, "color": "#FFFFFF"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "clock", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "待派单", "size": 16, "color": "#A9B4C8", "width": "fill"},
+                      {"type": "text", "text": "5", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "user", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "我负责的", "size": 16, "color": "#A9B4C8", "width": "fill"},
+                      {"type": "text", "text": "4", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "calendar", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "巡检计划", "size": 16, "color": "#A9B4C8", "width": "fill"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "package", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "备件库存", "size": 16, "color": "#A9B4C8", "width": "fill"}
+                    ]
+                  },
+                  {"type": "spacer"},
+                  {
+                    "type": "row", "gap": 12, "padding": [0, 16],
+                    "children": [
+                      {
+                        "type": "column", "width": 32, "height": 32, "radius": 16, "fill": "#FBE3DE", "align": "center",
+                        "justify": "center", "gap": 0, "children": [{"type": "text", "text": "赵", "size": 14, "color": "#14213A"}]
+                      },
+                      {
+                        "type": "column", "gap": 4,
+                        "children": [
+                          {"type": "text", "text": "赵敏", "size": 14},
+                          {"type": "text", "text": "调度员", "size": 13, "color": "#A9B4C8"}
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": "fill", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "padding": [0, 24, 0, 48], "width": "fill", "height": 80, "gap": 0,
+                    "children": [
+                      {
+                        "type": "row", "height": 44, "width": 136, "gap": 0, "link": "全部工单",
+                        "children": [
+                          {"type": "icon", "icon": "chevron-left", "size": 24, "color": "#14213A"},
+                          {"type": "text", "text": "全部工单", "color": "#14213A"}
+                        ]
+                      },
+                      {"type": "spacer"}
+                    ]
+                  },
+                  {
+                    "type": "row", "align": "stretch", "width": "fill", "height": "fill", "gap": 0,
+                    "children": [
+                      {
+                        "type": "column", "gap": 24, "padding": [8, 48, 32, 48], "width": "fill", "height": "fill",
+                        "children": [
+                          {
+                            "type": "row", "gap": 12,
+                            "children": [
+                              {"type": "text", "text": "工单 3107", "size": 14, "color": "#52607A"},
+                              {
+                                "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#FBEAC0",
+                                "children": [{"type": "text", "text": "待派单", "size": 13, "color": "#14213A"}]
+                              }
+                            ]
+                          },
+                          {"type": "text", "text": "3 号楼东侧电梯运行时有异响", "size": 28, "color": "#14213A"},
+                          {
+                            "type": "text", "text": "从 6 楼往下走时，轿厢顶部有规律的“咔嗒”声，大约每层一次。", "size": 16, "line_height": 1.6,
+                            "width": 720, "color": "#14213A"
+                          },
+                          {
+                            "type": "row", "gap": 24, "padding": [8, 0], "width": "fill", "align": "start",
+                            "children": [
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "位置", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "3 号楼 · 东侧电梯", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "设备编号", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "DT-03-E", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "上次保养", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "2 月 18 日", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "报修人", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "钱女士 · 602 室", "size": 16, "color": "#14213A"}
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#A9B4C8"},
+                          {"type": "text", "text": "处理记录", "size": 20, "color": "#14213A"},
+                          {
+                            "type": "column", "gap": 0,
+                            "children": [
+                              {
+                                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "09:14", "size": 14, "color": "#52607A", "width": 88},
+                                  {
+                                    "type": "column", "align": "center", "width": 12, "gap": 0,
+                                    "children": [
+                                      {"type": "circle", "size": 12, "fill": "#2459C4"},
+                                      {"type": "line", "fill": "#E3E8F0", "width": 2, "height": 52}
+                                    ]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "系统判断为普通故障", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "没有困人，电梯可继续运行", "size": 14, "color": "#52607A"}
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "09:12", "size": 14, "color": "#52607A", "width": 88},
+                                  {
+                                    "type": "column", "align": "center", "width": 12, "gap": 0,
+                                    "children": [{"type": "circle", "size": 12, "fill": "#A9B4C8"}]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "钱女士提交报修", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "附一段 12 秒录音", "size": 14, "color": "#52607A"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#A9B4C8"},
+                          {"type": "text", "text": "这部电梯之前的维修", "size": 20, "color": "#14213A"},
+                          {
+                            "type": "column", "width": "fill", "gap": 0,
+                            "children": [
+                              {
+                                "type": "row", "gap": 16, "height": 48, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "2 月 18 日", "size": 14, "color": "#52607A", "width": 112},
+                                  {"type": "text", "text": "例行保养，更换导靴油杯", "size": 16, "width": "fill", "color": "#14213A"},
+                                  {"type": "text", "text": "吴桐", "size": 14, "color": "#52607A"}
+                                ]
+                              },
+                              {"type": "line", "fill": "#E3E8F0"},
+                              {
+                                "type": "row", "gap": 16, "height": 48, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "去年 11 月", "size": 14, "color": "#52607A", "width": 112},
+                                  {"type": "text", "text": "轿顶防护罩螺丝松动，已紧固", "size": 16, "width": "fill", "color": "#14213A"},
+                                  {"type": "text", "text": "周建国", "size": 14, "color": "#52607A"}
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "column", "gap": 16, "padding": 24, "width": 360, "height": "fill", "fill": "#FFFFFF",
+                        "children": [
+                          {"type": "text", "text": "派给谁", "size": 20, "color": "#14213A"},
+                          {"type": "text", "text": "按技能和距离排序", "size": 14, "color": "#52607A"},
+                          {
+                            "type": "column", "gap": 4, "width": "fill",
+                            "children": [
+                              {
+                                "type": "row", "gap": 12, "padding": [0, 12], "height": 64, "width": "fill", "radius": 10,
+                                "fill": "#E8EFFB",
+                                "children": [
+                                  {
+                                    "type": "column", "width": 32, "height": 32, "radius": 16, "fill": "#C3D8F5",
+                                    "align": "center", "justify": "center", "gap": 0,
+                                    "children": [{"type": "text", "text": "周", "size": 14, "color": "#14213A"}]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "周建国", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "电梯证 · 手上 2 单 · 3 号楼", "size": 13, "color": "#52607A"}
+                                    ]
+                                  },
+                                  {"type": "circle", "size": 20, "fill": "#FFFFFF", "stroke": "#2459C4", "stroke_width": 6}
+                                ]
+                              },
+                              {
+                                "type": "row", "gap": 12, "padding": [0, 12], "height": 64, "width": "fill", "radius": 10,
+                                "children": [
+                                  {
+                                    "type": "column", "width": 32, "height": 32, "radius": 16, "fill": "#FBE3DE",
+                                    "align": "center", "justify": "center", "gap": 0,
+                                    "children": [{"type": "text", "text": "吴", "size": 14, "color": "#14213A"}]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "吴桐", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "电梯证 · 手上 1 单 · 5 号楼", "size": 13, "color": "#52607A"}
+                                    ]
+                                  },
+                                  {"type": "circle", "size": 20, "fill": "#FFFFFF", "stroke": "#52607A", "stroke_width": 2}
+                                ]
+                              },
+                              {
+                                "type": "row", "gap": 12, "padding": [0, 12], "height": 64, "width": "fill", "radius": 10,
+                                "children": [
+                                  {
+                                    "type": "column", "width": 32, "height": 32, "radius": 16, "fill": "#E3E8F0",
+                                    "align": "center", "justify": "center", "gap": 0,
+                                    "children": [{"type": "text", "text": "何", "size": 14, "color": "#14213A"}]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "何晓峰", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "无电梯证，只能协助", "size": 13, "color": "#52607A"}
+                                    ]
+                                  },
+                                  {"type": "circle", "size": 20, "fill": "#FFFFFF", "stroke": "#52607A", "stroke_width": 2}
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "spacer"},
+                          {"type": "text", "text": "会发短信给周建国，并通知报修人", "size": 13, "color": "#52607A"},
+                          {
+                            "type": "button", "text": "派给周建国", "width": "fill", "height": 48, "fill": "#2459C4",
+                            "color": "#FFFFFF", "radius": 10, "link": "工单 3107 已派出", "icon": "send"
+                          }
+                        ],
+                        "shadow": 1
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "工单 3107 已派出", "background": "#F4F6FA", "width": 1440, "height": 900, "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "align": "stretch", "width": "fill", "height": "fill", "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": 224, "height": "fill", "fill": "#14213A", "gap": 4, "padding": [32, 12, 24, 12],
+                "children": [
+                  {
+                    "type": "column", "gap": 12, "padding": [0, 16, 32, 16],
+                    "children": [
+                      {"type": "text", "text": "云栖物业", "size": 20},
+                      {"type": "text", "text": "设备报修", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "fill": "#22314F", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "list", "size": 20, "color": "#FFFFFF"},
+                      {"type": "text", "text": "全部工单", "size": 16, "color": "#FFFFFF", "width": "fill", "weight": 600},
+                      {"type": "text", "text": "23", "size": 14, "color": "#FFFFFF"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "clock", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "待派单", "size": 16, "color": "#A9B4C8", "width": "fill"},
+                      {"type": "text", "text": "4", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "user", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "我负责的", "size": 16, "color": "#A9B4C8", "width": "fill"},
+                      {"type": "text", "text": "4", "size": 14, "color": "#A9B4C8"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "calendar", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "巡检计划", "size": 16, "color": "#A9B4C8", "width": "fill"}
+                    ]
+                  },
+                  {
+                    "type": "row", "height": 44, "padding": [0, 16], "width": "fill", "radius": 6, "gap": 12,
+                    "children": [
+                      {"type": "icon", "icon": "package", "size": 20, "color": "#A9B4C8"},
+                      {"type": "text", "text": "备件库存", "size": 16, "color": "#A9B4C8", "width": "fill"}
+                    ]
+                  },
+                  {"type": "spacer"},
+                  {
+                    "type": "row", "gap": 12, "padding": [0, 16],
+                    "children": [
+                      {
+                        "type": "column", "width": 32, "height": 32, "radius": 16, "fill": "#FBE3DE", "align": "center",
+                        "justify": "center", "gap": 0, "children": [{"type": "text", "text": "赵", "size": 14, "color": "#14213A"}]
+                      },
+                      {
+                        "type": "column", "gap": 4,
+                        "children": [
+                          {"type": "text", "text": "赵敏", "size": 14},
+                          {"type": "text", "text": "调度员", "size": 13, "color": "#A9B4C8"}
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "column", "width": "fill", "height": "fill", "gap": 0,
+                "children": [
+                  {
+                    "type": "row", "padding": [0, 24, 0, 48], "width": "fill", "height": 80, "gap": 0,
+                    "children": [
+                      {
+                        "type": "row", "height": 44, "width": 136, "gap": 0, "link": "全部工单",
+                        "children": [
+                          {"type": "icon", "icon": "chevron-left", "size": 24, "color": "#14213A"},
+                          {"type": "text", "text": "全部工单", "color": "#14213A"}
+                        ]
+                      },
+                      {"type": "spacer"},
+                      {
+                        "type": "row", "gap": 12, "padding": [0, 16], "height": 48, "radius": 10, "fill": "#14213A",
+                        "children": [
+                          {"type": "icon", "icon": "circle-check", "size": 24, "color": "#8FD6B4"},
+                          {"type": "text", "text": "已派给周建国，短信已发出", "size": 16, "color": "#FFFFFF"}
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "row", "align": "stretch", "width": "fill", "height": "fill", "gap": 0,
+                    "children": [
+                      {
+                        "type": "column", "gap": 24, "padding": [8, 48, 32, 48], "width": "fill", "height": "fill",
+                        "children": [
+                          {
+                            "type": "row", "gap": 12,
+                            "children": [
+                              {"type": "text", "text": "工单 3107", "size": 14, "color": "#52607A"},
+                              {
+                                "type": "row", "height": 28, "padding": [0, 12], "gap": 8, "radius": 14, "fill": "#E8EFFB",
+                                "children": [
+                                  {"type": "circle", "size": 8, "fill": "#2459C4"},
+                                  {"type": "text", "text": "处理中", "size": 13, "color": "#2459C4"}
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "text", "text": "3 号楼东侧电梯运行时有异响", "size": 28, "color": "#14213A"},
+                          {
+                            "type": "text", "text": "从 6 楼往下走时，轿厢顶部有规律的“咔嗒”声，大约每层一次。", "size": 16, "line_height": 1.6,
+                            "width": 720, "color": "#14213A"
+                          },
+                          {
+                            "type": "row", "gap": 24, "padding": [8, 0], "width": "fill", "align": "start",
+                            "children": [
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "位置", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "3 号楼 · 东侧电梯", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "设备编号", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "DT-03-E", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "上次保养", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "2 月 18 日", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "报修人", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "钱女士 · 602 室", "size": 16, "color": "#14213A"}
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#A9B4C8"},
+                          {"type": "text", "text": "处理记录", "size": 20, "color": "#14213A"},
+                          {
+                            "type": "column", "gap": 0,
+                            "children": [
+                              {
+                                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "09:21", "size": 14, "color": "#52607A", "width": 88},
+                                  {
+                                    "type": "column", "align": "center", "width": 12, "gap": 0,
+                                    "children": [
+                                      {"type": "circle", "size": 12, "fill": "#2459C4"},
+                                      {"type": "line", "fill": "#E3E8F0", "width": 2, "height": 52}
+                                    ]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "赵敏派给周建国", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "预计 09:50 前到现场", "size": 14, "color": "#52607A"}
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "09:14", "size": 14, "color": "#52607A", "width": 88},
+                                  {
+                                    "type": "column", "align": "center", "width": 12, "gap": 0,
+                                    "children": [
+                                      {"type": "circle", "size": 12, "fill": "#A9B4C8"},
+                                      {"type": "line", "fill": "#E3E8F0", "width": 2, "height": 52}
+                                    ]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "系统判断为普通故障", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "没有困人，电梯可继续运行", "size": 14, "color": "#52607A"}
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "09:12", "size": 14, "color": "#52607A", "width": 88},
+                                  {
+                                    "type": "column", "align": "center", "width": 12, "gap": 0,
+                                    "children": [{"type": "circle", "size": 12, "fill": "#A9B4C8"}]
+                                  },
+                                  {
+                                    "type": "column", "gap": 8, "width": "fill",
+                                    "children": [
+                                      {"type": "text", "text": "钱女士提交报修", "size": 16, "weight": 500, "color": "#14213A"},
+                                      {"type": "text", "text": "附一段 12 秒录音", "size": 14, "color": "#52607A"}
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "line", "fill": "#A9B4C8"},
+                          {"type": "text", "text": "这部电梯之前的维修", "size": 20, "color": "#14213A"},
+                          {
+                            "type": "column", "width": "fill", "gap": 0,
+                            "children": [
+                              {
+                                "type": "row", "gap": 16, "height": 48, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "2 月 18 日", "size": 14, "color": "#52607A", "width": 112},
+                                  {"type": "text", "text": "例行保养，更换导靴油杯", "size": 16, "width": "fill", "color": "#14213A"},
+                                  {"type": "text", "text": "吴桐", "size": 14, "color": "#52607A"}
+                                ]
+                              },
+                              {"type": "line", "fill": "#E3E8F0"},
+                              {
+                                "type": "row", "gap": 16, "height": 48, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "去年 11 月", "size": 14, "color": "#52607A", "width": 112},
+                                  {"type": "text", "text": "轿顶防护罩螺丝松动，已紧固", "size": 16, "width": "fill", "color": "#14213A"},
+                                  {"type": "text", "text": "周建国", "size": 14, "color": "#52607A"}
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "column", "gap": 16, "padding": 24, "width": 360, "height": "fill", "fill": "#FFFFFF",
+                        "children": [
+                          {"type": "text", "text": "周建国正在处理", "size": 20, "color": "#14213A"},
+                          {"type": "text", "text": "预计 09:50 前到现场", "size": 14, "color": "#52607A"},
+                          {
+                            "type": "column", "gap": 24, "width": "fill", "padding": [16, 0],
+                            "children": [
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "联系电话", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "138 0000 0000", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "技能", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "电梯维修证，2027 年 6 月到期", "size": 16, "color": "#14213A"}
+                                ]
+                              },
+                              {
+                                "type": "column", "gap": 8, "width": "fill",
+                                "children": [
+                                  {"type": "text", "text": "手上的工单", "size": 13, "color": "#52607A"},
+                                  {"type": "text", "text": "3 单", "size": 16, "color": "#14213A"}
+                                ]
+                              }
+                            ]
+                          },
+                          {"type": "spacer"},
+                          {
+                            "type": "button", "text": "改派", "width": "fill", "height": 48, "fill": "#F4F6FA", "radius": 10,
+                            "link": "工单 3107", "color": "#14213A"
+                          },
+                          {
+                            "type": "button", "text": "回到全部工单", "width": "fill", "height": 48, "fill": "#2459C4",
+                            "color": "#FFFFFF", "radius": 10, "link": "全部工单"
+                          }
+                        ],
+                        "shadow": 1
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

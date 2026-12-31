@@ -1,0 +1,127 @@
+namespace app.tests
+
+const MODELS:[str;3] = ["Gemini 4 Neon","C Max","Gemini 4 Pro"]
+
+fn rival_run(way:u64,of:u64,state:str) -> str {
+    let agent = if way == 2 { "codex" } else { "agy" }
+    let ready = if state == "done" { "ready" } else { "drawing" }
+    run_body("r-$way",way,of,state,if state == "queued" { MODELS[way-1] } else { "方案$way" },two_screens(ready,ready))
+        .replace("\"error\":\"\"","\"error\":\"\",\"by\":{\"agent\":\"$agent\",\"model\":\"${MODELS[way-1]}\",\"level\":\"low\",\"seconds\":4$way}")
+}
+
+// Models that drew the same, each with its design, and names hidden or not.
+fn rivals(of:u64,blind:bool) -> Desk {
+    let d = checking_desk()
+    d.s.with = [app.With { agent:"agy",model:"neon" },app.With { agent:"codex",model:"c-max" }]
+    d.s.versus = true
+    d.s.blind = blind
+    d.s.shell.it.started = true
+    let n:u64 = 0
+    for way in 1..of+1 {
+        deliver(mut d,n+1,item(n+1,"run",rival_run(way,of,"queued")))
+        deliver(mut d,n+2,item(n+2,"screens",run_screens("r-$way","c-$way")))
+        deliver(mut d,n+3,item(n+3,"run",rival_run(way,of,"done")))
+        n += 3
+    }
+    d
+}
+
+// Whether a name of a model can be read anywhere in the window.
+fn names_seen(s:app.State,w:f32) -> bool {
+    let p = pane_of(s,w,820.0)
+    p.w.prefer(.Instant)
+    present(mut p)
+    let nodes:Vec<ui.engine.A11yNode> = []
+    let gone:Vec<u64> = []
+    let bytes:Vec<u8> = []
+    let _ = p.w.a11y.pack_full(mut nodes,mut gone,mut bytes)
+    let all = std.text.from_utf8(bytes) catch { _ => "" }
+    assert all.contains("首页")
+    for m in MODELS { if all.contains(m) { return true } }
+    all.contains("反重力")
+}
+
+test "designs of several models stand beside each other, page by page, and one is taken there" {
+    for (w,of) in [(1280.0f32,3u64),(900.0,3),(1280.0,2)] {
+        let d = rivals(of,false)
+        act(mut d,.Ui(.Rivals("b-1")))
+        assert app.rivals_open(d.s) && app.rival_pages(d.s) == ["首页","完成"]
+        let p = pane_of(d.s,w,820.0)
+        let end = 0.0f32
+        for i in 0..of {
+            let r = p.w.rect_of(ui.key("rivals").child("beside").index(i)) ?? ui.Rect.new(-1.0,0.0,0.0,0.0)
+            assert r.x >= end && r.w > 200.0 && r.x+r.w <= w
+            end = r.x+r.w
+            let page = p.w.rect_of(ui.key("rivals").child("beside").index(i).child("page-0").child("paper")) ?? ui.Rect.new(0.0,0.0,0.0,0.0)
+            assert (page.x+page.w*0.5-r.x-r.w*0.5).abs() < 1.0
+        }
+        input_of(mut p,.Key { key:.Right })
+        assert p.s.shell.it.rivals.page == 1
+        input_of(mut p,.Key { key:.Right })
+        assert p.s.shell.it.rivals.page == 1
+        assert small_in(p.s,w) == ""
+        act(mut d,.TakeItem(5))
+        assert !app.rivals_open(d.s) && d.s.others.len()+1 == pages().len() && app.asides(d.s) == of-1
+    }
+}
+
+test "the way there is on the card, once there are two to compare" {
+    let p = pane_of(rivals(2,false).s,1280.0,820.0)
+    press_id(mut p,talk_at("batch-b-1").child("rivals"))
+    assert app.rivals_open(p.s)
+    input_of(mut p,.Key { key:.Escape })
+    assert !app.rivals_open(p.s)
+    let one = rivals(2,false)
+    act(mut one,.DropItem(2))
+    act(mut one,.Ui(.Rivals("b-1")))
+    assert !app.rivals_open(one.s)
+}
+
+test "names stay hidden everywhere until a design is taken" {
+    let d = rivals(2,true)
+    deliver(mut d,8,"${item(7,"message",message("user","做一个小店"))},${item(8,"message","{\"role\":\"agent\",\"text\":\"画好了\",\"by\":{\"agent\":\"codex\",\"model\":\"C Max\",\"level\":\"low\",\"seconds\":42}}")}")
+    // The box for words says what was chosen, not who drew what.
+    d.s.versus = true
+    d.s.with = []
+    assert !names_seen(d.s,1280.0)
+    act(mut d,.Ui(.Rivals("b-1")))
+    assert !names_seen(d.s,1280.0) && app.way_name(d.s.link.it.runs[0]) == "A · 方案1"
+    act(mut d,.Ui(.Blind(false)))
+    assert names_seen(d.s,1280.0)
+    act(mut d,.Ui(.Blind(true)))
+    assert !names_seen(d.s,1280.0)
+    act(mut d,.TakeItem(5))
+    assert names_seen(d.s,1280.0) && d.s.made.len() == 2 && d.s.made[0].by.model == "C Max"
+    act(mut d,.Undo)
+    deliver(mut d,9,item(9,"run",rival_run(1,2,"done")))
+    assert d.s.link.it.runs[0].by.model == "Gemini 4 Neon"
+}
+
+test "before there is a plan the name of the model is no title either" {
+    let d = rivals(2,true)
+    deliver(mut d,7,item(7,"run",rival_run(1,2,"queued").replace("r-1","r-9").replace("b-1","b-9")))
+    assert app.way_name(d.s.link.it.runs[2]) == "方向 A"
+}
+
+test "hidden names are asked for under the comparison, are kept, and mix the order" {
+    let d = rich_desk()
+    act(mut d,.Ui(.Versus(true)))
+    act(mut d,.Ui(.Menu("add-side",0.0,0.0)))
+    assert plus_names(d.s).contains("先隐藏名称")
+    act(mut d,.Ui(.Blind(true)))
+    assert !d.s.shell.it.menu.is_empty()
+    let saved = std.json.encode<app.State>(d.s)
+    assert (fast.load<app.State>(std.bytes.of_str(saved)) ?? app.State.new()).blind
+    act(mut d,.Ui(.Model("agy","neon")))
+    act(mut d,.Ui(.Model("codex","c-max")))
+    let first:u64 = 0
+    for t in ["甲","乙","丙","丁","戊","己","庚","辛"] {
+        let w = app.Wish { text:t.clone(),ways:2 }
+        app.address(d.s,mut w)
+        assert w.with.len() == 2
+        if w.with[0].agent == "agy" { first += 1 }
+    }
+    assert first > 0 && first < 8
+    act(mut d,.Ui(.Versus(false)))
+    assert !plus_names(d.s).contains("先隐藏名称")
+}

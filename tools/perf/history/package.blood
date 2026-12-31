@@ -1,0 +1,8 @@
+Package {
+    name: "historybench"
+    entry: "historybench.main"
+    deps: [
+        Dep { name: "app" },
+        Dep { name: "fast" },
+    ]
+}

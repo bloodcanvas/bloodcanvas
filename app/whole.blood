@@ -1,0 +1,69 @@
+namespace app
+
+// Every frame has all of its words.
+//
+// The window draws new letters for about 4 ms a frame (GLYPH_RASTER_BUDGET_NS in Blood's metal_mac.m) and leaves
+// the others out until a later frame. A new page or a zoom then shows boxes with part of their words, for seconds
+// when the Mac is busy. A frame that has to be shown together with a native view has no such limit. So the app
+// declares a place for one, without height and with nothing in it, that changes its width whenever new letters can
+// come. Such a frame is shown less evenly than others, so a movement that needs no new letters leaves it alone.
+// FastBlood should offer a frame that waits for its letters instead.
+
+/// No native view of this number is ever attached.
+const WHOLE_SLOT:u32 = 4000
+
+/// Widths go round after this many. Two different frames with one width are drawn as before, part by part.
+const WHOLE_ROUND:u64 = 1021
+
+/// A message that only moves something. What it moves shows in the words on the canvas, see canvas_words.
+fn moves_only(m:Msg) -> bool {
+    match m {
+        .Pan(_,_) | .Zoom(_,_,_) => true
+        .Drag(e) => e.kind is .Move
+        .Pointer(e,_,_,_) => e.kind is .Move
+        .Canvas(e,_) => e.kind is .Move || e.kind is .Wheel { .. } || e.kind is .Leave || e.kind is .Mods
+        _ => false
+    }
+}
+
+fn count_turn(mut s:State,m:Msg) { if !moves_only(m) { s.turn.it = (s.turn.it+1)%WHOLE_ROUND } }
+
+fn stir(h:u64,n:u64) -> u64 { (h*31+n%1000003)%1000003 }
+
+fn stir_i(h:u64,n:i32) -> u64 { stir(h,(n.to_i64()+1000000).to_u64()) }
+
+/// A place on whole pixels of a screen with two for each point. A board that moves by whole pixels keeps the
+/// letters it has: each quarter of a pixel needs letters of its own.
+fn on_pixel(x:f32) -> f32 { std.f32.round(x*2.0)*0.5 }
+
+// The words of one board that can be seen, how large they are and where on the board.
+fn board_words(h:u64,s:State,bx:i32,by:i32,d:Board,w:f32,high:f32,z:f32) -> u64 {
+    let x = w*0.5+(bx.to_f32()-s.cx)*z
+    let y = high*0.5+(by.to_f32()-s.cy)*z
+    if x+d.w.to_f32()*z < 0.0 || x > w || y+d.h.to_f32()*z < 0.0 || y > high+22.0 { return h }
+    let sum = stir_i(stir_i(h,bx),by)
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        if l.text.is_empty() || l.h.to_f32()*z < 3.0 { continue }
+        let top = y+l.y.to_f32()*z
+        let left = x+l.x.to_f32()*z
+        if top > high || top+l.h.to_f32()*z*1.2 < 0.0 || left > w || left+l.w.to_f32()*z < 0.0 { continue }
+        sum = stir(stir_i(stir_i(stir_i(sum,l.x),l.y),l.h),i)
+    }
+    sum
+}
+
+/// Differs when other words of the canvas come into view, or the same ones in another size or place on their board.
+fn canvas_words(s:State,w:f32,h:f32) -> u64 {
+    let z = s.zoom.to_f32()/100.0
+    let sum = board_words(1,s,s.bx,s.by,s.doc,w,h,z)
+    for f in s.others { sum = board_words(sum,s,f.x,f.y,f.board,w,h,z) }
+    stir_i(sum,s.zoom)
+}
+
+/// Belongs directly in the outermost box of each screen, where its width is kept. `words` is canvas_words or 0.
+fn whole_frame(mut v:ui.View<Msg>,s:State,e:fast.Env,words:u64) {
+    if !(e.platform is .Desktop) { return }
+    let n = (s.turn.it+words)%WHOLE_ROUND+1
+    v.surface("whole",WHOLE_SLOT,.Fixed(n.to_f32()),.Fixed(0.0))
+}

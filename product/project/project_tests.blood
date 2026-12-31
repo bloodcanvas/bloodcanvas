@@ -1,0 +1,39 @@
+namespace project
+
+test "a project round trips byte for byte" {
+    provide { std.sys.SystemFs } {
+        for path in ["examples/night-run.json", "examples/orders.json", "product/project/fixtures/stack.json"] {
+            let text = std.sys.Fs.read_text(path)?
+            let p = migrate(text)?.project
+            let saved = p.encode()
+            let back = Project.decode(saved)?
+            assert back.encode() == saved
+            assert back.scene.next_id() == p.scene.next_id()
+            // Migrating again gives the same file.
+            assert migrate(text)?.project.encode() == saved
+        }
+    }
+}
+
+test "IDs of removed nodes stay unused after a save" {
+    let p = migrate(old([layer(1, "")]))?.project
+    let next = p.scene.next_id()
+    engine.commit(mut p.scene, [.Remove { id: engine.NodeId { value: next.value - 1 } }])?
+    assert Project.decode(p.encode())?.scene.next_id() == next
+}
+
+test "bad project files are refused" {
+    let good = migrate(old([layer(1, "")]))?.project.encode()
+    assert Project.decode(good)?.encode() == good
+    let bad: Vec<str> = [
+        "", "{}", good.replace("\"schema\":2", "\"schema\":1"), good.replace("\"start\":{\"value\":1}", "\"start\":{\"value\":2}"),
+        good.replace("\"next_id\":{\"value\":3}", "\"next_id\":{\"value\":0}"), good.replace("\"w\":40.0", "\"w\":-1.0"),
+        good.replace("\"parent\":{\"value\":1}", "\"parent\":{\"value\":8}"), good.replace("\"id\":\"p\"", "\"id\":\"\""),
+        good.replace("\"start\"", "\"begin\""), good.replace("\"schema\"", "\"extra\":1,\"schema\""),
+        good.replace("\"rotation\"", "\"spin\":1,\"rotation\""),
+    ]
+    for text in bad {
+        assert text != good
+        assert (try Project.decode(text)).is_err()
+    }
+}

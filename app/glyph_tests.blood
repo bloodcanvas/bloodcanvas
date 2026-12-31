@@ -1,0 +1,200 @@
+namespace app.tests
+
+fn heart() -> app.Layer {
+    let l = app.shape("icon",20,30,24,24,4)
+    l.icon = "heart"
+    l
+}
+
+fn card() -> app.Layer {
+    let l = app.shape("rect",40,60,200,100,2)
+    l.radius = 16
+    l.shadow = 2
+    l.ink2 = .Some(4)
+    l
+}
+
+fn holds(l:app.Layer) -> app.Board { app.Board { paper:8,w:400,h:300,layers:[l.clone()] } }
+
+test "icons need a known name, and only cards, circles and buttons have depth" {
+    assert app.valid(holds(heart())) && app.valid(holds(card()))
+    for bad in 0..7 {
+        let l = if bad < 3 { heart() } else { card() }
+        match bad {
+            0 => l.icon = ""
+            1 => l.icon = "hart"
+            2 => l.shadow = 1
+            3 => l.shadow = 4
+            4 => l.ink2 = .Some(16)
+            5 => l.icon = "heart"
+            _ => { l.kind = "text"; l.h = 16 }
+        }
+        assert !app.valid(holds(l))
+    }
+    let b = app.shape("button",10,10,160,48,2)
+    b.icon = "plus"
+    b.shadow = 1
+    b.ink2 = .Some(4)
+    assert app.valid(holds(b))
+}
+
+test "older layers have no icon or depth and new ones survive saving" {
+    let old = std.json.decode<app.Board>("{\"paper\":8,\"layers\":[{\"kind\":\"rect\",\"x\":0,\"y\":0,\"w\":9,\"h\":9,\"ink\":1}]}")?
+    assert app.valid(old) && old.layers[0].shadow == 0 && old.layers[0].ink2 is .None && old.layers[0].icon.is_empty()
+    assert !app.svg(old).contains("<defs>") && !app.svg(old).contains("url(")
+    let text = std.json.encode<app.Board>(holds(card()))
+    assert std.json.encode<app.Board>(std.json.decode<app.Board>(text)?) == text
+}
+
+test "every icon draws within what one canvas holds, and as a path of its own colour" {
+    let names = app.icon_names()
+    assert names.len() >= 100
+    for name in names {
+        let l = heart()
+        l.icon = name.clone()
+        assert app.valid(holds(l))
+        let v = ui.View.new<app.Msg>(64,800.0,700.0)
+        v.begin()
+        app.art_flat(mut v,holds(l),1.0,0,false)
+        assert v.decl.strokes.len() > 0 && v.decl.strokes.len() < 256
+        for c in v.decl.canvases { assert c.dropped == 0 }
+        let picture = app.svg(holds(l))
+        assert picture.contains("<path d='M") && picture.contains("stroke='#ff5935'") && !picture.contains("O")
+    }
+}
+
+test "an icon is hit in its whole box and keeps its form in a wide one" {
+    let l = heart()
+    l.w = 100
+    assert app.hit(holds(l),25.0,32.0) == 0 && app.hit(holds(l),130.0,32.0) == 256
+    assert app.svg(holds(l)).contains("translate(58 30) scale(1)")
+}
+
+test "depth reaches the picture and the page" {
+    let picture = app.svg(holds(card()))
+    assert picture.contains("<linearGradient id='g-354bff-ff5935'") && picture.contains("fill='url(#g-354bff-ff5935)'")
+    assert picture.contains("<filter id='s-2'") && picture.contains("filter='url(#s-2)'")
+    let s = app.State.new()
+    let d = holds(card())
+    let tap = heart()
+    tap.action = "back"
+    d.layers.push(move tap)
+    let b = app.shape("button",10,200,160,48,2)
+    b.text = "Add"
+    b.icon = "plus"
+    d.layers.push(move b)
+    app.identify(mut d)
+    s.doc = move d
+    let page = app.html(s)
+    assert page.contains("background:linear-gradient(#354bff") && page.contains("box-shadow:0 4px 12px rgba(0,0,0,0.1)")
+    assert page.contains("class=\"item icon\"") && page.contains("aria-label=\"heart\"")
+    assert page.contains("\"icon\":\"heart\"") && page.contains("\"icon\":\"plus\"") && page.contains("\"shadow\":2") && page.contains("\"fillTo\"")
+}
+
+test "depth is drawn near, and distant boards stay cheap" {
+    let d = holds(card())
+    d.layers.push(heart())
+    let near = painted(d,1.0)
+    let deep = false
+    for st in near.decl.styles { if st.shadow_blur > 0.0 && st.gradient is .Some(_) { deep = true } }
+    assert deep && !near.decl.strokes.is_empty()
+    let far = painted(d,0.03)
+    assert far.node_count() == 1 && far.decl.strokes.is_empty()
+}
+
+test "a button makes room for its icon" {
+    let b = app.shape("button",0,0,160,48,2)
+    b.text = "Add"
+    let plain = app.svg(holds(b))
+    b.icon = "plus"
+    let with = app.svg(holds(b))
+    assert plain.contains("<text x='80.0'") && with.contains("<text x='93.0'") && with.contains("<path")
+    b.text = ""
+    assert app.svg(holds(b)).contains("translate(70 14)")
+}
+
+fn picked(move l:app.Layer) -> app.State {
+    let s = app.State.new()
+    s.doc = holds(l)
+    app.identify(mut s.doc)
+    send(mut s,.Select(0))
+    s
+}
+
+test "the panel changes the icon, the shadow and the second colour, one step each" {
+    let s = picked(card())
+    ui_do(mut s,.Put("shadow",3))
+    assert s.doc.layers[0].shadow == 3 && s.past.it.len() == 1
+    ui_do(mut s,.Put("shadow",9))
+    assert s.doc.layers[0].shadow == 3
+    ui_do(mut s,.Ink("fill2",6))
+    assert s.doc.layers[0].ink2 == .Some(6) && s.doc.layers[0].ink == 2 && s.past.it.len() == 2
+    app.set_value(mut s,"fill2-hex","#7A1FA2")
+    assert s.doc.layers[0].ink2 == .Some(app.CUSTOM+0x7a1fa2)
+    ui_do(mut s,.Put("ink2",0))
+    assert s.doc.layers[0].ink2 is .None && s.past.it.len() == 4
+    ui_do(mut s,.Put("ink2",1))
+    assert s.doc.layers[0].ink2 is .Some(c) && c != s.doc.layers[0].ink
+    send(mut s,.Undo)
+    send(mut s,.Undo)
+    assert s.doc.layers[0].ink2 == .Some(app.CUSTOM+0x7a1fa2)
+}
+
+test "an icon is swapped, a button can lose its own, and other layers take none" {
+    let s = picked(heart())
+    ui_do(mut s,.Icon("star"))
+    assert s.doc.layers[0].icon == "star" && s.past.it.len() == 1
+    ui_do(mut s,.Icon("nothing-like-it"))
+    ui_do(mut s,.Icon(""))
+    ui_do(mut s,.Ink("fill2",3))
+    ui_do(mut s,.Put("shadow",2))
+    assert s.doc.layers[0].icon == "star" && s.past.it.len() == 1 && app.valid(s.doc)
+    s = picked(app.shape("button",10,10,160,48,2))
+    ui_do(mut s,.Icon("plus"))
+    assert s.doc.layers[0].icon == "plus"
+    ui_do(mut s,.Icon(""))
+    assert s.doc.layers[0].icon.is_empty() && s.past.it.len() == 2
+    s = picked(card())
+    ui_do(mut s,.Icon("plus"))
+    assert s.doc.layers[0].icon.is_empty() && s.past.it.is_empty()
+}
+
+test "the ＋ menu puts an icon on the board and opens the list to choose from" {
+    let s = picked(card())
+    let there = false
+    ui_do(mut s,.Menu("plus",0.0,0.0))
+    let items = app.menu_items(s,800.0,600.0)
+    for m in move items { if m.text == "图标" { send(mut s,move m.msg); there = true } }
+    assert there && s.doc.layers.len() == 2 && s.doc.layers[1].kind == "icon" && app.valid(s.doc)
+    assert s.shell.it.menu == "icons" && s.pick == 1
+    ui_do(mut s,.Query("首页"))
+    assert s.shell.it.menu == "icons"
+    ui_do(mut s,.Icon("house"))
+    assert s.doc.layers[1].icon == "house" && s.shell.it.menu.is_empty()
+}
+
+test "icons are found in Chinese, by their name and by what others call them" {
+    assert app.icons_like("首页") == ["house"] && app.icons_like("shopping") == ["shopping-cart","shopping-bag"]
+    assert app.icons_like("cart").contains("shopping-cart") && app.icons_like("Delete") == ["trash-2"] && app.icons_like("zzz").is_empty()
+    assert app.icons_like(" ").len() == app.icon_names().len()
+    // Every icon has a Chinese word.
+    for n in app.icon_names() { assert app.icon_title(n) != n }
+}
+
+test "the panel and the list of icons are drawn for what they fit" {
+    let all = [card(),heart(),app.shape("button",10,10,160,48,2),app.shape("ellipse",10,10,60,48,2)]
+    for l in move all {
+        let depth = l.kind != "ellipse" && l.kind != "icon"
+        let s = picked(move l)
+        ui_do(mut s,.Props(true))
+        let v = ui.View.new<app.Msg>(4096,1280.0,800.0)
+        v.begin()
+        app.draw(s,fast.Env {},mut v)
+        let plain = v.node_count()
+        ui_do(mut s,.Menu("icons",0.0,300.0))
+        v.begin()
+        app.draw(s,fast.Env {},mut v)
+        assert v.node_count() > plain+100
+        assert app.takes_depth(s.doc.layers[0]) == depth
+    }
+}

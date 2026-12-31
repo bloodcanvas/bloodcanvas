@@ -1,0 +1,465 @@
+{
+  "id": "mobile-shop", "title": "手机购物：陶瓷小店", "when": "少量精选商品，从浏览到下单成功。", "character": "陶土、米白和灰绿，商品直接摆在架子上；价格和名称放在架下，不套卡片。",
+  "palette": [
+    "#2B211B",
+    "#FFFFFF",
+    "#FFFDF8",
+    "#F4ECE2",
+    "#E9DED1",
+    "#75665A",
+    "#B24C2C",
+    "#EFD9C9",
+    "#D3DDD3",
+    "#48685F",
+    "#F6EEE4"
+  ],
+  "submit": {
+    "intent": "陶瓷小店购物，四屏",
+    "screens": [
+      {
+        "name": "本周出窑", "background": "#FFFFFF", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "justify": "between", "width": "fill", "padding": [48, 24, 0, 24], "gap": 0,
+            "children": [
+              {"type": "text", "text": "窑边", "size": 20, "color": "#2B211B"},
+              {
+                "type": "column", "height": 44, "justify": "center", "link": "确认订单", "gap": 0,
+                "children": [
+                  {
+                    "type": "frame", "direction": "free", "width": 32, "height": 32,
+                    "children": [
+                      {"type": "icon", "icon": "shopping-bag", "size": 24, "color": "#2B211B", "x": 0, "y": 6},
+                      {
+                        "type": "frame", "x": 14, "y": 0, "width": 18, "height": 18, "radius": 9, "fill": "#B24C2C",
+                        "align": "center", "justify": "center",
+                        "children": [{"type": "text", "text": "2", "size": 13, "weight": 600, "color": "#FFFFFF"}]
+                      }
+                    ]
+                  }
+                ],
+                "width": 44, "align": "end"
+              }
+            ]
+          },
+          {
+            "type": "column", "gap": 24, "padding": [16, 24, 24, 24],
+            "children": [
+              {"type": "text", "text": "本周出窑\n五件", "size": 40, "line_height": 1.2, "color": "#2B211B"},
+              {"type": "text", "text": "3 月 9 日烧成，每件只有十来个。", "size": 16, "color": "#75665A"}
+            ]
+          },
+          {
+            "type": "frame", "direction": "free", "width": "fill", "height": 208, "fill": "#EFD9C9",
+            "children": [
+              {"type": "rect", "x": 68, "y": 32, "width": 28, "height": 72, "fill": "#B24C2C"},
+              {"type": "rect", "x": 63, "y": 32, "width": 38, "height": 8, "fill": "#B24C2C", "radius": 4},
+              {"type": "rect", "x": 40, "y": 84, "width": 84, "height": 108, "fill": "#B24C2C", "radius": 38},
+              {"type": "rect", "x": 56, "y": 172, "width": 50, "height": 20, "fill": "#B24C2C", "radius": 4},
+              {"type": "rect", "x": 40, "y": 129, "width": 84, "height": 6, "fill": "#FFFDF8"},
+              {"type": "rect", "x": 40, "y": 141, "width": 84, "height": 3, "fill": "#FFFDF8"},
+              {"type": "rect", "x": 190, "y": 184, "width": 32, "height": 8, "fill": "#2B211B"},
+              {"type": "rect", "x": 158, "y": 136, "width": 96, "height": 50, "fill": "#2B211B", "radius": 25},
+              {"type": "rect", "x": 158, "y": 136, "width": 96, "height": 25, "fill": "#2B211B"},
+              {"type": "rect", "x": 158, "y": 136, "width": 96, "height": 6, "fill": "#EFD9C9"},
+              {
+                "type": "ellipse", "x": 322, "y": 134, "width": 40, "height": 40, "fill": "#EFD9C9", "stroke": "#FFFDF8",
+                "stroke_width": 9
+              },
+              {"type": "rect", "x": 278, "y": 120, "width": 64, "height": 72, "fill": "#FFFDF8", "radius": 8},
+              {"type": "rect", "x": 278, "y": 136, "width": 64, "height": 5, "fill": "#B24C2C"},
+              {"type": "rect", "x": 0, "y": 192, "width": 390, "height": 16, "fill": "#2B211B"}
+            ]
+          },
+          {
+            "type": "row", "gap": 8, "padding": [12, 24, 24, 24], "width": "fill", "align": "center",
+            "children": [
+              {
+                "type": "column", "gap": 8, "width": 110, "link": "长颈花瓶", "height": 56, "justify": "center",
+                "children": [
+                  {"type": "text", "text": "长颈花瓶", "size": 16, "weight": 500, "color": "#2B211B"},
+                  {"type": "text", "text": "¥268", "size": 14, "color": "#75665A"}
+                ]
+              },
+              {
+                "type": "column", "gap": 8, "width": 108,
+                "children": [
+                  {"type": "text", "text": "阔口碗", "size": 16, "weight": 500, "color": "#2B211B"},
+                  {"type": "text", "text": "¥88", "size": 14, "color": "#75665A"}
+                ]
+              },
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "矮把杯", "size": 16, "weight": 500, "color": "#2B211B"},
+                  {"type": "text", "text": "¥76", "size": 14, "color": "#75665A"}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "frame", "direction": "free", "width": "fill", "height": 176, "fill": "#D3DDD3",
+            "children": [
+              {"type": "rect", "x": 117, "y": 54, "width": 14, "height": 14, "fill": "#2B211B", "radius": 7},
+              {"type": "rect", "x": 89, "y": 66, "width": 69, "height": 12, "fill": "#2B211B", "radius": 4},
+              {
+                "type": "ellipse", "x": 48, "y": 88, "width": 48, "height": 48, "fill": "#D3DDD3", "stroke": "#48685F",
+                "stroke_width": 9
+              },
+              {"type": "rect", "x": 166, "y": 94, "width": 34, "height": 12, "fill": "#48685F", "radius": 4},
+              {"type": "rect", "x": 188, "y": 80, "width": 12, "height": 24, "fill": "#48685F", "radius": 4},
+              {"type": "rect", "x": 72, "y": 76, "width": 104, "height": 84, "fill": "#48685F", "radius": 30},
+              {"type": "rect", "x": 262, "y": 148, "width": 80, "height": 10, "fill": "#FFFFFF", "radius": 4},
+              {"type": "rect", "x": 262, "y": 136, "width": 88, "height": 10, "fill": "#B24C2C", "radius": 4},
+              {"type": "rect", "x": 262, "y": 124, "width": 80, "height": 10, "fill": "#FFFFFF", "radius": 4},
+              {"type": "rect", "x": 262, "y": 112, "width": 88, "height": 10, "fill": "#2B211B", "radius": 4},
+              {"type": "rect", "x": 0, "y": 160, "width": 390, "height": 16, "fill": "#2B211B"}
+            ]
+          },
+          {
+            "type": "row", "gap": 8, "padding": [16, 24, 32, 24], "width": "fill",
+            "children": [
+              {
+                "type": "column", "gap": 8, "width": 196,
+                "children": [
+                  {"type": "text", "text": "侧提茶壶", "size": 16, "weight": 500, "color": "#2B211B"},
+                  {"type": "text", "text": "¥320", "size": 14, "color": "#75665A"}
+                ]
+              },
+              {
+                "type": "column", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "平盘，四只一套", "size": 16, "weight": 500, "color": "#2B211B"},
+                  {"type": "text", "text": "¥196", "size": 14, "color": "#75665A"}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "长颈花瓶", "background": "#FFFFFF", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "frame", "direction": "free", "width": "fill", "height": 384, "fill": "#EFD9C9",
+            "children": [
+              {"type": "rect", "x": 169, "y": 64, "width": 52, "height": 115, "fill": "#B24C2C"},
+              {"type": "rect", "x": 164, "y": 64, "width": 62, "height": 8, "fill": "#B24C2C", "radius": 4},
+              {"type": "rect", "x": 116, "y": 159, "width": 158, "height": 201, "fill": "#B24C2C", "radius": 75},
+              {"type": "rect", "x": 147, "y": 340, "width": 94, "height": 20, "fill": "#B24C2C", "radius": 4},
+              {"type": "rect", "x": 116, "y": 251, "width": 158, "height": 6, "fill": "#FFFDF8"},
+              {"type": "rect", "x": 116, "y": 263, "width": 158, "height": 3, "fill": "#FFFDF8"},
+              {"type": "rect", "x": 0, "y": 360, "width": 390, "height": 24, "fill": "#2B211B"},
+              {
+                "type": "column", "width": 44, "height": 44, "justify": "center", "action": "back", "gap": 0,
+                "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#2B211B"}], "x": 12, "y": 48
+              },
+              {"type": "rect", "x": 328, "y": 64, "width": 2, "height": 296, "fill": "#2B211B"},
+              {"type": "rect", "x": 322, "y": 64, "width": 14, "height": 2, "fill": "#2B211B"},
+              {"type": "rect", "x": 322, "y": 358, "width": 14, "height": 2, "fill": "#2B211B"},
+              {"type": "text", "text": "24 cm", "size": 14, "x": 278, "y": 80, "width": 46, "color": "#2B211B"}
+            ]
+          },
+          {
+            "type": "column", "gap": 16, "padding": 24,
+            "children": [
+              {
+                "type": "row", "width": "fill", "gap": 0,
+                "children": [
+                  {"type": "text", "text": "长颈花瓶", "size": 28, "width": "fill", "color": "#2B211B"},
+                  {"type": "text", "text": "¥268", "size": 28, "color": "#2B211B"}
+                ]
+              },
+              {"type": "text", "text": "手工拉坯，釉色深浅每只都不一样。瓶口不大，插两三枝刚好。", "size": 16, "color": "#75665A", "line_height": 1.6}
+            ]
+          },
+          {
+            "type": "column", "gap": 12, "padding": [0, 24],
+            "children": [
+              {"type": "text", "text": "釉色", "size": 14, "color": "#2B211B"},
+              {
+                "type": "row", "gap": 8, "width": "fill",
+                "children": [
+                  {"type": "button", "text": "赤陶", "width": 96, "height": 44, "fill": "#2B211B", "color": "#FFFFFF", "radius": 10},
+                  {"type": "button", "text": "月白", "width": 96, "height": 44, "fill": "#F4ECE2", "radius": 10, "color": "#2B211B"},
+                  {
+                    "type": "button", "text": "墨黑 · 售完", "width": "fill", "height": 44, "fill": "#F4ECE2", "color": "#75665A",
+                    "radius": 10, "opacity": 40
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "row", "gap": 12, "padding": [24, 24, 32, 24], "width": "fill",
+            "children": [
+              {
+                "type": "column", "gap": 8, "width": 112,
+                "children": [
+                  {"type": "text", "text": "还剩 3 只", "size": 14, "color": "#2B211B"},
+                  {"type": "text", "text": "满 200 免运费", "size": 13, "color": "#75665A"}
+                ]
+              },
+              {
+                "type": "button", "text": "放进购物袋", "width": "fill", "height": 56, "fill": "#B24C2C", "color": "#FFFFFF",
+                "radius": 10, "link": "确认订单", "icon": "shopping-bag"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "确认订单", "background": "#FFFFFF", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "padding": [48, 24, 8, 12], "gap": 4,
+            "children": [
+              {
+                "type": "column", "width": 44, "height": 44, "justify": "center", "action": "back", "gap": 0,
+                "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#2B211B"}]
+              },
+              {"type": "text", "text": "确认订单", "size": 20, "color": "#2B211B"}
+            ]
+          },
+          {
+            "type": "column", "padding": [0, 24, 16, 24], "gap": 0,
+            "children": [
+              {
+                "type": "row", "gap": 16, "width": "fill", "height": 88,
+                "children": [
+                  {
+                    "type": "frame", "direction": "free", "width": 72, "height": 72, "fill": "#EFD9C9",
+                    "children": [
+                      {"type": "rect", "x": 31, "y": 8, "width": 9, "height": 40, "fill": "#B24C2C"},
+                      {"type": "rect", "x": 26, "y": 8, "width": 19, "height": 8, "fill": "#B24C2C", "radius": 4},
+                      {"type": "rect", "x": 22, "y": 28, "width": 28, "height": 40, "fill": "#B24C2C", "radius": 10},
+                      {"type": "rect", "x": 27, "y": 48, "width": 16, "height": 20, "fill": "#B24C2C", "radius": 4}
+                    ]
+                  },
+                  {
+                    "type": "column", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "长颈花瓶", "weight": 500, "color": "#2B211B"},
+                      {"type": "text", "text": "赤陶 · 1 只", "size": 13, "color": "#75665A"}
+                    ]
+                  },
+                  {"type": "text", "text": "¥268", "size": 16, "weight": 600, "color": "#2B211B"}
+                ]
+              },
+              {"type": "line", "fill": "#E9DED1"},
+              {
+                "type": "row", "gap": 16, "width": "fill", "height": 88,
+                "children": [
+                  {
+                    "type": "frame", "direction": "free", "width": 72, "height": 72, "fill": "#D3DDD3",
+                    "children": [
+                      {"type": "rect", "x": 27, "y": 52, "width": 17, "height": 8, "fill": "#2B211B"},
+                      {"type": "rect", "x": 10, "y": 28, "width": 52, "height": 26, "fill": "#2B211B", "radius": 13},
+                      {"type": "rect", "x": 10, "y": 28, "width": 52, "height": 13, "fill": "#2B211B"}
+                    ]
+                  },
+                  {
+                    "type": "column", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "阔口碗", "weight": 500, "color": "#2B211B"},
+                      {"type": "text", "text": "墨黑 · 2 只", "size": 13, "color": "#75665A"}
+                    ]
+                  },
+                  {"type": "text", "text": "¥176", "size": 16, "weight": 600, "color": "#2B211B"}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row", "padding": 24, "fill": "#F6EEE4", "width": "fill", "gap": 16,
+            "children": [
+              {"type": "icon", "icon": "map-pin", "size": 24, "color": "#B24C2C"},
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [
+                  {"type": "text", "text": "送到", "size": 14, "color": "#75665A"},
+                  {"type": "text", "text": "许言  138 0000 0000", "size": 16, "weight": 500, "color": "#2B211B"},
+                  {"type": "text", "text": "云栖路 26 号 3 幢 501，放门口即可", "size": 14, "line_height": 1.5, "color": "#2B211B"}
+                ]
+              },
+              {"type": "icon", "icon": "chevron-right", "size": 20, "color": "#75665A"}
+            ]
+          },
+          {
+            "type": "column", "gap": 16, "padding": 24,
+            "children": [
+              {
+                "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                "children": [
+                  {"type": "text", "text": "商品 3 件", "size": 14, "color": "#75665A"},
+                  {
+                    "type": "column", "gap": 8, "align": "end",
+                    "children": [{"type": "text", "text": "¥444", "size": 16, "weight": 600, "color": "#2B211B"}]
+                  }
+                ]
+              },
+              {
+                "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                "children": [
+                  {"type": "text", "text": "运费", "size": 14, "color": "#75665A"},
+                  {
+                    "type": "column", "gap": 8, "align": "end",
+                    "children": [
+                      {
+                        "type": "row", "gap": 8,
+                        "children": [
+                          {"type": "icon", "icon": "truck", "size": 16, "color": "#75665A"},
+                          {"type": "text", "text": "免运费", "size": 16, "color": "#2B211B"}
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "row", "justify": "between", "width": "fill", "align": "start", "gap": 0,
+                "children": [
+                  {"type": "text", "text": "易碎包装", "size": 14, "color": "#75665A"},
+                  {
+                    "type": "column", "gap": 8, "align": "end",
+                    "children": [
+                      {
+                        "type": "row", "gap": 8,
+                        "children": [
+                          {"type": "icon", "icon": "gift", "size": 16, "color": "#75665A"},
+                          {"type": "text", "text": "赠送", "size": 16, "color": "#2B211B"}
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "gap": 16, "padding": [0, 24, 32, 24],
+            "children": [
+              {"type": "line", "fill": "#2B211B"},
+              {
+                "type": "row", "justify": "between", "width": "fill", "padding": [16, 0, 0, 0], "gap": 0,
+                "children": [
+                  {"type": "text", "text": "一共", "size": 16, "color": "#2B211B"},
+                  {"type": "text", "text": "¥444", "size": 40, "color": "#2B211B"}
+                ]
+              },
+              {
+                "type": "button", "text": "提交订单", "width": "fill", "height": 56, "fill": "#B24C2C", "color": "#FFFFFF",
+                "radius": 10, "link": "下单成功"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "下单成功", "background": "#FFFFFF", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "frame", "direction": "free", "width": "fill", "height": 320, "fill": "#EFD9C9",
+            "children": [
+              {"type": "rect", "x": 95, "y": 136, "width": 200, "height": 168, "fill": "#B24C2C", "radius": 4},
+              {"type": "rect", "x": 95, "y": 136, "width": 200, "height": 28, "fill": "#2B211B", "radius": 4},
+              {"type": "rect", "x": 181, "y": 136, "width": 28, "height": 168, "fill": "#FFFDF8"},
+              {"type": "rect", "x": 221, "y": 240, "width": 56, "height": 40, "fill": "#FFFDF8", "radius": 2},
+              {"type": "rect", "x": 229, "y": 250, "width": 40, "height": 4, "fill": "#2B211B"},
+              {"type": "rect", "x": 229, "y": 260, "width": 28, "height": 4, "fill": "#2B211B"},
+              {"type": "rect", "x": 0, "y": 304, "width": 390, "height": 16, "fill": "#2B211B"},
+              {"type": "rect", "x": 183, "y": 36, "width": 23, "height": 52, "fill": "#FFFFFF"},
+              {"type": "rect", "x": 178, "y": 36, "width": 33, "height": 8, "fill": "#FFFFFF", "radius": 4},
+              {"type": "rect", "x": 160, "y": 68, "width": 70, "height": 68, "fill": "#FFFFFF", "radius": 31},
+              {"type": "rect", "x": 174, "y": 116, "width": 42, "height": 20, "fill": "#FFFFFF", "radius": 4},
+              {"type": "rect", "x": 160, "y": 93, "width": 70, "height": 6, "fill": "#B24C2C"},
+              {"type": "rect", "x": 160, "y": 105, "width": 70, "height": 3, "fill": "#B24C2C"}
+            ]
+          },
+          {
+            "type": "column", "gap": 12, "padding": [24, 24, 24, 24],
+            "children": [
+              {"type": "text", "text": "下单成功，\n我们去打包了。", "size": 28, "line_height": 1.3, "color": "#2B211B"},
+              {"type": "text", "text": "订单 0312-0846 · 已付 ¥444", "size": 14, "color": "#75665A"}
+            ]
+          },
+          {
+            "type": "column", "gap": 0, "padding": [0, 24],
+            "children": [
+              {
+                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                "children": [
+                  {
+                    "type": "column", "align": "center", "width": 16, "gap": 0,
+                    "children": [
+                      {"type": "circle", "size": 16, "fill": "#B24C2C", "stroke": "#2B211B", "stroke_width": 2},
+                      {"type": "line", "fill": "#2B211B", "width": 2, "height": 40}
+                    ]
+                  },
+                  {
+                    "type": "column", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "今天下午装箱", "size": 16, "weight": 500, "color": "#2B211B"},
+                      {"type": "text", "text": "会垫三层纸，写上“易碎”", "size": 14, "color": "#75665A"}
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                "children": [
+                  {
+                    "type": "column", "align": "center", "width": 16, "gap": 0,
+                    "children": [
+                      {"type": "circle", "size": 16, "fill": "#FFFFFF", "stroke": "#2B211B", "stroke_width": 2},
+                      {"type": "line", "fill": "#2B211B", "width": 2, "height": 40}
+                    ]
+                  },
+                  {
+                    "type": "column", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "明天寄出", "size": 16, "weight": 500, "color": "#2B211B"},
+                      {"type": "text", "text": "寄出后发短信告诉你单号", "size": 14, "color": "#75665A"}
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "row", "gap": 16, "align": "start", "width": "fill",
+                "children": [
+                  {
+                    "type": "column", "align": "center", "width": 16, "gap": 0,
+                    "children": [{"type": "circle", "size": 16, "fill": "#FFFFFF", "stroke": "#2B211B", "stroke_width": 2}]
+                  },
+                  {
+                    "type": "column", "gap": 8, "width": "fill",
+                    "children": [
+                      {"type": "text", "text": "3 月 15 日前送到", "size": 16, "weight": 500, "color": "#2B211B"},
+                      {"type": "text", "text": "云栖路 26 号 3 幢 501", "size": 14, "color": "#75665A"}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "row", "gap": 12, "padding": [24, 24, 32, 24], "width": "fill",
+            "children": [
+              {
+                "type": "button", "text": "改地址", "width": 112, "height": 56, "fill": "#F4ECE2", "radius": 10, "link": "确认订单",
+                "color": "#2B211B"
+              },
+              {
+                "type": "button", "text": "继续逛", "width": "fill", "height": 56, "fill": "#B24C2C", "color": "#FFFFFF",
+                "radius": 10, "action": "reset"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,65 @@
+namespace app.tests
+
+fn shape_over(mut r:Rig,x:f32,y:f32,mods:u32) -> str {
+    move_to(mut r,on_screen(r,x,y),mods)
+    r.p.s.touch.it.shape.clone()
+}
+
+test "the pointer shows which way each handle goes" {
+    let r = rig([boxed(100,100,120,80)])
+    assert shape_over(mut r,100.0,100.0,0) == ""
+    click(mut r,on_screen(r,160.0,140.0),0)
+    let bad = ""
+    for (x,y,want) in [(100.0f32,100.0f32,"nwse"),(220.0,180.0,"nwse"),(220.0,100.0,"nesw"),(100.0,180.0,"nesw"),(160.0,100.0,"ns"),(160.0,180.0,"ns"),(100.0,140.0,"ew"),(220.0,140.0,"ew"),(160.0,140.0,""),(400.0,500.0,"")] {
+        let got = shape_over(mut r,x,y,0)
+        if got != want { bad.push("$x $y: $got, wanted $want; ") }
+    }
+    assert bad == ""
+}
+
+test "the pointer keeps the shape of a handle while it is dragged, however far the hand goes" {
+    let r = rig([boxed(100,100,120,80)])
+    click(mut r,on_screen(r,160.0,140.0),0)
+    down(mut r,on_screen(r,220.0,140.0),0)
+    assert shape_over(mut r,300.0,400.0,0) == "ew"
+    up(mut r,on_screen(r,300.0,400.0),0)
+    assert r.p.s.touch.it.shape == ""
+}
+
+test "tools, the space bar and option have a pointer of their own" {
+    let r = rig([boxed(100,100,120,80)])
+    for (tool,want) in [("rect","cross"),("ellipse","cross"),("text","text"),("hand","hand"),("","")] {
+        tell(mut r.p,.Tool(tool.clone()))
+        assert shape_over(mut r,300.0,300.0,0) == want
+        assert shape_over(mut r,301.0,300.0,0) == want
+    }
+    assert shape_over(mut r,160.0,140.0,OPT) == "copy" && shape_over(mut r,300.0,300.0,OPT) == ""
+    click(mut r,on_screen(r,300.0,300.0),0)
+    key(mut r,32,0)
+    assert r.p.s.touch.it.shape == "hand"
+    down(mut r,on_screen(r,300.0,300.0),0)
+    assert r.p.s.touch.it.shape == "grab"
+    up(mut r,on_screen(r,300.0,300.0),0)
+    assert r.p.s.touch.it.shape == "hand"
+    host(mut r,ui.engine.EV_KEY_UP,0,32,0)
+    assert r.p.s.touch.it.shape == ""
+}
+
+test "a shape is told once, and its answer neither says nor changes anything" {
+    let r = rig([boxed(100,100,120,80)])
+    click(mut r,on_screen(r,160.0,140.0),0)
+    let e = ui.InputEvent { x:0.0,y:0.0,rect:ui.Rect.new(0.0,0.0,480.0,600.0),kind:.Move,mods:ui.Mods {},time_ns:0 }
+    r.p.s.cx = 240.0; r.p.s.cy = 300.0
+    e.x = 220.0; e.y = 140.0
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut r.p.s,.Canvas(e.clone(),ui.Id.none()),mut fx)
+    app.on(mut r.p.s,.Canvas(e.clone(),ui.Id.none()),mut fx)
+    let told = ""
+    for a in fx.asks { if a is .Asset { name } { told.push("$name;") } }
+    assert told == "bc-pointer/ew;"
+    r.p.s.note.it = "说明"
+    let was = r.p.s.turn.it
+    send(mut r.p.s,.Device(.No { name:"bc-pointer/ew",why:.Missing }))
+    send(mut r.p.s,.Device(.Asset { name:"bc-pointer/ew",bytes:[] }))
+    assert r.p.s.note.it == "说明" && r.p.s.turn.it == was
+}

@@ -1,0 +1,103 @@
+namespace app
+
+// Where the keyboard is, and what it does on the canvas.
+
+/// The box for the words under edit on the canvas.
+fn typing_id() -> ui.Id { ui.key("studio").child("desk").child("stage").child("words").child("place").child("line").child("field") }
+
+// The layers beside layer `i`: those in the same group, or all that lie on the board itself.
+fn beside_layer(d:Board,i:u64) -> Vec<u64> {
+    let up = parent_index(d,i)
+    let out:Vec<u64> = []
+    for j in 0..d.layers.len() { if parent_index(d,j) == up && layer_editable(d,j) { out.push(j) } }
+    out
+}
+
+fn first_in(d:Board,group:u64) -> u64 {
+    for j in 0..d.layers.len() { if parent_index(d,j) == group && layer_editable(d,j) { return j } }
+    256
+}
+
+/// One step through what is on the board: "out" to what holds it, "in" to its first part, "next" and "last" beside it.
+fn walk(mut s:State,way:str,mut fx:fast.Fx<Msg>) {
+    let some = count(s) > 0 && s.pick < s.doc.layers.len()
+    if way == "out" {
+        if some {
+            let up = parent_index(s.doc,s.pick)
+            choose(mut s,up)
+            s.shell.it.board = up == 256
+            return
+        }
+        choose(mut s,256)
+        s.shell.it.board = false
+        s.shell.it.pages.clear()
+        s.shell.it.props = false
+        return
+    }
+    if way == "in" {
+        if some && (s.doc.layers[s.pick].kind == "text" || s.doc.layers[s.pick].kind == "button") {
+            if !layer_editable(s.doc,s.pick) { return }
+            let i = s.pick
+            choose(mut s,i)
+            s.touch.it.typing = s.doc.layers[i].id
+            s.touch.it.depth = 0
+            fx.ui.focus(typing_id())
+            return
+        }
+        let i = first_in(s.doc,if some { s.pick } else { 256 })
+        if i != 256 { choose(mut s,i); s.shell.it.board = false }
+        return
+    }
+    if !some { walk(mut s,"in",mut fx); return }
+    let all = beside_layer(s.doc,s.pick)
+    let n = all.len()
+    for k in 0..n {
+        if all[k] == s.pick { choose(mut s,all[if way == "next" { (k+1)%n } else { (k+n-1)%n }]); return }
+    }
+}
+
+/// What Escape does on the canvas: always the one last thing taken back.
+fn escape(s:State) -> Msg {
+    if !s.tool.it.is_empty() { return Msg.Tool("") }
+    if count(s) > 0 || s.shell.it.board || !s.shell.it.pages.is_empty() { return Msg.Ui(.Deselect) }
+    if s.sticky.it != 0 { return Msg.Ui(.Deselect) }
+    if s.log_view.it.open { return Msg.Log(.Open(false)) }
+    if panel_open(s) && s.tab.it != "" { return Msg.Tab("") }
+    if panel_open(s) { return Msg.Ui(.Props(false)) }
+    Msg.Tool("")
+}
+
+// After these the canvas has the keyboard, so the next key does what a person means by it.
+fn to_canvas(s:State,msg:Msg,menu:str) -> bool {
+    let shut = !in_box(s) && !menu.is_empty() && s.shell.it.menu.is_empty() && menu != "talks" && !menu.starts_with("models")
+    shut || msg is .TakeItem(_) || msg is .DropItem(_) || msg is .AcceptChanges || msg is .RejectChanges || msg is .Ui(.Keep(_))
+        || msg is .Ui(.Open(_,_)) || msg is .Ui(.Start(_)) || (msg is .Play(id) && id == 0)
+        || (msg is .Ui(.QuickSend) && s.link.it.online && !s.shell.it.quick.trim().is_empty())
+}
+
+fn moves_view(msg:Msg) -> bool { msg is .Pan(_,_) || msg is .Zoom(_,_,_) || (msg is .Canvas(e,_) && e.kind is .Wheel { .. }) }
+
+// What floats beside the selection waits until the view rests, and then finds its place again.
+fn view_moves(mut s:State,mut fx:fast.Fx<Msg>) {
+    s.shell.it.moves += 1
+    if s.shell.it.moving {
+        // Drawing every letter in the size of every step takes longer than a frame has. So the letters
+        // of the step before are shown larger or smaller, and drawn again only when they are twice off.
+        let has = s.shell.it.letters
+        if has == 0 || s.zoom > has*2 || has > s.zoom*2 { s.shell.it.letters = s.zoom }
+        return
+    }
+    s.shell.it.moving = true
+    fx.ui.after(std.time.millis(180),Msg.Ui(.Still(s.shell.it.moves)))
+}
+
+/// How much larger than drawn the letters on the canvas are shown.
+fn stretched(s:State) -> f32 { if s.shell.it.letters == 0 { 1.0 } else { s.zoom.to_f32()/s.shell.it.letters.to_f32() } }
+
+fn view_rests(mut s:State,n:u64,mut fx:fast.Fx<Msg>) {
+    if n != s.shell.it.moves { fx.ui.after(std.time.millis(180),Msg.Ui(.Still(s.shell.it.moves))); return }
+    s.shell.it.moving = false
+    s.shell.it.letters = 0
+    // Words half written there go on where they stopped.
+    if !s.shell.it.quick.is_empty() && quick_shown(s) { fx.ui.focus(quick_id()) }
+}

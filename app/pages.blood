@@ -1,0 +1,92 @@
+namespace app
+
+// Several boards picked together, so that one sentence can change them all.
+
+/// As many as one change can hold.
+const MOST_PICKED:u64 = 12
+
+fn holds(all:Vec<u64>,id:u64) -> bool {
+    for k in all { if k == id { return true } }
+    false
+}
+
+/// The boards picked together, or none when it is one board or layers.
+fn picked_pages(s:State) -> Vec<u64> {
+    let out:Vec<u64> = []
+    if !s.shell.it.board || count(s) > 0 || !holds(s.shell.it.pages,s.active) { return out }
+    for id in s.shell.it.pages { if has_frame(s,id) { out.push(id) } }
+    if out.len() < 2 { out.clear() }
+    out
+}
+
+/// The same, and a single board that was picked itself.
+fn some_pages(s:State) -> Vec<u64> {
+    let out = picked_pages(s)
+    if out.is_empty() && s.shell.it.board && count(s) == 0 { out.push(s.active) }
+    out
+}
+
+/// No layers are selected any more. One of the boards is open.
+fn pick_pages(mut s:State,ids:Vec<u64>) {
+    let all = ids.clone()
+    if all.len() > MOST_PICKED { all.truncate(MOST_PICKED); s.note.it = "一次最多选 $MOST_PICKED 个画板" }
+    if all.is_empty() { s.shell.it.pages.clear(); s.shell.it.board = false; return }
+    if !holds(all,s.active) { activate(mut s,all[0]) }
+    choose(mut s,256)
+    s.shell.it.board = true
+    s.shell.it.pages = if all.len() > 1 { move all } else { [] }
+}
+
+// The board under the press is open by now. It joins the picked ones, or leaves them.
+fn toggle_page(mut s:State,mut g:Gesture) {
+    let all:Vec<u64> = []
+    for id in g.base_pages { if id != s.active { all.push(id) } }
+    if !holds(g.base_pages,s.active) { all.push(s.active) }
+    pick_pages(mut s,all)
+    g.kind = if all.is_empty() { "focus" } else { "pages" }
+}
+
+/// The board at a point of the canvas, 0 for none.
+fn page_at(s:State,x:f32,y:f32) -> u64 {
+    if on_board(x,y,s.bx,s.by,s.doc) { return s.active }
+    for f in s.others { if on_board(x,y,f.x,f.y,f.board) { return f.id } }
+    0
+}
+
+fn on_board(x:f32,y:f32,bx:i32,by:i32,d:Board) -> bool { x >= bx.to_f32() && x < (bx+d.w).to_f32() && y >= by.to_f32() && y < (by+d.h).to_f32() }
+
+// A box picks boards once it touches two, or holds one completely. Else it is about layers.
+fn boxed_pages(s:State,g:Gesture) -> Vec<u64> {
+    let a = Bounds { x:g.area.x+s.bx,y:g.area.y+s.by,r:g.area.r+s.bx,b:g.area.b+s.by }
+    let hit:Vec<(i32,i32,u64)> = []
+    let whole = !g.base_pages.is_empty()
+    let all:Vec<(i32,i32,i32,i32,u64)> = [(s.bx,s.by,s.bx+s.doc.w,s.by+s.doc.h,s.active)]
+    for f in s.others { all.push((f.x,f.y,f.x+f.board.w,f.y+f.board.h,f.id)) }
+    for (x,y,r,b,id) in all {
+        if a.x >= r || a.r <= x || a.y >= b || a.b <= y { continue }
+        if a.x <= x && a.r >= r && a.y <= y && a.b >= b { whole = true }
+        hit.push((x,y,id))
+    }
+    if hit.is_empty() && !g.base_pages.is_empty() { return g.base_pages.clone() }
+    if hit.is_empty() || (hit.len() < 2 && !whole) { return [] }
+    // From left to right, as they are read.
+    hit.sort()
+    let out = g.base_pages.clone()
+    for (_,_,id) in hit { if !holds(out,id) { out.push(id) } }
+    out
+}
+
+/// Whether a board stands out on the canvas: picked, under the box being drawn, or just the open one.
+fn page_marked(s:State,id:u64) -> bool {
+    if !s.gesture.it.is_empty() && !s.gesture.it[0].pages.is_empty() { return holds(s.gesture.it[0].pages,id) }
+    id == s.active || (s.shell.it.pages.len() > 0 && s.shell.it.board && holds(s.shell.it.pages,id))
+}
+
+// Said in words too, because pages have no scope of their own.
+fn only_pages(s:State) -> str {
+    let names = ""
+    let all = picked_pages(s)
+    if all.is_empty() { all.push(s.active) }
+    for id in all { let d = board_of(s,id) ?? continue; names.push("「${frame_name(d,id)}」") }
+    "只改画板$names："
+}

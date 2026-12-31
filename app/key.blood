@@ -1,0 +1,379 @@
+namespace app
+
+// The built-in assistant with the person's own key, see docs/v1-builtin.md. The key is typed into a secret field, lies in
+// the system's safe storage and goes to the local server on this computer. `State` keeps only which service it is for.
+
+const BUILTIN:str = "builtin"
+// What the key is called in the safe storage. The service is part of it, so a key never goes to another one.
+const SAFE_NAME:str = "builtin-"
+const SAFE_PROBE:str = "builtin-probe"
+const KEY_FIELD:f32 = 36.0
+
+@derive(std.Json)
+pub struct Shop { pub id:str = "",pub name:str = "",pub page:str = "" }
+
+@derive(std.Json)
+struct Own { services:Vec<Shop> = [],service:str = "",ready:bool = false,checking:bool = false,failed:str = "",say:str = "" }
+
+@derive(std.Json)
+struct Owned { builtin:Own = Own {} }
+
+@derive(std.Json)
+struct NewKey { do:str,service:str,key:str,check:bool }
+
+fn shop_with(s:State,id:str) -> Option<Shop> {
+    for one in s.link.it.shops { if one.id == id { return .Some(one.clone()) } }
+    .None
+}
+
+fn shop_name(s:State,id:str) -> str { if shop_with(s,id) is .Some(one) { one.name.clone() } else { "该服务" } }
+
+fn own_there(s:State) -> bool { !s.link.it.shops.is_empty() && helper_with(s,BUILTIN) is .Some(_) }
+
+/// Whether the key is on its way, looked up or checked.
+pub fn key_busy(s:State) -> bool {
+    let k = s.link.it
+    !k.key_call.is_empty() || !k.key_sent.is_empty() || k.key_asked || k.key_checks
+}
+
+/// Whether the built-in assistant shows the form and not its models.
+pub fn key_open(s:State) -> bool {
+    let h = helper_with(s,BUILTIN) ?? return false
+    own_there(s) && (!h.ready || s.link.it.key_new)
+}
+
+fn key_shown(s:State) -> bool { s.shell.it.who == BUILTIN && key_open(s) }
+
+/// What went wrong with the key that is typed, or with the one that was kept.
+pub fn key_says(s:State) -> str {
+    let k = s.link.it
+    if key_busy(s) { return "" }
+    if !k.key_note.is_empty() { return k.key_note.clone() }
+    // That was about another service.
+    if k.key_failed.is_empty() { return "" }
+    // The server may go on with the key before, so `key_service` does not say whose failure it is.
+    let whose = if !k.key_tried.is_empty() { k.key_tried.clone() } else if k.key_new { "" } else { k.key_service.clone() }
+    if whose != k.key_shop { return "" }
+    if !k.key_say.is_empty() { return k.key_say.clone() }
+    let name = shop_name(s,k.key_shop)
+    match k.key_failed {
+        "refused" => "${apart("",name,"不认这个密钥。")}看看有没有复制完整。"
+        "funds" => "密钥是对的，但余额不足。充值后再点一次保存。"
+        "region" => apart("",name,"在你所在的地区不能用，换一家服务试试。")
+        "offline" => "${apart("连不上",name,"")}。检查网络或代理，然后再点一次保存。"
+        _ => apart("",name,"没有回应，过一会儿再点一次保存。")
+    }
+}
+
+/// Who gets the money, and where the key lies. Only what is true on this computer.
+pub fn key_promise(s:State) -> str {
+    if s.link.it.key_unsafe { "用你自己的密钥，费用由该服务收取。这里存不了密钥，关闭应用后要重新填。" } else { "用你自己的密钥，费用由该服务收取；密钥存在系统钥匙串。" }
+}
+
+/// The small line below its name on the left.
+fn key_line(s:State) -> str {
+    if key_busy(s) { return "正在检查密钥…" }
+    if !s.link.it.key_note.is_empty() || s.link.it.key_failed.is_empty() { return "填入密钥就能用" }
+    match s.link.it.key_failed { "refused" => "密钥不对","funds" => "余额不足","region" => "所在地区不能用","offline" => "连不上服务",_ => "服务没有回应" }
+}
+
+/// Whether the start page offers it beside installing Codex: nobody can draw, and a key would change that.
+pub fn key_way(s:State) -> bool { own_there(s) && nobody_ready(s) && !key_busy(s) && !setup_busy(s) && !need_now(s).say.is_empty() }
+
+// ---- to and from the server ----
+
+fn post_key(mut s:State,service:str,key:str,check:bool,mut fx:fast.Fx<Msg>) {
+    let body = std.json.encode<NewKey>(NewKey { do:"set",service:service.clone(),key:key.clone(),check })
+    s.link.it.key_call = bridge_call(mut s,"key","POST","/v1/key",body,15000,mut fx)
+    // An answer under way does not know of this yet.
+    s.link.it.state_call = ""
+}
+
+// What the server takes: one line of plain characters that needs no quoting.
+fn good_key(t:str) -> bool {
+    for i in 0..t.len() { let b = t.byte(i); if b <= 32 || b >= 127 || b == 34 || b == 92 { return false } }
+    !t.is_empty() && t.len() <= 512
+}
+
+fn save_key(mut s:State,mut fx:fast.Fx<Msg>) {
+    if key_busy(s) { return }
+    let shop = s.link.it.key_shop.clone()
+    let key = s.link.it.key.text().trim().clone()
+    s.link.it.key_failed = ""
+    s.link.it.key_note = if shop_with(s,shop) is .None { "先选一家服务。" } else if key.is_empty() { "先填入密钥。" } else if !good_key(key) { "这不像一个密钥，里面有空格或别的字符。重新复制一次。" } else if !s.link.it.online { "还没有连上本机服务，稍等再点一次。" } else { "" }
+    if !s.link.it.key_note.is_empty() { return }
+    s.link.it.key_sent = shop.clone()
+    s.link.it.key_tried = shop.clone()
+    post_key(mut s,shop,key,true,mut fx)
+}
+
+fn key_answer(mut s:State,ok:bool,body:[u8],mut fx:fast.Fx<Msg>) {
+    s.link.it.key_call = ""
+    let r = if ok && body.len() <= MOST_REPLY { fast.load<BridgeReply>(body) ?? BridgeReply {} } else { BridgeReply {} }
+    if !r.ok {
+        s.link.it.key_sent = ""
+        s.link.it.key_note = if r.error.is_empty() { "本机服务没有收下，再点一次保存。" } else { short(r.error,200) }
+    }
+    s.link.it.state_call = ""
+    ask_state(mut s,mut fx)
+}
+
+fn read_key(mut s:State,body:[u8],mut fx:fast.Fx<Msg>) {
+    let now = (fast.load<Owned>(body) ?? Owned {}).builtin
+    s.link.it.shops.clear()
+    for one in now.services { if s.link.it.shops.len() < 12 && plain_value(one.id,32) && one.page.starts_with("https://") { s.link.it.shops.push(Shop { id:one.id.clone(),name:short(one.name,24),page:short(one.page,200) }) } }
+    s.link.it.key_service = short(now.service,32)
+    s.link.it.key_checks = now.checking
+    s.link.it.key_failed = short(now.failed,16)
+    s.link.it.key_say = short(now.say,200)
+    if s.link.it.shops.is_empty() { s.link.it.key_sent = ""; return }
+    if s.link.it.key_shop.is_empty() { s.link.it.key_shop = if now.service.is_empty() { s.key_service.clone() } else { now.service.clone() } }
+    if now.checking { return }
+    let sent = std.mem.take(mut s.link.it.key_sent)
+    // With an earlier key that works the server goes on with that one, so "ready" alone says nothing about the new one.
+    if !now.failed.is_empty() { return }
+    if now.ready { if !sent.is_empty() && sent == now.service { key_works(mut s,sent,mut fx) }; return }
+    hand_over(mut s,mut fx)
+}
+
+// The server has none, because it or the app has just started. It gets the one that is here, once for each connection.
+fn hand_over(mut s:State,mut fx:fast.Fx<Msg>) {
+    if s.link.it.key_given || s.link.it.key_asked { return }
+    // Read anew even when it is here: another window may have removed it.
+    if plain_value(s.key_service,32) {
+        s.link.it.key_asked = true
+        fx.recall("$SAFE_NAME${s.key_service}")
+    } else { give_held(mut s,mut fx) }
+}
+
+fn give_held(mut s:State,mut fx:fast.Fx<Msg>) {
+    if s.link.it.key_held.is_empty() { return }
+    s.link.it.key_given = true
+    let (service,key) = (s.link.it.key_for.clone(),s.link.it.key_held.text())
+    post_key(mut s,service,key,false,mut fx)
+}
+
+// Only now it is worth keeping. The one before goes, so that none is left behind.
+fn key_works(mut s:State,service:str,mut fx:fast.Fx<Msg>) {
+    let key = s.link.it.key.text().trim().clone()
+    s.link.it.key_held.put(key)
+    s.link.it.key_for = service.clone()
+    s.link.it.key.clear()
+    s.link.it.key_new = false
+    s.link.it.key_note = ""
+    s.link.it.key_given = true
+    if !s.key_service.is_empty() && s.key_service != service { fx.forget("$SAFE_NAME${s.key_service}") }
+    s.key_service = service.clone()
+    fx.keep("$SAFE_NAME$service",key)
+    if !picker_open(s) { s.note.it = "密钥可以用了"; return }
+    if s.shell.it.who == BUILTIN { show_side(mut s,BUILTIN); s.shell.it.right = true; picker_focus(s,mut fx) }
+}
+
+/// What the safe storage says. Answers whether it was about a key.
+fn key_device(mut s:State,msg:Msg,mut fx:fast.Fx<Msg>) -> bool {
+    match msg {
+        .Device(.Recalled { name,secret }) if name.starts_with(SAFE_NAME) => {
+            if !s.link.it.key_asked || name != "$SAFE_NAME${s.key_service}" { return true }
+            s.link.it.key_asked = false
+            s.link.it.key_held.put(secret)
+            s.link.it.key_for = s.key_service.clone()
+            if s.link.it.online { give_held(mut s,mut fx) }
+        }
+        .Device(.No { name,why }) if name.starts_with(SAFE_NAME) => {
+            if why is .Unsupported { s.link.it.key_unsafe = true }
+            if name == SAFE_PROBE { return true }
+            if s.link.it.key_asked {
+                s.link.it.key_asked = false
+                if why is .Failed && !s.link.it.key_held.is_empty() { if s.link.it.online { give_held(mut s,mut fx) }; return true }
+                s.link.it.key_held.clear()
+                s.link.it.key_for = ""
+                // Not asked again before the next start: the person may just have said no.
+                s.link.it.key_given = true
+                s.link.it.key_shop = s.key_service.clone()
+                if why is .Missing || why is .Unsupported { s.key_service = "" }
+                s.link.it.key_note = if why is .Failed { "没有取到钥匙串里的密钥。重新填一次，或者重新打开应用再试。" } else { "没有找到上次的密钥，请重新填一次。" }
+            } else if !s.key_service.is_empty() && name == "$SAFE_NAME${s.key_service}" {
+                s.link.it.key_unsafe = true
+                s.key_service = ""
+                s.note.it = "密钥可以用，但没有存进钥匙串，关闭应用后要重新填"
+            } else if why is .Failed { s.note.it = "钥匙串里的旧密钥没有删掉，可以在“钥匙串访问”里删除" }
+        }
+        _ => return false
+    }
+    true
+}
+
+// Whether there is a safe storage is known only once it was asked for something.
+fn probe_safe(mut s:State,mut fx:fast.Fx<Msg>) {
+    if s.link.it.key_probed || !own_there(s) || !s.key_service.is_empty() { return }
+    s.link.it.key_probed = true
+    fx.recall(SAFE_PROBE)
+}
+
+// ---- what the person does ----
+
+/// Everything done in the form. It neither closes the card nor counts as going on to something else.
+fn key_msg(m:Msg) -> bool { m is .Ui(.KeyText(_)) || m is .Ui(.KeyShop(_)) || m is .Ui(.KeySave) || m is .Ui(.KeyPage) || m is .Ui(.KeyChange(_)) || m is .Ui(.KeyDrop(_)) }
+
+fn type_key(mut s:State,c:ui.FieldChange) {
+    if key_busy(s) { return }
+    s.link.it.key.change(c)
+    if s.link.it.key.text().len() > 512 { s.link.it.key.clear(); s.link.it.key_note = "这不像一个密钥，太长了。"; return }
+    s.link.it.key_note = ""
+}
+
+fn choose_shop(mut s:State,id:str,mut fx:fast.Fx<Msg>) {
+    if key_busy(s) || shop_with(s,id) is .None { return }
+    if s.link.it.key_shop != id { s.link.it.key_shop = id.clone(); s.link.it.key_note = "" }
+    // What comes next is typing or pasting.
+    s.shell.it.right = true
+    picker_focus(s,mut fx)
+}
+
+fn open_key(mut s:State,place:str,mut fx:fast.Fx<Msg>) {
+    if !own_there(s) { return }
+    s.shell.it.menu = "models-$place"
+    open_picker(mut s,mut fx)
+    go_side(mut s,BUILTIN,true,mut fx)
+}
+
+fn change_key(mut s:State,on:bool,mut fx:fast.Fx<Msg>) {
+    if key_busy(s) { return }
+    show_side(mut s,BUILTIN)
+    s.link.it.key_new = on
+    s.link.it.key_note = ""
+    s.link.it.key_tried = ""
+    s.link.it.key.clear()
+    s.link.it.key_shop = if s.link.it.key_for.is_empty() { s.link.it.key_service.clone() } else { s.link.it.key_for.clone() }
+    s.shell.it.right = true
+    if on { probe_safe(mut s,mut fx) } else { ask_state(mut s,mut fx) }
+    picker_focus(s,mut fx)
+}
+
+// 1 asks, 2 does it, 0 leaves it. Many services show a key only once, so it can't always be had again.
+fn drop_key(mut s:State,step:u64,mut fx:fast.Fx<Msg>) {
+    s.link.it.key_drop = step == 1
+    if step != 2 || key_busy(s) { return }
+    if !s.key_service.is_empty() { fx.forget("$SAFE_NAME${s.key_service}") }
+    s.key_service = ""
+    s.link.it.key_held.clear()
+    s.link.it.key_for = ""
+    s.link.it.key.clear()
+    s.link.it.key_new = false
+    s.link.it.key_tried = ""
+    s.link.it.key_given = true
+    s.link.it.key_call = bridge_call(mut s,"key","POST","/v1/key","{\"do\":\"forget\"}",15000,mut fx)
+    s.link.it.state_call = ""
+}
+
+fn key_page(mut s:State,mut fx:fast.Fx<Msg>) {
+    let one = shop_with(s,s.link.it.key_shop) ?? { s.link.it.key_note = "先选一家服务。"; return }
+    s.link.it.key_page = one.page.clone()
+    let _ = bridge_call(mut s,"page","POST","/v1/guide","{\"service\":\"${one.id}\"}",10000,mut fx)
+}
+
+fn page_answer(mut s:State,ok:bool,body:[u8],mut fx:fast.Fx<Msg>) {
+    let r = if ok && body.len() <= MOST_REPLY { fast.load<BridgeReply>(body) ?? BridgeReply {} } else { BridgeReply {} }
+    if r.ok { s.note.it = "已在浏览器打开"; return }
+    fx.clip(s.link.it.key_page)
+    s.note.it = "没有打开浏览器，网址已复制"
+}
+
+// ---- the form ----
+
+const SHOP_ROW:f32 = 30.0
+
+fn shop_rows(s:State) -> u64 { (s.link.it.shops.len()+1)/2 }
+
+fn key_height(s:State,wide:f32) -> f32 {
+    let says = key_says(s)
+    8.0+SHOP_ROW*shop_rows(s).to_f32()+8.0+KEY_FIELD+(if says.is_empty() { 0.0 } else { 6.0+lines_height(says,12.0,wide) })+8.0+HIT+8.0+lines_height(key_promise(s),12.0,wide)+4.0
+}
+
+// A letter for those of which there is no mark.
+fn shop_mark(mut v:ui.View<Msg>,one:Shop) {
+    if has_mark(one.id) { brand(mut v,"mark",one.id,16.0,false); return }
+    let st = v.style(ui.Style { radius:4.5,bg:tint(0x7a7a75) })
+    let font = v.style(ui.Style { color:tint(WHITE),font:ui.Font.aligned(10.0,ui.FACE_SEMIBOLD,.Center) })
+    v.row("mark",ui.Box { w:.Fixed(16.0),h:.Fixed(16.0),align:.Center,justify:.Center,style:st }) { mut v => v.text_box("letter",first_letter(one.name),.Fixed(16.0),.Hug,font) }
+    v.decorative()
+}
+
+fn shop_cell(mut v:ui.View<Msg>,s:State,one:Shop,wide:f32) {
+    let on = s.link.it.key_shop == one.id
+    let st = v.style(row_look(on,!key_busy(s)))
+    v.row("shop-${one.id}",ui.Box { w:.Fixed(wide),h:.Fixed(SHOP_ROW),align:.Center,gap:6.0,pad:ui.Insets.xy(8.0,0.0),style:st }) { mut v =>
+        v.on_click(.Ui(.KeyShop(one.id.clone())))
+        shop_mark(mut v,one)
+        words(mut v,"name",cut_to(one.name,12.0,wide-38.0),12.0,if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR },INK)
+        v.decorative()
+    }
+    v.describe_label("${one.name}${if on { "，已选" } else { "" }}")
+}
+
+fn key_form(mut v:ui.View<Msg>,s:State,wide:f32) {
+    let busy = key_busy(s)
+    let all = s.link.it.shops
+    let at:u64 = 0
+    for i in 0..all.len() { if all[i].id == s.link.it.key_shop { at = i } }
+    let n = all.len()
+    let near = all[(at+n-1)%n].id.clone()
+    let next = all[(at+1)%n].id.clone()
+    v.scroll("key",ui.Box { h:.Fill,pad:ui.Insets { left:8.0,top:8.0,right:8.0,bottom:4.0 } }) { mut v =>
+        v.col("shops",ui.Box { h:.Fixed(SHOP_ROW*shop_rows(s).to_f32()) }) { mut v =>
+            for r in 0..shop_rows(s) { v.row_ix(r,ui.Box { h:.Fixed(SHOP_ROW) }) { mut v => for i in r*2..std.num.min(r*2+2,n) { shop_cell(mut v,s,all[i],wide*0.5) } } }
+        }
+        v.rect("gap-field",ui.Box { h:.Fixed(8.0) })
+        v.col("field",ui.Box { w:.Fixed(wide),h:.Fixed(KEY_FIELD) }) { mut v =>
+            fast.secret(mut v,fast.Env { theme:.Light },"secret",if shop_with(s,s.link.it.key_shop) is .Some(one) { "${apart("",one.name,"的")}密钥" } else { "粘贴密钥" },s.link.it.key) { move c => Msg.Ui(.KeyText(move c)) }
+            has_keys(mut v)
+            v.on_key(.Enter,ui.Mods {},Msg.Ui(.KeySave))
+            v.on_key(.Escape,ui.Mods {},Msg.Ui(.LeavePicker))
+            v.on_key(.Up,ui.Mods {},Msg.Ui(.KeyShop(near)))
+            v.on_key(.Down,ui.Mods {},Msg.Ui(.KeyShop(next)))
+        }
+        let says = key_says(s)
+        if !says.is_empty() { v.rect("gap-says",ui.Box { h:.Fixed(6.0) }); lines_of(mut v,"says",says,12.0,wide,INK) }
+        v.rect("gap-acts",ui.Box { h:.Fixed(8.0) })
+        v.row("acts",ui.Box { h:.Fixed(HIT),align:.Center,gap:6.0 }) { mut v =>
+            if busy { words(mut v,"busy","正在检查密钥…",12.0,ui.FACE_REGULAR,MUTED); return }
+            push_button(mut v,"save","保存",1,56.0,.Ui(.KeySave))
+            push_button(mut v,"page","去获取密钥",2,92.0,.Ui(.KeyPage))
+            if s.link.it.key_new { push_button(mut v,"back","取消",2,48.0,.Ui(.KeyChange(false))) }
+        }
+        v.rect("gap-promise",ui.Box { h:.Fixed(8.0) })
+        lines_of(mut v,"promise",key_promise(s),12.0,wide,MUTED)
+    }
+}
+
+// Below the models: whose key it is, and what can be done with it.
+fn key_foot(mut v:ui.View<Msg>,s:State) {
+    v.row("key-foot",ui.Box { h:.Fixed(PICK_FOOT),align:.End,gap:4.0,pad:ui.Insets { left:8.0 } }) { mut v =>
+        let asks = s.link.it.key_drop
+        v.row("whose",ui.Box { w:.Hug,h:.Fixed(HIT),align:.Center }) { mut v => words_hug(mut v,"text",if asks { "移除密钥？" } else { shop_name(s,s.link.it.key_service) },12.0,ui.FACE_REGULAR,if asks { INK } else { MUTED }) }
+        v.space()
+        if asks {
+            push_button(mut v,"yes","移除",1,48.0,.Ui(.KeyDrop(2)))
+            push_button(mut v,"no","取消",0,48.0,.Ui(.KeyDrop(0)))
+        } else {
+            push_button(mut v,"change","更换密钥",0,68.0,.Ui(.KeyChange(true)))
+            push_button(mut v,"drop","移除",0,48.0,.Ui(.KeyDrop(1)))
+        }
+    }
+}
+
+// ---- the start page ----
+
+const KEY_WAY:str = "也可以用自己的模型密钥，不用安装，费用由模型服务收取。"
+
+fn key_way_height(s:State,w:f32) -> f32 { if key_way(s) { 8.0+lines_height(KEY_WAY,12.0,w)+4.0+HIT } else { 0.0 } }
+
+fn key_way_panel(mut v:ui.View<Msg>,s:State,place:str,w:f32) {
+    if !key_way(s) { return }
+    v.col("own",ui.Box { h:.Fixed(key_way_height(s,w)) }) { mut v =>
+        v.rect("gap",ui.Box { h:.Fixed(8.0) })
+        lines_of(mut v,"say",KEY_WAY,12.0,w,MUTED)
+        v.rect("gap-fill",ui.Box { h:.Fixed(4.0) })
+        push_button(mut v,"fill","填入密钥",0,72.0,.Ui(.KeyForm(place.clone())))
+    }
+}

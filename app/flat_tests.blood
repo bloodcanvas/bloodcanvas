@@ -1,0 +1,30 @@
+namespace app.tests
+
+fn flat_nodes(d:app.Board,flat:bool,z:f32) -> u64 {
+    let v = ui.View.new<app.Msg>(128,800.0,700.0)
+    v.begin()
+    app.art_flat(mut v,d,z,0,flat)
+    v.node_count()
+}
+
+test "web draws preview pixels with bounded node count and skips hidden elements" {
+    let l = app.shape("image",10,10,384,256,1)
+    for i in 0..1089 { l.preview.push(if i%2 == 0 { 0xff0000ffu32 } else { 0x0066ffffu32 }) }
+    let d = app.Board { paper:1,layers:[l.clone()] }
+    let n = flat_nodes(d,true,1.0)
+    assert n > 2 && n <= 14 && n < flat_nodes(d,false,1.0)
+    d.layers[0].hidden = true
+    assert flat_nodes(d,true,1.0) == 1
+}
+
+test "flat ellipse emits bounded scanlines for fill and stroke at tiny and large scales" {
+    let l = app.shape("ellipse",10,10,300,90,2)
+    l.stroke = 2
+    let d = app.Board { paper:1,layers:[l.clone()] }
+    for z in [0.05f32,1.0,8.0] {
+        let v = ui.View.new<app.Msg>(64,800.0,700.0)
+        v.begin()
+        app.art_flat(mut v,d,z,0,true)
+        assert v.node_count() > 2 && v.node_count() < 12
+    }
+}

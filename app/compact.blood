@@ -1,0 +1,89 @@
+namespace app
+
+fn tap(mut v:ui.View<Msg>,name:str,t:str,on:bool,move m:Msg) {
+    let st = v.style(ui.Style { bg:tint(if on { INK } else { SOFT }),color:tint(if on { 0xffffff } else { INK }),radius:8.0,font:ui.Font.aligned(13.0,ui.FACE_MEDIUM,.Center) })
+    v.button_box(name,t,.Fill,.Fixed(44.0),st,move m)
+}
+
+// Everything the right panel shows on a wide screen, as a page.
+fn compact_panel(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    v.row("tabs",ui.Box { h:.Fixed(52.0),gap:4.0,pad:ui.Insets.all(4.0) }) { mut v =>
+        tap(mut v,"design","设计",s.tab.it != "prototype" && s.tab.it != "files" && s.tab.it != "ai",.Tab(""))
+        tap(mut v,"flow","原型",s.tab.it == "prototype",.Tab("prototype"))
+        tap(mut v,"files","导出",s.tab.it == "files",.Tab("files"))
+        tap(mut v,"ai","本机模型",s.tab.it == "ai",.Tab("ai"))
+    }
+    v.scroll("body",ui.Box { h:.Fill }) { mut v =>
+        if s.tab.it == "files" || s.tab.it == "ai" {
+            v.col("extra",ui.Box { gap:10.0,pad:ui.Insets.all(12.0) }) { mut v => if s.tab.it == "files" { files_panel(mut v,s,e) } else { ai_panel(mut v,s,e) } }
+        } else if s.sticky.it != 0 { note_panel(mut v,s) }
+        else if s.tab.it == "prototype" { flow_panel(mut v,s) }
+        else if count(s) > 0 { design_panel(mut v,s) }
+        else { board_panel(mut v,s) }
+    }
+}
+
+fn compact(mut v:ui.View<Msg>,s:State,e:fast.Env) {
+    let w = v.width()-e.safe.left-e.safe.right
+    let h = std.num.max(1.0f32,v.height()-e.safe.top-e.safe.bottom-156.0)
+    let bar = ui.Box { h:.Fixed(52.0),gap:4.0,pad:ui.Insets.all(4.0) }
+    let bg = fill(mut v,0xffffff)
+    v.stack("small",ui.Box { h:.Fill,style:bg }) { mut v =>
+        whole_frame(mut v,s,e,canvas_words(s,w,h))
+        v.col("compact",ui.Box { h:.Fill,pad:e.safe }) { mut v =>
+            if s.busy.it || !s.draft.it.is_empty() {
+                v.row("review",bar) { mut v =>
+                    if s.busy.it { label(mut v,"正在生成预览…",14.0,INK) } else {
+                        tap(mut v,"cancel","取消",false,.Cancel)
+                        tap(mut v,"apply","应用到画板 ${s.active}",true,.Accept)
+                    }
+                }
+                v.col("proof",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+                    if s.busy.it { proof(mut v,s.doc,w,h+104.0,e.platform is .Web) } else { proof(mut v,s.draft.it[0],w,h+104.0,e.platform is .Web) }
+                }
+            } else if s.panel.it != "" {
+                v.row("back",bar) { mut v =>
+                    tap(mut v,"back","返回画布",true,.Panel(""))
+                    tap(mut v,"undo","撤销",false,.Undo)
+                    tap(mut v,"redo","重做",false,.Redo)
+                }
+                v.col("sheet",ui.Box { h:.Fill }) { mut v =>
+                    if s.panel.it == "layers" { tree(mut v,s,e,h+104.0) }
+                    else if s.panel.it == "properties" { compact_panel(mut v,s,e) }
+                    else if s.panel.it == "chat" {
+                        v.col("chat",ui.Box { h:.Fill,pad:ui.Insets.all(12.0),gap:10.0 }) { mut v => chat_panel(mut v,s,e,"sheet",ui.Size { w:0.0,h:0.0 },w-24.0,h+104.0-24.0) }
+                    }
+                    else { v.scroll("insert",ui.Box { h:.Fill,gap:12.0,pad:ui.Insets.all(12.0) }) { mut v => insert_panel(mut v,s,e) } }
+                }
+            } else {
+                v.row("tools",bar) { mut v =>
+                    tap(mut v,"layers","图层",false,.Panel("layers"))
+                    tap(mut v,"add","添加",false,.Panel("add"))
+                    tap(mut v,"props","属性",false,.Panel("properties"))
+                    tap(mut v,"chat",chat_tab(s),!s.link.it.cards.is_empty(),.Panel("chat"))
+                    tap(mut v,"undo","撤销",false,.Undo)
+                    tap(mut v,"play","播放",true,.Present)
+                }
+                if asking(s) { start(mut v,s,"first",w,h+104.0) } else {
+                    viewport(mut v,s,w,h,false,e.platform is .Web)
+                    v.row("zoom",bar) { mut v =>
+                        tap(mut v,"minus","−",false,.Zoom(step_zoom(s.zoom,false),0.0,0.0))
+                        tap(mut v,"reset","${s.zoom}%",false,.Zoom(100,0.0,0.0))
+                        tap(mut v,"plus","+",false,.Zoom(step_zoom(s.zoom,true),0.0,0.0))
+                        tap(mut v,"fit","适配",false,.Fit(w,h,false))
+                        tap(mut v,"all","总览",false,.Fit(w,h,true))
+                    }
+                    v.row("modes",bar) { mut v =>
+                        tap(mut v,"select","选择",s.tool.it == "",.Tool(""))
+                        tap(mut v,"hand","平移",s.tool.it == "hand",.Tool("hand"))
+                        tap(mut v,"multi","多选",s.tool.it == "multi",.Tool("multi"))
+                        tap(mut v,"snap","吸附",s.snap,.Snap)
+                        tap(mut v,"focus","选区",false,.FitSelection(w,h))
+                    }
+                }
+            }
+        }
+        toast(mut v,s,v.width(),v.height()-e.safe.bottom,160.0)
+        menus(mut v,s,w,h)
+    }
+}

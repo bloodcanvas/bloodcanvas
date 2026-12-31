@@ -1,0 +1,100 @@
+namespace app
+
+fn blank(mut s:State,w:i32,h:i32) {
+    if w < 32 || h < 32 || w > 4096 || h > 4096 { return }
+    new_board(mut s,false)
+    s.doc.w = w
+    s.doc.h = h
+    s.doc.paper = 8
+    s.doc.name = if w >= 980 { "Web ${s.active}" } else { "App ${s.active}" }
+    s.zoom = if w >= 980 { 42 } else { 70 }
+    center(mut s)
+    s.panel.it = ""
+    s.tab.it = ""
+}
+
+fn set_size(mut s:State,w:i32,h:i32) {
+    let d = s.doc.clone()
+    d.w = w; d.h = h
+    if w < 32 || h < 32 || !valid(d) { s.note.it = "尺寸需为 32–4096，且容纳全部内容"; return }
+    let old = s.doc.clone()
+    remember(mut s,move old)
+    s.doc = move d
+    center(mut s)
+    s.width_input.it = ""
+    s.height_input.it = ""
+}
+
+fn widget(mut s:State,kind:str) {
+    let d = s.doc.clone()
+    if d.layers.len() > 250 || d.w < 200 || d.h < 150 { s.note.it = "请先腾出画板空间"; return }
+    let w = bound(d.w-40,160,360)
+    let h:i32 = if kind == "card" { 128 } else { 56 }
+    let (x,y) = free_spot(s,w,h,(d.w-w)/2,(d.h-h)/2)
+    let group = d.next_id
+    let i = d.layers.len()
+    d.layers.push(Layer { id:group,kind:"group",x,y,w,h,ink:0 })
+    d.layers.push(Layer { parent:group,kind:"rect",x,y,w,h,ink:if kind == "nav" { 0 } else { 9 },radius:12,stroke:1,stroke_ink:10 })
+    let label = match kind {
+        "card" => "活动信息"
+        "field" => "请输入昵称"
+        "list" => "订单详情"
+        "footer" => "首页       发现       我的"
+        _ => "‹    返回"
+    }
+    let size:i32 = if kind == "card" { 20 } else { 16 }
+    d.layers.push(Layer { parent:group,kind:"text",x:x+16,y:y+16,w:w-32,h:size,ink:if kind == "nav" { 8 } else if kind == "field" { 11 } else { 0 },text:label.clone() })
+    if kind == "card" {
+        d.layers.push(Layer { parent:group,kind:"text",x:x+16,y:y+46,w:w-32,h:14,ink:11,text:"点击查看详情" })
+        d.layers.push(Layer { parent:group,kind:"button",x:x+16,y:y+76,w:w-32,h:38,ink:2,stroke_ink:8,radius:8,text:"查看" })
+    } else if kind == "list" {
+        d.layers.push(Layer { parent:group,kind:"text",x:x+w-27,y:y+16,w:20,h:18,ink:11,text:"›" })
+    }
+    identify(mut d)
+    if !valid(d) { return }
+    let old = s.doc.clone()
+    remember(mut s,move old)
+    s.doc = move d
+    choose(mut s,i)
+    s.panel.it = ""
+}
+
+fn property(mut s:State,key:str,by:i32) {
+    if s.pick >= s.doc.layers.len() { return }
+    let old = s.doc.clone()
+    for i in 0..s.doc.layers.len() {
+        if !selected(s,i) { continue }
+        if !layer_editable(s.doc,i) && key != "hidden" && key != "locked" { continue }
+        let l = s.doc.layers[i].clone()
+        if key == "locked" { l.locked = !l.locked }
+        else if key == "hidden" { l.hidden = !l.hidden }
+        else if key == "radius" { l.radius = bound(l.radius+by,0,4096) }
+        else if key == "stroke" { l.stroke = bound(l.stroke+by,0,64) }
+        else if key == "foreground" { l.stroke_ink = (l.stroke_ink+1)%16 }
+        else if key == "opacity" { l.opacity = bound(l.opacity+by,0,100) }
+        else { return }
+        s.doc.layers[i] = move l
+    }
+    remember(mut s,move old)
+}
+
+fn edit_action(mut s:State,msg:Msg) -> bool {
+    match msg {
+        .Blank(w,h) => blank(mut s,w,h)
+        .CanvasSize(w,h) => set_size(mut s,w,h)
+        .Style(k,by) => property(mut s,k,by)
+        .Widget(k) => widget(mut s,k)
+        .ToggleRemove => s.confirm_remove.it = !s.confirm_remove.it
+        .Leaf(i) => if i < s.doc.layers.len() { choose(mut s,i); s.tab.it = "" }
+        .Dimension(width,t) => if width { s.width_input.it = t.clone() } else { s.height_input.it = t.clone() }
+        .SetSize => {
+            let w = if s.width_input.it.is_empty() { s.doc.w } else { (std.num.parse_u64(s.width_input.it) ?? 0).to_i32() }
+            let h = if s.height_input.it.is_empty() { s.doc.h } else { (std.num.parse_u64(s.height_input.it) ?? 0).to_i32() }
+            set_size(mut s,w,h)
+        }
+        .Layout(op,by) => arrange(mut s,op,by)
+        .Nudge(x,y) => nudge(mut s,x,y)
+        _ => return false
+    }
+    true
+}

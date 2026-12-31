@@ -1,0 +1,55 @@
+namespace app.tests
+
+test "a frame after a message is drawn whole, in the studio, on a phone width and while a prototype plays" {
+    let p = sample_pane()
+    for m in [app.Msg.Panel(""),.Zoom(60,0.0,0.0),.Play(p.s.start_id),.Back,.Play(0)] {
+        tell(mut p,m.clone())
+        // This is what makes Blood draw every letter in this frame.
+        let all = p.w.surfaces()
+        assert p.w.surfaces_changed() && all.len == 1
+    }
+    let q = Pane { s:p.s.clone(),w:ui.Scene.open<app.Msg>(4096,600.0,820.0) }
+    present(mut q)
+    tell(mut q,.Zoom(70,0.0,0.0))
+    assert q.w.surfaces_changed()
+}
+
+test "the place that makes frames whole takes no room and a frame without a message leaves it alone" {
+    let p = sample_pane()
+    tell(mut p,.Zoom(60,0.0,0.0))
+    let all = p.w.surfaces()
+    assert all.len == 1 && all[0].rect.h == 0.0 && !all[0].visible
+    p.w.invalidate()
+    present(mut p)
+    assert !p.w.surfaces_changed()
+}
+
+test "a movement is drawn whole only when it brings other words into view" {
+    let p = sample_pane()
+    tell(mut p,.Pan(2.3,0.0))
+    assert !p.w.surfaces_changed()
+    tell(mut p,.Pan(0.0,-5000.0))
+    assert p.w.surfaces_changed()
+    // Nothing is in view any more.
+    tell(mut p,.Pan(0.0,-7.0))
+    assert !p.w.surfaces_changed()
+    tell(mut p,.Pan(0.0,5007.0))
+    assert p.w.surfaces_changed()
+}
+
+test "a page that arrives is drawn whole, with the same number of layers too" {
+    let p = sample_pane()
+    p.s.others.push(app.Frame { id:9,x:p.s.bx+20,y:p.s.by,board:p.s.doc.clone() })
+    p.w.invalidate()
+    present(mut p)
+    assert p.w.surfaces_changed()
+}
+
+test "the web and phones have no such place" {
+    for platform in [fast.Platform.Web,.Ios,.Android] {
+        let v = ui.View.new<app.Msg>(4096,1280.0,820.0)
+        v.begin()
+        app.draw(app.State.new(),fast.Env { platform },mut v)
+        assert v.decl.surfaces.is_empty()
+    }
+}

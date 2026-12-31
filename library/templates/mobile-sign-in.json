@@ -1,0 +1,257 @@
+{
+  "id": "mobile-sign-in", "title": "手机登录：社区图书馆", "when": "用手机号登录或注册，三屏完成。", "character": "米白纸张与书脊插图，大标题靠左，全程只有一个酒红主按钮。",
+  "palette": [
+    "#261B1C",
+    "#FFFFFF",
+    "#FBF6EE",
+    "#E6DACB",
+    "#71625A",
+    "#7B2D3B",
+    "#EFE1D3",
+    "#C65A3C",
+    "#4A6B5A",
+    "#E2B49C",
+    "#A9C1C4",
+    "#D9A441"
+  ],
+  "submit": {
+    "intent": "社区图书馆手机号登录，三屏",
+    "screens": [
+      {
+        "name": "登录", "background": "#FBF6EE", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "frame", "direction": "free", "width": "fill", "height": 264, "fill": "#EFE1D3",
+            "children": [
+              {"type": "rect", "x": 24, "y": 72, "width": 34, "height": 168, "fill": "#C65A3C", "radius": 2},
+              {"type": "rect", "x": 24, "y": 92, "width": 34, "height": 6, "fill": "#FBF6EE"},
+              {"type": "rect", "x": 24, "y": 104, "width": 34, "height": 3, "fill": "#FBF6EE"},
+              {"type": "rect", "x": 60, "y": 44, "width": 22, "height": 196, "fill": "#261B1C", "radius": 2},
+              {"type": "rect", "x": 60, "y": 72, "width": 22, "height": 6, "fill": "#E2B49C"},
+              {"type": "rect", "x": 60, "y": 84, "width": 22, "height": 3, "fill": "#E2B49C"},
+              {"type": "rect", "x": 84, "y": 92, "width": 46, "height": 148, "fill": "#4A6B5A", "radius": 2},
+              {"type": "rect", "x": 84, "y": 180, "width": 46, "height": 6, "fill": "#FBF6EE"},
+              {"type": "rect", "x": 84, "y": 192, "width": 46, "height": 3, "fill": "#FBF6EE"},
+              {"type": "rect", "x": 132, "y": 60, "width": 18, "height": 180, "fill": "#E2B49C", "radius": 2},
+              {"type": "rect", "x": 132, "y": 84, "width": 18, "height": 6, "fill": "#261B1C"},
+              {"type": "rect", "x": 132, "y": 96, "width": 18, "height": 3, "fill": "#261B1C"},
+              {"type": "rect", "x": 152, "y": 36, "width": 40, "height": 204, "fill": "#7B2D3B", "radius": 2},
+              {"type": "rect", "x": 152, "y": 72, "width": 40, "height": 6, "fill": "#FBF6EE"},
+              {"type": "rect", "x": 152, "y": 84, "width": 40, "height": 3, "fill": "#FBF6EE"},
+              {"type": "rect", "x": 194, "y": 84, "width": 26, "height": 156, "fill": "#FBF6EE", "radius": 2},
+              {"type": "rect", "x": 194, "y": 108, "width": 26, "height": 6, "fill": "#C65A3C"},
+              {"type": "rect", "x": 194, "y": 120, "width": 26, "height": 3, "fill": "#C65A3C"},
+              {"type": "rect", "x": 222, "y": 56, "width": 30, "height": 184, "fill": "#A9C1C4", "radius": 2},
+              {"type": "rect", "x": 222, "y": 176, "width": 30, "height": 6, "fill": "#261B1C"},
+              {"type": "rect", "x": 222, "y": 188, "width": 30, "height": 3, "fill": "#261B1C"},
+              {"type": "rect", "x": 270, "y": 216, "width": 100, "height": 24, "fill": "#C65A3C", "radius": 2},
+              {"type": "rect", "x": 282, "y": 216, "width": 8, "height": 24, "fill": "#FBF6EE"},
+              {"type": "rect", "x": 276, "y": 190, "width": 88, "height": 26, "fill": "#261B1C", "radius": 2},
+              {"type": "rect", "x": 340, "y": 190, "width": 8, "height": 26, "fill": "#D9A441"},
+              {"type": "rect", "x": 286, "y": 170, "width": 72, "height": 20, "fill": "#FBF6EE", "radius": 2},
+              {"type": "rect", "x": 296, "y": 170, "width": 4, "height": 20, "fill": "#7B2D3B"},
+              {"type": "rect", "x": 0, "y": 240, "width": 390, "height": 24, "fill": "#261B1C"}
+            ]
+          },
+          {
+            "type": "column", "gap": 24, "padding": [32, 24, 32, 24],
+            "children": [
+              {"type": "text", "text": "先借一本，\n慢慢读。", "size": 40, "line_height": 1.2, "color": "#261B1C"},
+              {"type": "text", "text": "没有借书证也能登录，我们顺便帮你办好。", "size": 16, "color": "#71625A", "line_height": 1.6}
+            ]
+          },
+          {
+            "type": "column", "gap": 8, "padding": [0, 24],
+            "children": [
+              {"type": "text", "text": "手机号", "size": 14, "color": "#261B1C"},
+              {
+                "type": "row", "gap": 12, "height": 56, "padding": [0, 16], "width": "fill", "fill": "#FFFFFF",
+                "stroke": "#71625A", "radius": 10,
+                "children": [
+                  {"type": "text", "text": "+86", "size": 16, "color": "#261B1C"},
+                  {"type": "line", "fill": "#E6DACB", "width": 1, "height": 24},
+                  {"type": "text", "text": "138 0000 0000", "size": 16, "width": "fill", "color": "#261B1C"}
+                ]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "gap": 16, "padding": [24, 24, 32, 24], "align": "center",
+            "children": [
+              {
+                "type": "button", "text": "获取验证码", "width": "fill", "height": 56, "fill": "#7B2D3B", "color": "#FFFFFF",
+                "radius": 10, "link": "输入验证码", "icon": "message-circle"
+              },
+              {"type": "text", "text": "点按钮即表示同意《借阅规则》和《隐私说明》", "size": 13, "color": "#71625A"}
+            ]
+          }
+        ]
+      },
+      {
+        "name": "输入验证码", "background": "#FBF6EE", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "row", "padding": [48, 12, 0, 12], "gap": 0,
+            "children": [
+              {
+                "type": "column", "width": 44, "height": 44, "justify": "center", "action": "back", "gap": 0,
+                "children": [{"type": "icon", "icon": "chevron-left", "size": 24, "color": "#261B1C"}]
+              }
+            ]
+          },
+          {
+            "type": "column", "gap": 16, "padding": [24, 24, 24, 24],
+            "children": [
+              {"type": "text", "text": "输入短信里的\n6 位数字", "size": 40, "line_height": 1.2, "color": "#261B1C"},
+              {
+                "type": "row", "gap": 12,
+                "children": [
+                  {"type": "text", "text": "已发到 138 0000 0000", "size": 16, "color": "#71625A"},
+                  {
+                    "type": "column", "height": 44, "width": 64, "justify": "center", "action": "back", "gap": 0,
+                    "children": [{"type": "text", "text": "改号码", "size": 16, "color": "#7B2D3B"}]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row", "gap": 8, "padding": [0, 24], "width": "fill",
+            "children": [
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "justify": "center", "fill": "#FFFFFF",
+                "stroke": "#71625A", "stroke_width": 1, "radius": 10, "gap": 0,
+                "children": [{"type": "text", "text": "4", "size": 28, "color": "#261B1C"}]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "justify": "center", "fill": "#FFFFFF",
+                "stroke": "#71625A", "stroke_width": 1, "radius": 10, "gap": 0,
+                "children": [{"type": "text", "text": "0", "size": 28, "color": "#261B1C"}]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "justify": "center", "fill": "#FFFFFF",
+                "stroke": "#71625A", "stroke_width": 1, "radius": 10, "gap": 0,
+                "children": [{"type": "text", "text": "7", "size": 28, "color": "#261B1C"}]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "justify": "center", "fill": "#FFFFFF",
+                "stroke": "#71625A", "stroke_width": 1, "radius": 10, "gap": 0,
+                "children": [{"type": "text", "text": "1", "size": 28, "color": "#261B1C"}]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "justify": "center", "fill": "#FFFFFF",
+                "stroke": "#7B2D3B", "stroke_width": 2, "radius": 10, "gap": 0,
+                "children": [{"type": "line", "fill": "#7B2D3B", "width": 2, "height": 28}]
+              },
+              {
+                "type": "column", "width": "fill", "height": 64, "align": "center", "justify": "center", "fill": "#FFFFFF",
+                "stroke": "#71625A", "stroke_width": 1, "radius": 10, "gap": 0, "children": [{"type": "spacer", "height": 1}]
+              }
+            ]
+          },
+          {
+            "type": "column", "padding": [16, 24], "gap": 0,
+            "children": [{"type": "text", "text": "42 秒后可以重新发送", "size": 14, "color": "#71625A"}]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "gap": 16, "padding": [24, 24, 32, 24], "align": "center",
+            "children": [
+              {
+                "type": "button", "text": "登录", "width": "fill", "height": 56, "fill": "#7B2D3B", "color": "#FFFFFF", "radius": 10,
+                "link": "借书证"
+              },
+              {"type": "text", "text": "收不到短信？可以到服务台用身份证登录", "size": 13, "color": "#71625A"}
+            ]
+          }
+        ]
+      },
+      {
+        "name": "借书证", "background": "#7B2D3B", "padding": 0, "gap": 0,
+        "children": [
+          {
+            "type": "column", "gap": 24, "padding": [64, 24, 32, 24],
+            "children": [
+              {"type": "text", "text": "林晚，\n证办好了。", "size": 40, "line_height": 1.2},
+              {"type": "text", "text": "在任意一家社区馆扫码就能借书。", "size": 16}
+            ]
+          },
+          {
+            "type": "column", "padding": [0, 24], "gap": 0,
+            "children": [
+              {
+                "type": "column", "gap": 0, "padding": 24, "width": "fill", "fill": "#FBF6EE", "radius": 16,
+                "children": [
+                  {
+                    "type": "row", "justify": "between", "width": "fill", "gap": 0,
+                    "children": [
+                      {"type": "text", "text": "梧桐里社区图书馆", "size": 16, "color": "#261B1C"},
+                      {"type": "icon", "icon": "book-open", "size": 24, "color": "#7B2D3B"}
+                    ]
+                  },
+                  {"type": "spacer", "height": 48},
+                  {"type": "text", "text": "林晚", "size": 28, "color": "#261B1C"},
+                  {"type": "spacer", "height": 12},
+                  {"type": "text", "text": "№ 0217 4486", "size": 16, "color": "#71625A"},
+                  {"type": "spacer", "height": 32},
+                  {
+                    "type": "frame", "direction": "free", "width": 264, "height": 56,
+                    "children": [
+                      {"type": "rect", "x": 0, "y": 0, "width": 9, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 15, "y": 0, "width": 6, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 36, "y": 0, "width": 3, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 51, "y": 0, "width": 6, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 63, "y": 0, "width": 12, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 84, "y": 0, "width": 3, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 93, "y": 0, "width": 9, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 111, "y": 0, "width": 12, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 129, "y": 0, "width": 6, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 147, "y": 0, "width": 3, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 159, "y": 0, "width": 3, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 177, "y": 0, "width": 6, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 189, "y": 0, "width": 9, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 201, "y": 0, "width": 6, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 213, "y": 0, "width": 12, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 228, "y": 0, "width": 9, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 240, "y": 0, "width": 6, "height": 56, "fill": "#261B1C"},
+                      {"type": "rect", "x": 249, "y": 0, "width": 9, "height": 56, "fill": "#261B1C"}
+                    ]
+                  }
+                ],
+                "shadow": 3
+              }
+            ]
+          },
+          {
+            "type": "row", "gap": 12, "padding": [32, 24], "width": "fill", "align": "start",
+            "children": [
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [{"type": "text", "text": "5 本", "size": 28}, {"type": "text", "text": "一次最多借", "size": 14}]
+              },
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [{"type": "text", "text": "30 天", "size": 28}, {"type": "text", "text": "每本可以留", "size": 14}]
+              },
+              {
+                "type": "column", "gap": 12, "width": "fill",
+                "children": [{"type": "text", "text": "1 次", "size": 28}, {"type": "text", "text": "到期前可续", "size": 14}]
+              }
+            ]
+          },
+          {"type": "spacer"},
+          {
+            "type": "column", "padding": [0, 24, 32, 24], "gap": 0,
+            "children": [
+              {
+                "type": "button", "text": "去找一本书", "width": "fill", "height": 56, "fill": "#FBF6EE", "color": "#261B1C",
+                "radius": 10, "action": "reset", "icon": "search"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

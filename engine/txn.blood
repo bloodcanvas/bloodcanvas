@@ -1,0 +1,335 @@
+namespace engine
+
+/// Positions, sizes, gaps and strokes stay within this many px, so sums and products stay exact enough to use.
+pub const MAX_PX: f64 = 10000000.0
+
+/// The largest ID that JSON readers keep exactly.
+pub const MAX_ID: u64 = 9007199254740991
+
+@derive(Eq, Show, std.Json) pub enum Prop {
+    Name(str)
+    Position { x: f64, y: f64 }
+    Size { w: f64, h: f64 }
+    Sizing { width: Sizing, height: Sizing }
+    Rotation(f64)
+    Opacity(f64)
+    Radius(f64)
+    Fill(Rgba)
+    Stroke { color: Rgba, width: f64 }
+    Clip(bool)
+    Hidden(bool)
+    Locked(bool)
+    Text(str)
+    Font(Font)
+    Source(str)
+    Layout(AutoLayout)
+    Link(Link)
+    Outline(Outline)
+    Wire(Option<Wire>)
+}
+
+@derive(Eq, Show, std.Json) pub enum Op {
+    /// Adds a subtree. The first entry names the parent, where the new node takes place `index`. The others
+    /// follow in tree order, each node before its children and those before its next sibling.
+    Insert { index: u64, nodes: Vec<Entry> }
+    /// Removes a node and everything in it.
+    Remove { id: NodeId }
+    /// `index` is the place among the children the node ends up with, so it doesn't count the node itself.
+    Move { id: NodeId, parent: NodeId, index: u64 }
+    Set { id: NodeId, prop: Prop }
+}
+
+/// Why a transaction was turned down.
+@derive(Eq, Show) pub enum Refusal {
+    Missing { id: NodeId }
+    Duplicate { id: NodeId }
+    /// The canvas, or an ID above `MAX_ID`.
+    BadId { id: NodeId }
+    BadIndex { id: NodeId, index: u64 }
+    BadNumber { id: NodeId, field: str }
+    /// Only frames and groups have children.
+    NotContainer { id: NodeId }
+    /// A node can't go inside itself.
+    Cycle { id: NodeId }
+    /// An inserted node whose parent isn't above it in the same insert.
+    Outside { id: NodeId }
+    EmptyInsert
+}
+
+/// `inverse` takes the scene back. `dirty` has each node whose own values or list of children changed,
+/// removed ones and the canvas included.
+pub struct Commit { pub inverse: Vec<Op>, pub dirty: Vec<NodeId> }
+
+/// The only way to change a scene. Either every step happens or none does.
+///
+/// Values are checked before the first step. A step's IDs and places are checked against the steps before it,
+/// and a refusal there takes those steps back, down to the slot each node is in.
+pub fn commit(mut s: Scene, move txn: Vec<Op>) -> Commit fails { Refusal } {
+    for op in txn { op.check()? }
+    let last = s.last
+    let back: Vec<Op> = []
+    let dirty: Set<NodeId> = Set.new()
+    for op in move txn {
+        match try s.step(move op, mut dirty) {
+            .Ok(inverse) => back.push(move inverse)
+            .Err(e) => {
+                while back.try_pop() is .Some(inverse) {
+                    let r = try s.step(inverse.clone(), mut dirty)
+                    assert r.is_ok()
+                }
+                s.last = last
+                fail e
+            }
+        }
+    }
+    s.revision += 1
+    back.reverse()
+    Commit { inverse: move back, dirty: dirty.items_view().to_vec() }
+}
+
+priv fn within(id: NodeId, field: view str, v: f64, lo: f64, hi: f64) fails { Refusal } {
+    // A NaN fails both comparisons.
+    if !(v >= lo && v <= hi) { fail .BadNumber { id, field: field.to_owned() } }
+}
+
+priv fn Font.check(f: Font, id: NodeId) fails { Refusal } {
+    within(id, "font.size", f.size, 0.01, 10000.0)?
+    within(id, "font.weight", f.weight.to_f64(), 1.0, 1000.0)?
+    within(id, "font.line_height", f.line_height, 0.0, 10000.0)?
+}
+
+priv fn AutoLayout.check(l: AutoLayout, id: NodeId) fails { Refusal } {
+    within(id, "layout.gap", l.gap, 0.0, MAX_PX)?
+    within(id, "layout.top", l.top, 0.0, MAX_PX)?
+    within(id, "layout.right", l.right, 0.0, MAX_PX)?
+    within(id, "layout.bottom", l.bottom, 0.0, MAX_PX)?
+    within(id, "layout.left", l.left, 0.0, MAX_PX)?
+}
+
+priv fn Wire.check(w: Wire, id: NodeId) fails { Refusal } {
+    for e in [w.from, w.to] {
+        match e {
+            .Point { x, y } => {
+                within(id, "wire.x", x, -MAX_PX, MAX_PX)?
+                within(id, "wire.y", y, -MAX_PX, MAX_PX)?
+            }
+            .Node { id: to, side: _, at } => {
+                if to.value == 0 || to.value > MAX_ID || to == id { fail .BadId { id: to } }
+                within(id, "wire.at", at, 0.0, 1.0)?
+            }
+        }
+    }
+    within(id, "wire.label_at", w.label_at, 0.0, 1.0)?
+    within(id, "wire.bends", w.bends.len().to_f64(), 0.0, MAX_BENDS.to_f64())?
+    for p in w.bends {
+        within(id, "wire.bends.x", p.x, -MAX_PX, MAX_PX)?
+        within(id, "wire.bends.y", p.y, -MAX_PX, MAX_PX)?
+    }
+}
+
+priv fn Node.check(n: Node) fails { Refusal } {
+    let id = n.id
+    if id.value == 0 || id.value > MAX_ID { fail .BadId { id } }
+    within(id, "x", n.x, -MAX_PX, MAX_PX)?
+    within(id, "y", n.y, -MAX_PX, MAX_PX)?
+    within(id, "w", n.w, 0.0, MAX_PX)?
+    within(id, "h", n.h, 0.0, MAX_PX)?
+    within(id, "rotation", n.rotation, -MAX_PX, MAX_PX)?
+    within(id, "opacity", n.opacity, 0.0, 1.0)?
+    within(id, "radius", n.radius, 0.0, MAX_PX)?
+    within(id, "stroke_width", n.stroke_width, 0.0, MAX_PX)?
+    n.font.check(id)?
+    n.layout.check(id)?
+    if n.wire is .Some(w) { w.check(id)? }
+}
+
+priv fn Prop.check(p: Prop, id: NodeId) fails { Refusal } {
+    match p {
+        .Position { x, y } => {
+            within(id, "x", x, -MAX_PX, MAX_PX)?
+            within(id, "y", y, -MAX_PX, MAX_PX)?
+        }
+        .Size { w, h } => {
+            within(id, "w", w, 0.0, MAX_PX)?
+            within(id, "h", h, 0.0, MAX_PX)?
+        }
+        .Rotation(v) => within(id, "rotation", v, -MAX_PX, MAX_PX)?
+        .Opacity(v) => within(id, "opacity", v, 0.0, 1.0)?
+        .Radius(v) => within(id, "radius", v, 0.0, MAX_PX)?
+        .Stroke { color: _, width } => within(id, "stroke_width", width, 0.0, MAX_PX)?
+        .Font(f) => f.check(id)?
+        .Layout(l) => l.check(id)?
+        .Name(_) | .Sizing { .. } | .Fill(_) | .Clip(_) | .Hidden(_) | .Locked(_) | .Text(_) | .Source(_) | .Link(_) | .Outline(_) => {}
+        .Wire(w) => if w is .Some(w) { w.check(id)? }
+    }
+}
+
+/// What can be told without the scene.
+priv fn Op.check(op: Op) fails { Refusal } {
+    match op {
+        .Insert { index: _, nodes } => {
+            if nodes.is_empty() { fail .EmptyInsert }
+            let seen: Set<NodeId> = Set.new()
+            // The nodes from the inserted top down to the last one read, with whether each takes children.
+            let above: Vec<(NodeId, bool)> = []
+            for e in nodes {
+                e.node.check()?
+                if !seen.insert(e.node.id) { fail .Duplicate { id: e.node.id } }
+                if seen.len() > 1 {
+                    while above.len() > 0 && above[above.len() - 1].0 != e.parent { above.truncate(above.len() - 1) }
+                    if above.is_empty() { fail .Outside { id: e.node.id } }
+                    if !above[above.len() - 1].1 { fail .NotContainer { id: e.parent } }
+                }
+                above.push((e.node.id, e.node.kind.holds()))
+            }
+        }
+        .Remove { id } => if id.value == 0 { fail .BadId { id } }
+        .Move { id, parent: _, index: _ } => if id.value == 0 { fail .BadId { id } }
+        .Set { id, prop } => {
+            if id.value == 0 { fail .BadId { id } }
+            prop.check(id)?
+        }
+    }
+}
+
+priv fn Scene.find(s: Scene, id: NodeId) -> u64 fails { Refusal } {
+    let .Some(at) = slot_of(s, id) else { fail .Missing { id } }
+    at
+}
+
+priv fn Scene.find_holder(s: Scene, id: NodeId) -> u64 fails { Refusal } {
+    let at = s.find(id)?
+    if !s.slots[at].node.kind.holds() { fail .NotContainer { id } }
+    at
+}
+
+/// Takes a slot out of its parent's list and tells its old place.
+priv fn Scene.detach(mut s: Scene, at: u64) -> u64 {
+    let parent = s.slots[at].parent
+    let index = s.slots[parent].children.index_of(at) ?? 0
+    s.slots[parent].children.remove(index) ?? 0
+    index
+}
+
+priv fn Scene.attach(mut s: Scene, at: u64, parent: u64, index: u64) {
+    s.slots[at].parent = parent
+    s.slots[parent].children.insert(index, at) catch { _ => assert false }
+}
+
+/// Does one checked step and returns the one that undoes it. A refused step has changed nothing.
+priv fn Scene.step(mut s: Scene, move op: Op, mut dirty: Set<NodeId>) -> Op fails { Refusal } {
+    match move op {
+        .Insert { index, nodes } => {
+            let top = nodes[0].node.id
+            let holder = nodes[0].parent
+            let parent = s.find_holder(holder)?
+            if index > s.slots[parent].children.len() { fail .BadIndex { id: top, index } }
+            for e in nodes { if s.contains(e.node.id) { fail .Duplicate { id: e.node.id } } }
+            for e in move nodes {
+                let Entry { parent: under, node } = move e
+                let id = node.id
+                s.last = std.num.max(s.last, id.value)
+                let at = s.free.try_pop() ?? s.slots.len()
+                let slot = Slot { node: move node }
+                if at == s.slots.len() { s.slots.push(move slot) } else { s.slots[at] = move slot }
+                s.index.insert(id, at)
+                if id == top {
+                    s.attach(at, parent, index)
+                } else {
+                    let p = s.find(under)?
+                    s.slots[at].parent = p
+                    s.slots[p].children.push(at)
+                }
+            }
+            dirty.insert(top)
+            dirty.insert(holder)
+            .Remove { id: top }
+        }
+        .Remove { id } => {
+            let at = s.find(id)?
+            dirty.insert(id)
+            dirty.insert(s.slots[s.slots[at].parent].node.id)
+            let gone = walk(s, at)
+            let parents = [s.slots[s.slots[g].parent].node.id for g in gone]
+            let index = s.detach(at)
+            let nodes: Vec<Entry> = []
+            for i in 0..gone.len() {
+                let old = std.mem.replace(mut s.slots[gone[i]], Slot { node: Node { id: NodeId.canvas() } })
+                s.index.remove(old.node.id)
+                nodes.push(Entry { parent: parents[i], node: move old.node })
+            }
+            // Last first, so that putting the subtree back hands out the same slots.
+            for i in 0..gone.len() { s.free.push(gone[gone.len() - 1 - i]) }
+            .Insert { index, nodes }
+        }
+        .Move { id, parent, index } => {
+            let at = s.find(id)?
+            let to = s.find_holder(parent)?
+            let up = to
+            while up != 0 {
+                if up == at { fail .Cycle { id } }
+                up = s.slots[up].parent
+            }
+            let from = s.slots[at].parent
+            let room = s.slots[to].children.len() - (if from == to { 1u64 } else { 0u64 })
+            if index > room { fail .BadIndex { id, index } }
+            let old_parent = s.slots[from].node.id
+            let old_index = s.detach(at)
+            s.attach(at, to, index)
+            dirty.insert(id)
+            dirty.insert(old_parent)
+            dirty.insert(parent)
+            .Move { id, parent: old_parent, index: old_index }
+        }
+        .Set { id, prop } => {
+            let at = s.find(id)?
+            dirty.insert(id)
+            .Set { id, prop: s.slots[at].node.swap(move prop) }
+        }
+    }
+}
+
+/// Sets a property and returns the value it had.
+priv fn Node.swap(mut n: Node, move p: Prop) -> Prop {
+    match move p {
+        .Name(v) => .Name(std.mem.replace(mut n.name, move v))
+        .Position { x, y } => {
+            let old: Prop = .Position { x: n.x, y: n.y }
+            n.x = x
+            n.y = y
+            old
+        }
+        .Size { w, h } => {
+            let old: Prop = .Size { w: n.w, h: n.h }
+            n.w = w
+            n.h = h
+            old
+        }
+        .Sizing { width, height } => {
+            let old: Prop = .Sizing { width: n.width, height: n.height }
+            n.width = width
+            n.height = height
+            old
+        }
+        .Rotation(v) => .Rotation(std.mem.replace(mut n.rotation, v))
+        .Opacity(v) => .Opacity(std.mem.replace(mut n.opacity, v))
+        .Radius(v) => .Radius(std.mem.replace(mut n.radius, v))
+        .Fill(v) => .Fill(std.mem.replace(mut n.fill, v))
+        .Stroke { color, width } => {
+            let old: Prop = .Stroke { color: n.stroke, width: n.stroke_width }
+            n.stroke = color
+            n.stroke_width = width
+            old
+        }
+        .Clip(v) => .Clip(std.mem.replace(mut n.clip, v))
+        .Hidden(v) => .Hidden(std.mem.replace(mut n.hidden, v))
+        .Locked(v) => .Locked(std.mem.replace(mut n.locked, v))
+        .Text(v) => .Text(std.mem.replace(mut n.text, move v))
+        .Font(v) => .Font(std.mem.replace(mut n.font, v))
+        .Source(v) => .Source(std.mem.replace(mut n.source, move v))
+        .Layout(v) => .Layout(std.mem.replace(mut n.layout, v))
+        .Link(v) => .Link(std.mem.replace(mut n.link, v))
+        .Outline(v) => .Outline(std.mem.replace(mut n.outline, v))
+        .Wire(v) => .Wire(std.mem.replace(mut n.wire, move v))
+    }
+}

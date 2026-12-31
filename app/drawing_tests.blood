@@ -1,0 +1,201 @@
+namespace app.tests
+
+// ---- lines follow ----
+
+fn wired(points:Vec<i32>,x:i32,y:i32,w:i32,h:i32) -> app.Layer {
+    let l = app.shape("line",x,y,w,h,11)
+    l.points = points.clone()
+    l.stroke = 2
+    l.stroke_ink = 11
+    l
+}
+
+// Two boxes above each other with a straight line, and a third one to the right reached by a bend.
+fn three() -> app.State {
+    let s = app.State.new()
+    let far = wired([0,0,150,0,150,60],200,60,150,60)
+    let near = wired([0,0,0,80],150,80,1,80)
+    s.doc = app.Board { paper:8,w:600,h:500,layers:[app.shape("rect",100,40,100,40,2),app.shape("rect",100,160,100,40,2),app.shape("button",300,120,100,40,2),near.clone(),far.clone()] }
+    app.identify(mut s.doc)
+    s
+}
+
+fn way(l:app.Layer) -> Vec<i32> {
+    let p = app.line_way(l)
+    [app.nearest(p[i])+(if i%2 == 0 { l.x } else { l.y }) for i in 0..p.len()]
+}
+
+test "a line goes along with the box it touches, in one step, and comes back with it" {
+    let s = three()
+    send(mut s,.Select(2))
+    send(mut s,.Nudge(20,30))
+    assert way(s.doc.layers[4]) == [200,60,370,60,370,150]
+    assert way(s.doc.layers[3]) == [150,80,150,160] && app.valid(s.doc) && s.past.it.len() == 1
+    send(mut s,.Undo)
+    assert way(s.doc.layers[4]) == [200,60,350,60,350,120]
+    // The other end.
+    send(mut s,.Select(0))
+    ui_do(mut s,.Put("y",50))
+    assert way(s.doc.layers[4]) == [200,70,350,70,350,120] && way(s.doc.layers[3]) == [150,90,150,160]
+}
+
+test "a straight line bends when a box moves aside, and never runs back through it" {
+    let s = three()
+    send(mut s,.Select(1))
+    send(mut s,.Nudge(100,40))
+    assert way(s.doc.layers[3]) == [150,80,150,140,250,140,250,200]
+    // Below the other box now.
+    send(mut s,.Select(0))
+    ui_do(mut s,.Put("y",400))
+    let p = way(s.doc.layers[3])
+    assert p[0] == 150 && p[1] == 400 && p[p.len()-2] == 250 && p[p.len()-1] == 240 && app.valid(s.doc)
+}
+
+test "moving both boxes moves the line between them, and a line moved itself stays as put" {
+    let s = three()
+    send(mut s,.Select(0))
+    app.toggle(mut s,1)
+    send(mut s,.Nudge(10,10))
+    assert way(s.doc.layers[3]) == [160,90,160,170]
+    send(mut s,.Select(3))
+    send(mut s,.Nudge(5,0))
+    assert way(s.doc.layers[3]) == [165,90,165,170]
+}
+
+test "lines follow while the box is dragged" {
+    let s = three()
+    send(mut s,.Select(2))
+    s.cx = 300.0; s.cy = 250.0; s.zoom = 100; s.snap = false
+    let before = s.doc.clone()
+    let ev = ui.DragEvent { kind:.Start,x:320.0,y:140.0,start_x:320.0,start_y:140.0,dx:0.0,dy:0.0,rect:ui.Rect.new(0.0,0.0,600.0,500.0) }
+    send(mut s,.Drag(ev))
+    for x in [360.0f32,410.0,340.0] { send(mut s,.Drag(ui.DragEvent { kind:.Move,x,..ev })) }
+    assert way(s.doc.layers[4]) == [200,60,370,60,370,120]
+    send(mut s,.Drag(ui.DragEvent { kind:.End,x:340.0,..ev }))
+    assert way(s.doc.layers[4]) == [200,60,370,60,370,120] && s.past.it.len() == 1
+    send(mut s,.Undo)
+    assert std.json.encode<Vec<app.Layer>>(s.doc.layers) == std.json.encode<Vec<app.Layer>>(before.layers)
+}
+
+test "a label stays on its line" {
+    let s = three()
+    let t = app.shape("text",130,114,40,12,0)
+    t.text = "是"
+    s.doc.layers.push(app.shape("rect",130,110,40,20,8))
+    s.doc.layers.push(move t)
+    app.identify(mut s.doc)
+    send(mut s,.Select(1))
+    send(mut s,.Nudge(0,40))
+    let l = s.doc.layers[5]
+    assert l.x == 130 && l.y == 130 && s.doc.layers[6].y == 134
+}
+
+test "a divider in a card is no connection" {
+    let s = three()
+    let d = wired([0,0,60,0],120,60,60,1)
+    s.doc.layers.push(move d)
+    app.identify(mut s.doc)
+    send(mut s,.Select(0))
+    send(mut s,.Nudge(0,10))
+    assert way(s.doc.layers[5]) == [120,60,180,60]
+}
+
+test "a line that meets a diamond beside its corner keeps its place there" {
+    let s = drawn_state()
+    let i = named(s.doc,"有库存?")
+    let near:u64 = 0
+    for l in s.doc.layers { if l.kind == "line" && !app.is_closed(l) { near += 1 } }
+    let old = s.doc.clone()
+    send(mut s,.Select(app.pick_target(s,named(s.doc,"发货"))))
+    send(mut s,.Nudge(0,20))
+    let changed:u64 = 0
+    for k in 0..old.layers.len() {
+        if old.layers[k].kind != "line" || old.layers[k].h == s.doc.layers[k].h { continue }
+        changed += 1
+        // It starts where it did, only the way down is longer.
+        assert way(s.doc.layers[k])[0] == way(old.layers[k])[0] && way(s.doc.layers[k])[1] == way(old.layers[k])[1]
+        assert way(s.doc.layers[k]).len() == way(old.layers[k]).len()
+    }
+    assert i < 256 && near == 3 && changed == 1
+}
+
+test "a line never runs through the title of a group" {
+    // Too narrow for the title beside the line that comes in from above.
+    let r = app.drawing(app.DiagramText { title:"t",text:"flowchart TD\nX[a] --> A\nsubgraph g [一个很长很长的分组标题]\nA[b] --> B[c]\nend" })
+    let d = r.board.clone() ?? app.Board { paper:1,layers:[] }
+    let i = named(d,"一个很长很长的分组标题")
+    assert i < 256
+    let t = d.layers[i].clone()
+    for k in i..d.layers.len() { assert d.layers[k].kind != "line" || app.is_closed(d.layers[k]) }
+    let under = d.layers[i-1].clone()
+    assert under.kind == "rect" && under.x < t.x+12 && under.x+under.w > t.x+t.w-12 && under.h >= t.h
+}
+
+// ---- drawing again from the text ----
+
+const FLOW:str = "flowchart TD\nA[下单] --> B${"{"}有库存?${"}"}\nB -->|有| C[发货]\nB -->|没有| D[退款]"
+
+fn drawn_state() -> app.State {
+    let s = app.State.new()
+    let r = app.drawing(app.DiagramText { title:"下单流程",text:FLOW.clone() })
+    if r.board is .Some(b) { s.doc = b.clone() }
+    app.rekey(mut s.doc,40)
+    app.choose(mut s,256)
+    s
+}
+
+fn named(d:app.Board,t:str) -> u64 {
+    for i in 0..d.layers.len() { if d.layers[i].text == t { return i } }
+    256
+}
+
+test "a diagram is laid out again from its text as one step" {
+    let s = drawn_state()
+    let neat = std.json.encode<app.Board>(s.doc)
+    assert s.doc.layers.len() > 10 && app.valid(s.doc)
+    ui_do(mut s,.Redraw)
+    assert std.json.encode<app.Board>(s.doc) == neat && s.past.it.is_empty() && !s.note.it.is_empty()
+    let i = app.pick_target(s,named(s.doc,"发货"))
+    send(mut s,.Select(i))
+    send(mut s,.Nudge(10,-20))
+    let messy = std.json.encode<app.Board>(s.doc)
+    assert messy != neat
+    ui_do(mut s,.Redraw)
+    assert std.json.encode<app.Board>(s.doc) == neat && s.past.it.len() == 2
+    send(mut s,.Undo)
+    assert std.json.encode<app.Board>(s.doc) == messy
+}
+
+test "laying out again keeps colours, words and what somebody added" {
+    let s = drawn_state()
+    let i = named(s.doc,"退款")
+    s.doc.layers[i].ink = 4
+    s.doc.layers[i].text = "原路退款"
+    let id = s.doc.layers[i].id
+    let mine = app.shape("text",0,0,40,12,0)
+    mine.text = "待确认"
+    s.doc.layers.push(move mine)
+    app.identify(mut s.doc)
+    let gone = named(s.doc,"发货")
+    let _ = s.doc.layers.remove(gone)?
+    ui_do(mut s,.Redraw)
+    let j = named(s.doc,"原路退款")
+    assert j < 256 && s.doc.layers[j].id == id && s.doc.layers[j].ink == 4
+    assert named(s.doc,"发货") < 256 && named(s.doc,"待确认") < 256 && app.valid(s.doc)
+    // Without the text there is nothing to draw from.
+    s.doc.source = ""
+    let n = s.past.it.len()
+    ui_do(mut s,.Redraw)
+    assert s.past.it.len() == n
+}
+
+test "laying out again is only offered for a diagram" {
+    for has in [true,false] {
+        let s = drawn_state()
+        if !has { s.doc.source = "" }
+        s.shell.it.board = true
+        let found = false
+        for m in app.context_items(s,800.0,600.0) { if m.text == "重新排版" { found = true } }
+        assert found == has
+    }
+}

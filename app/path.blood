@@ -1,0 +1,203 @@
+namespace app
+
+// Everything about the `path` layer: the line of a chart, a route, a signature. Its points are parts of its box,
+// 0 to 10000 across and down, so any box shows the same drawing. `stroke` and `stroke_ink` are the line,
+// `area` fills what is below it with `ink`, `tail` and `head` may be a "dot" where it starts and ends.
+
+const PART:f32 = 10000.0
+const MOST_POINTS:u64 = 200
+
+fn valid_path(l:Layer) -> bool {
+    if l.kind != "path" { return !l.smooth && !l.area }
+    let n = l.points.len()
+    if n < 4 || n > 2*MOST_POINTS || n%2 != 0 { return false }
+    for p in l.points { if p < 0 || p.to_f32() > PART { return false } }
+    if (!l.head.is_empty() && l.head != "dot") || (!l.tail.is_empty() && l.tail != "dot") { return false }
+    !l.area || rises(l)
+}
+
+fn rises(l:Layer) -> bool {
+    for i in 1..l.points.len()/2 { if l.points[2*i] < l.points[2*i-2] { return false } }
+    true
+}
+
+// The points in the layer's own coordinates.
+fn path_points(l:Layer) -> Vec<engine.Point> {
+    let out = Vec.with_capacity<engine.Point>(l.points.len()/2)
+    for i in 0..l.points.len()/2 {
+        out.push(engine.Point { x:(l.points[2*i].to_f32()*l.w.to_f32()/PART).to_f64(),y:(l.points[2*i+1].to_f32()*l.h.to_f32()/PART).to_f64() })
+    }
+    out
+}
+
+// Points so close together that nobody sees corners: on the canvas a fill, for a click the line.
+fn path_way(l:Layer,slack:f32) -> Vec<engine.Point> {
+    let p = path_points(l)
+    if l.smooth { engine.curve_steps(engine.curve(p),slack.to_f64()) } else { p }
+}
+
+fn dot_size(l:Layer) -> f32 { l.stroke.to_f32()*1.5+1.0 }
+
+// How far the drawing reaches past its box.
+fn path_reach(l:Layer) -> f32 { std.num.max(l.stroke.to_f32()*0.5,if l.head.is_empty() && l.tail.is_empty() { 0.0f32 } else { dot_size(l) })+1.0 }
+
+fn path_hit(l:Layer,u:f32,v:f32,slop:f32) -> bool {
+    let w = path_way(l,0.5)
+    let reach = slop+l.stroke.to_f32()*0.5
+    for i in 1..w.len() {
+        let x = w[i-1].x.to_f32()
+        let y = w[i-1].y.to_f32()
+        let dx = w[i].x.to_f32()-x
+        let dy = w[i].y.to_f32()-y
+        let long = dx*dx+dy*dy
+        let t = if long > 0.0 { std.num.clamp(((u-x)*dx+(v-y)*dy)/long,0.0,1.0) } else { 0.0f32 }
+        if far(x+dx*t-u,y+dy*t-v) <= reach { return true }
+        if l.area && dx > 0.0 && u >= x && u <= x+dx && v >= y+dy*(u-x)/dx && v <= l.h.to_f32() { return true }
+    }
+    false
+}
+
+// Marks for an <svg>, with the layer's corner at x,y.
+fn path_marks(l:Layer,x:f32,y:f32) -> str {
+    let p = path_points(l)
+    let c = if l.smooth { engine.curve(p) } else { p.clone() }
+    let d = ""
+    for i in 0..c.len() {
+        d.push(if i == 0 { "M" } else if !l.smooth { "L" } else if i%3 == 1 { "C" } else { " " })
+        d.push("${tidy(x+c[i].x.to_f32())} ${tidy(y+c[i].y.to_f32())}")
+    }
+    let last = p.len()-1
+    let out = ""
+    if l.area {
+        let floor = tidy(y+l.h.to_f32())
+        out.push("<path d='${d}L${tidy(x+p[last].x.to_f32())} ${floor}L${tidy(x+p[0].x.to_f32())} ${floor}Z' fill='#${hex(l.ink)}'/>")
+    }
+    if l.stroke > 0 { out.push("<path d='${d}' fill='none' stroke='#${hex(l.stroke_ink)}' stroke-width='${l.stroke}' stroke-linecap='round' stroke-linejoin='round'/>") }
+    for (on,i) in [(!l.tail.is_empty(),0u64),(!l.head.is_empty(),last)] {
+        if on { out.push("<circle cx='${tidy(x+p[i].x.to_f32())}' cy='${tidy(y+p[i].y.to_f32())}' r='${tidy(dot_size(l))}' fill='#${hex(l.stroke_ink)}'/>") }
+    }
+    out
+}
+
+fn path_svg(l:Layer) -> str { path_marks(l,l.x.to_f32(),l.y.to_f32()) }
+
+fn path_html(l:Layer) -> str { "<svg width='${l.w}' height='${l.h}' style='display:block;overflow:visible' aria-hidden='true'>${path_marks(l,0.0,0.0)}</svg>" }
+
+// -- the canvas
+
+// A canvas holds 256 strokes and 128 triangles, and one curve takes up to 16 strokes.
+const CURVES:u64 = 15
+const PIECES:u64 = 250
+const SLICES:u64 = 64
+
+// Drops the anti-aliasing of a triangle's second and third side, where the next one goes on.
+const SEAM_B:u32 = 16
+const SEAM_C:u32 = 32
+const SEAM_A:u32 = 8
+
+struct Ground { px:f32,py:f32,z:f32,w:f32,h:f32 }
+
+fn spot(g:Ground,p:engine.Point) -> ui.canvas.Pt { ui.canvas.Pt.new((p.x.to_f32()+g.px)*g.z,(p.y.to_f32()+g.py)*g.z) }
+
+fn disc(mut c:ui.canvas.Ctx,at:ui.canvas.Pt,r:f32,ink:ui.Color) { c.arc(at,r*0.4,0.0,6.2831853,ui.canvas.StrokeStyle { width:r*1.2,ink }) }
+
+fn path_ground(l:Layer,z:f32) -> Ground {
+    let room = path_reach(l)
+    let px = std.num.min(room,l.x.to_f32())
+    let py = std.num.min(room,l.y.to_f32())
+    Ground { px,py,z,w:(l.w.to_f32()+px+room)*z,h:(l.h.to_f32()+py+room)*z }
+}
+
+// The fill from `from` on, between the line and the bottom of the box.
+fn fill_part(mut c:ui.canvas.Ctx,l:Layer,g:Ground,way:Vec<engine.Point>,from:u64) {
+    let ink = ui.Color.from_rgb(rgb(l.ink),1.0)
+    let floor = l.h.to_f64()
+    let end = std.num.min(from+SLICES,way.len()-1)
+    for i in from..end {
+        if way[i+1].x <= way[i].x { continue }
+        let (a,b) = (spot(g,way[i]),spot(g,way[i+1]))
+        let (d,e) = (spot(g,engine.Point { x:way[i].x,y:floor }),spot(g,engine.Point { x:way[i+1].x,y:floor }))
+        ui.canvas.Ctx.tri_solid(mut c,a,b,e,ink,(if i+2 == way.len() { 0u32 } else { SEAM_B }) | SEAM_C)
+        ui.canvas.Ctx.tri_solid(mut c,a,e,d,ink,SEAM_A | (if i == 0 { 0u32 } else { SEAM_C }))
+    }
+}
+
+// The same in upright strips, for a screen without triangles. The line covers their steps.
+fn strips(l:Layer,z:f32) -> u64 { bound(nearest(l.w.to_f32()*z/std.num.max(1.0f32,l.stroke.to_f32()*z*0.7)),1,1500).to_u64() }
+
+fn strip_part(mut c:ui.canvas.Ctx,l:Layer,g:Ground,way:Vec<engine.Point>,from:u64,solid:bool) {
+    let ink = ui.Color.from_rgb(rgb(l.ink),1.0)
+    let n = strips(l,g.z)
+    let x0 = way[0].x.to_f32()
+    let wide = way[way.len()-1].x.to_f32()-x0
+    if wide <= 0.0 { return }
+    let each = wide/n.to_f32()
+    let k:u64 = 0
+    for i in from..std.num.min(from+PIECES,n) {
+        let x = x0+(i.to_f32()+0.5)*each
+        while k+2 < way.len() && way[k+1].x.to_f32() < x { k += 1 }
+        let (a,b) = (way[k],way[k+1])
+        let dx = (b.x-a.x).to_f32()
+        let y = a.y.to_f32()+(if dx > 0.0 { (b.y-a.y).to_f32()*std.num.clamp((x-a.x.to_f32())/dx,0.0,1.0) } else { 0.0 })
+        if l.h.to_f32()-y < 0.01 { continue }
+        let more = if solid && i+1 < n { 0.5/g.z } else { 0.0f32 }
+        let st = ui.canvas.StrokeStyle { width:(each+more)*g.z,ink }
+        c.line(ui.canvas.Pt.new((x+more*0.5+g.px)*g.z,(y+g.py)*g.z),ui.canvas.Pt.new((x+more*0.5+g.px)*g.z,(l.h.to_f32()+g.py)*g.z),st)
+    }
+}
+
+fn line_part(mut c:ui.canvas.Ctx,l:Layer,g:Ground,p:Vec<engine.Point>,from:u64,solid:bool) {
+    let ink = ui.Color.from_rgb(rgb(l.stroke_ink),1.0)
+    // Thin lines stay visible from afar.
+    let width = std.num.max(l.stroke.to_f32()*g.z,1.0)
+    let st = ui.canvas.StrokeStyle { width,ink }
+    let last = p.len()-1
+    if l.smooth {
+        let end = std.num.min(from+3*CURVES,last)
+        let i = from
+        while i < end { c.cubic_bezier(spot(g,p[i]),spot(g,p[i+1]),spot(g,p[i+2]),spot(g,p[i+3]),st); i += 3 }
+    } else {
+        // Round corners overlap, which a see-through line would show.
+        if solid { st.caps = ui.CAP_ROUND }
+        for i in from..std.num.min(from+PIECES,last) { c.line(spot(g,p[i]),spot(g,p[i+1]),st) }
+    }
+    if from == 0 {
+        if !l.tail.is_empty() { disc(mut c,spot(g,p[0]),dot_size(l)*g.z,ink) } else if l.smooth && solid { disc(mut c,spot(g,p[0]),width*0.5,ink) }
+        if !l.head.is_empty() { disc(mut c,spot(g,p[last]),dot_size(l)*g.z,ink) } else if l.smooth && solid { disc(mut c,spot(g,p[last]),width*0.5,ink) }
+    }
+}
+
+// Calls for each canvas the path needs: what it is ("fill", "strip" or "line") and where it starts.
+fn path_parts(l:Layer,z:f32,flat:bool,way:u64) -> Vec<(str,u64)> {
+    let out:Vec<(str,u64)> = []
+    if l.area {
+        let n = if flat { strips(l,z) } else { way-1 }
+        let i:u64 = 0
+        while i < n { out.push((if flat { "strip" } else { "fill" },i)); i += if flat { PIECES } else { SLICES } }
+    }
+    if l.stroke > 0 || !l.head.is_empty() || !l.tail.is_empty() {
+        let n = l.points.len()/2-1
+        let i:u64 = 0
+        while i < n { out.push(("line",if l.smooth { 3*i } else { i })); i += if l.smooth { CURVES } else { PIECES } }
+    }
+    out
+}
+
+fn path_part(mut c:ui.canvas.Ctx,l:Layer,g:Ground,kind:str,from:u64,way:Vec<engine.Point>,c0:Vec<engine.Point>,solid:bool) {
+    if kind == "fill" { fill_part(mut c,l,g,way,from) } else if kind == "strip" { strip_part(mut c,l,g,way,from,solid) } else { line_part(mut c,l,g,c0,from,solid) }
+}
+
+fn path_node(mut v:ui.View<Msg>,l:Layer,i:u64,opacity:f32,z:f32,flat:bool) {
+    let g = path_ground(l,z)
+    let alpha = v.style(ui.Style { opacity })
+    let p = path_points(l)
+    let bent = if l.smooth { engine.curve(p) } else { p.clone() }
+    let way = if !l.area { [] } else if l.smooth { engine.curve_steps(bent,(0.2/z).to_f64()) } else { p.clone() }
+    let size = ui.Size { w:g.w,h:g.h }
+    v.stack_ix(i,ui.Box { h:.Fill,pad:offset((l.x.to_f32()-g.px)*z,(l.y.to_f32()-g.py)*z),style:alpha }) { mut v =>
+        let parts = path_parts(l,z,flat,way.len())
+        for k in 0..parts.len() {
+            v.canvas("path-$k",size) { mut c,_ => path_part(mut c,l,g,parts[k].0,parts[k].1,way,bent,opacity >= 1.0) }
+        }
+    }
+}

@@ -1,0 +1,102 @@
+namespace app
+
+// What the plain editing messages do to the open board. `perform` in app.blood picks the function.
+
+fn resize(mut l:Layer, dw:i32, dh:i32,w:i32,h:i32) {
+    l.w = bound(l.w+dw,1,w-l.x)
+    l.h = bound(l.h+dh,1,h-l.y)
+    if l.kind == "circle" {
+        l.w = bound(l.w,1,h-l.y)
+        l.h = l.w
+    }
+    if l.kind == "text" { l.h = bound(l.h,8,160) }
+}
+
+// Takes one step back, or forward again. A step that is replayed returns its own inverse for the other list.
+fn step_history(mut s:State,forward:bool) {
+    if team_undo(mut s,forward) { return }
+    if (if forward { s.future.it.is_empty() } else { s.past.it.is_empty() }) { return }
+    let had = taken_there(s)
+    let step = if forward { s.future.it.pop() catch { _ => return } } else { s.past.it.pop() catch { _ => return } }
+    s.revision += 1
+    let inverse = replay(mut s,move step)
+    if forward { s.past.it.push(move inverse) } else { s.future.it.push(move inverse) }
+    match_taken(mut s,had)
+    if !forward && s.past.it.is_empty() && untouched(s) && s.link.it.messages.is_empty() { s.shell.it.started = false }
+}
+
+fn add_layer(mut s:State,k:str,mut fx:fast.Fx<Msg>) {
+    s.tab.it = ""
+    s.panel.it = ""
+    if (k == "text" && s.doc.h < 8) { return }
+    let n = s.doc.layers.len()
+    if n >= MOST_LAYERS { s.note.it = "最多 256 层"; return }
+    let before = s.doc.clone()
+    remember(mut s,move before)
+    let l = shape(k,120,240,120,120,4)
+    if k == "text" { l.text = "Text"; l.h = 32; l.w = 240; l.ink = 0 }
+    if k == "button" { l.w = 210; l.h = 48; l.text = "继续"; l.ink = 2; l.stroke_ink = 1; l.radius = 10 }
+    if k == "icon" { l.w = 32; l.h = 32; l.ink = 0; l.icon = "star" }
+    l.w = bound(l.w,1,s.doc.w)
+    l.h = bound(l.h,1,s.doc.h)
+    if k == "circle" { l.w = bound(l.w,1,l.h); l.h = l.w }
+    let (x,y) = free_spot(s,l.w,l.h,120,240)
+    l.x = x
+    l.y = y
+    s.doc.layers.push(move l)
+    identify(mut s.doc)
+    choose(mut s,n)
+    if k == "icon" { ui_action(mut s,.Menu("icons",0.0,s.shell.it.my),mut fx) }
+}
+
+// Every edit of the picked layers that has no function of its own. One that is turned down leaves no step to undo.
+fn edit_layer(mut s:State,move msg:Msg) {
+    let i = s.pick
+    let n = s.doc.layers.len()
+    if i >= n { return }
+    let before = s.doc.clone()
+    if !layer_editable(s.doc,i) { return }
+    if count(s) > 1 || (s.doc.layers[i].kind == "group" && msg is .Delete) {
+        if batch(mut s,msg) { identify(mut s.doc); remember(mut s,move before) }
+        return
+    }
+    let l = s.doc.layers[i].clone()
+    let up = msg is .Raise
+    match move msg {
+        .Paint(c) => s.doc.layers[i].ink = c
+        .Edit(typed) => { let t = fitting(mut s,typed)
+            for j in 0..t.len() { if t.byte(j) < 32 { return } }
+            if l.text == t { return }
+            s.doc.layers[i].text = move t
+            if s.editing.it { s.revision += 1; return }
+            s.editing.it = true
+        }
+        .Size(w,h) => {
+            if l.width_mode == "fill" && w != 0 { s.note.it = "请先切换到固定宽度"; return }
+            let width = s.doc.w
+            let height = s.doc.h
+            resize(mut s.doc.layers[i],w,h,width,height)
+            if l.kind == "group" && (!reflow(mut s.doc,i) || !valid(s.doc)) {
+                s.doc = move before
+                s.note.it = "容器无法容纳当前图层"
+                return
+            }
+        }
+        .Delete => {
+            let a: Vec<Layer> = []
+            for j in 0..n { if j != i { a.push(s.doc.layers[j].clone()) } }
+            s.doc.layers = move a
+            choose(mut s,NO_LAYER)
+        }
+        .Raise | .Lower => {
+            let j = if up { i+1 } else if i > 0 { i-1 } else { i }
+            if j >= n || j == i { return }
+            let b = s.doc.layers[j].clone()
+            s.doc.layers[i] = move b
+            s.doc.layers[j] = move l
+            choose(mut s,j)
+        }
+        _ => return
+    }
+    remember(mut s,move before)
+}

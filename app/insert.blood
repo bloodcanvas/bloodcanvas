@@ -1,0 +1,56 @@
+namespace app
+
+// Where a new item goes: in the middle of the view if that is on the board, else at `x`,`y`.
+// If something is there already, the nearest place in view that covers the least.
+fn free_spot(s:State,w:i32,h:i32,x:i32,y:i32) -> (i32,i32) {
+    let d = s.doc
+    let right = std.num.max(0,d.w-w)
+    let low = std.num.max(0,d.h-h)
+    // Off the edges, where there is room.
+    let mx = std.num.min(16,right/2)
+    let my = std.num.min(16,low/2)
+    let cx = nearest(s.cx)-s.bx
+    let cy = nearest(s.cy)-s.by
+    // Close up, the usual place may be out of sight.
+    let near = s.zoom > 100 || (cx >= 0 && cx < d.w && cy >= 0 && cy < d.h)
+    let ax = bound(if near { cx-w/2 } else { x },mx,right-mx)
+    let ay = bound(if near { cy-h/2 } else { y },my,low-my)
+    // About what a window shows around its middle.
+    let wide = if near { 50000/std.num.max(s.zoom,1) } else { d.w }
+    let tall = if near { 30000/std.num.max(s.zoom,1) } else { d.h }
+    let step = std.num.max(8,std.num.max(d.w,d.h)/90)
+    let best = (ax,ay)
+    let least = covered_by(d,ax,ay,w,h)
+    let far = 0.0f32
+    for i in 0..(2*(d.h/step)+3) {
+        let py = bound(ay+(i-d.h/step-1)*step,my,low-my)
+        if (py-ay).abs() > tall { continue }
+        for j in 0..(2*(d.w/step)+3) {
+            let px = bound(ax+(j-d.w/step-1)*step,mx,right-mx)
+            if (px-ax).abs() > wide { continue }
+            let u = (px-ax).to_f32()
+            let v = (py-ay).to_f32()
+            let away = u*u+v*v
+            if least == 0.0 && away >= far { continue }
+            let over = covered_by(d,px,py,w,h)
+            if over < least || (over == least && away < far) { best = (px,py); least = over; far = away }
+        }
+    }
+    best
+}
+
+// How much an item here would cover, with some air around it.
+// A layer over half of the board is a background: things go on it.
+fn covered_by(d:Board,x:i32,y:i32,w:i32,h:i32) -> f32 {
+    let sum = 0.0f32
+    for i in 0..d.layers.len() {
+        let l = d.layers[i]
+        if l.kind == "group" || l.hidden || l.w.to_f32()*l.h.to_f32()*2.0 >= d.w.to_f32()*d.h.to_f32() { continue }
+        let u = std.num.min(x+w+8,l.x+l.w)-std.num.max(x-8,l.x)
+        let v = std.num.min(y+h+8,l.y+l.h)-std.num.max(y-8,l.y)
+        if u > 0 && v > 0 { sum += u.to_f32()*v.to_f32() }
+        // Never exactly on the last one.
+        if l.x == x && l.y == y { sum += 100000000.0 }
+    }
+    sum
+}

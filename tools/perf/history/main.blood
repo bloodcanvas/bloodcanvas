@@ -1,0 +1,46 @@
+namespace historybench
+
+fn send(mut s:app.State,move msg:app.Msg) {
+    let fx = fast.Fx.new<app.Msg>()
+    app.on(mut s,move msg,mut fx)
+}
+
+fn fixture(boards:u64,layers:u64,picture:u64) -> app.State {
+    let board = app.Board { paper:8,layers:[] }
+    for i in 0..layers {
+        let l = app.shape(if i%5 == 0 { "text" } else { "rect" },10+(i%10).to_i32()*46,10+(i/10).to_i32()*22,40,12,i%8)
+        if i%5 == 0 { l.text = "A${i}" }
+        board.layers.push(move l)
+    }
+    if picture > 0 {
+        let l = app.shape("image",0,0,40,40,1)
+        l.image = "data:image/png;base64,"
+        while l.image.len() < picture { l.image.push("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") }
+        board.layers.push(move l)
+    }
+    app.identify(mut board)
+    let s = app.State { doc:board.clone(),next_id:boards+1,pick:0,project:"bench" }
+    for i in 1..boards { s.others.push(app.Frame { id:i+1,x:(i%10).to_i32()*560,y:(i/10).to_i32()*680,board:board.clone() }) }
+    app.choose(mut s,1)
+    s
+}
+
+/// One scenario for each process, so that its peak memory is its own. `steps` 0 is the cost of the project alone.
+pub fn main() needs { std.sys.Env,std.sys.Stdio } fails { std.sys.IoError } {
+    let n:Vec<u64> = [std.num.parse_u64(a) ?? 0 for a in std.os.args()]
+    let s = fixture(n[0],n[1],n[2])
+    let ns:Vec<u64> = []
+    for i in 0..n[4] {
+        let t = std.perf.now_ns()
+        // A project step keeps every board, a board step only the open one.
+        if n[3] == 1 { s.start_id = 0; send(mut s,.StartHere) } else { send(mut s,.Paint(i%8)) }
+        ns.push(std.perf.now_ns()-t)
+    }
+    let undo:Vec<u64> = []
+    for _ in 0..n[5] {
+        let t = std.perf.now_ns()
+        send(mut s,.Undo)
+        undo.push(std.perf.now_ns()-t)
+    }
+    std.sys.Stdio.write_out("{\"steps\":${s.past.it.len()},\"edit_ns\":${std.json.encode<Vec<u64>>(ns)},\"undo_ns\":${std.json.encode<Vec<u64>>(undo)}}")?
+}
